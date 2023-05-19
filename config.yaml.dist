@@ -147,6 +147,10 @@ web:
 #     tokenTypes:
 #       - urn:ietf:params:oauth:token-type:id_token
 #       - urn:ietf:params:oauth:token-type:id-jag
+#
+#   # List of additional scope prefixes to accept as recognized (non-standard,
+#   # non-cross-client) scopes.
+#   allowedScopePrefixes: ["urn:example:"]
 
 # Static clients registered in Dex by default.
 #
