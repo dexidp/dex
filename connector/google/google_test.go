@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
 	admin "google.golang.org/api/admin/directory/v1"
+	cloudidentity "google.golang.org/api/cloudidentity/v1"
 	"google.golang.org/api/option"
 
 	"github.com/dexidp/dex/connector"
@@ -29,12 +31,29 @@ var (
 	adminTestGroups = map[string][]*admin.Group{
 		"user_1@dexidp.com":   {{Email: "groups_2@dexidp.com"}, {Email: "groups_1@dexidp.com"}},
 		"user_2@dexidp.com":   {{Email: "groups_1@dexidp.com"}},
+		"o'connor@dexidp.com": {{Email: "groups_1@dexidp.com"}},
 		"groups_1@dexidp.com": {{Email: "groups_0@dexidp.com"}},
 		"groups_2@dexidp.com": {{Email: "groups_0@dexidp.com"}},
 		"groups_0@dexidp.com": {},
 	}
 	adminCallCounter = make(map[string]int)
+
+	cloudIdentityTestGroups  = adminGroupsToMemberships(adminTestGroups)
+	cloudIdentityCallCounter = make(map[string]int)
 )
+
+func adminGroupsToMemberships(testGroups map[string][]*admin.Group) map[string][]*cloudidentity.MembershipRelation {
+	mapped := make(map[string][]*cloudidentity.MembershipRelation)
+	for key, groups := range testGroups {
+		mapped[key] = make([]*cloudidentity.MembershipRelation, 0, len(groups))
+		for _, g := range groups {
+			mapped[key] = append(mapped[key], &cloudidentity.MembershipRelation{
+				GroupKey: &cloudidentity.EntityKey{Id: g.Email},
+			})
+		}
+	}
+	return mapped
+}
 
 func testSetup() *httptest.Server {
 	mux := http.NewServeMux()
@@ -52,8 +71,27 @@ func testSetup() *httptest.Server {
 		w.Header().Add("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(resp)
 	})
+	// https://cloud.google.com/identity/docs/reference/rest
+	mux.HandleFunc("/v1/groups/-/memberships:searchDirectGroups", func(w http.ResponseWriter, r *http.Request) {
+		userKey, ok := testCloudIdentityMemberKey(r.URL.Query().Get("query"))
+		if !ok {
+			http.Error(w, "invalid member query", http.StatusBadRequest)
+			return
+		}
+		cloudIdentityCallCounter[userKey]++
+		resp := cloudidentity.SearchDirectGroupsResponse{Memberships: cloudIdentityTestGroups[userKey]}
+
+		w.Header().Add("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(resp)
+	})
 
 	return httptest.NewServer(mux)
+}
+
+func testCloudIdentityMemberKey(query string) (string, bool) {
+	literal, ok := strings.CutPrefix(query, "member_key_id==")
+	member, err := strconv.Unquote(literal)
+	return member, ok && err == nil
 }
 
 func newConnector(config *Config) (*googleConnector, error) {
@@ -173,6 +211,146 @@ func TestOpen(t *testing.T) {
 			} else {
 				assert.ErrorContains(err, reference.expectedErr)
 			}
+		})
+	}
+}
+
+func TestGetGroups(t *testing.T) {
+	ts := testSetup()
+	t.Cleanup(ts.Close)
+
+	adminService, err := admin.NewService(t.Context(), option.WithoutAuthentication(), option.WithEndpoint(ts.URL))
+	require.NoError(t, err)
+
+	const user = "user_2@dexidp.com"
+	membership := []string{"groups_1@dexidp.com"}
+	for _, tc := range []struct {
+		name            string
+		requestGroups   bool
+		requiredGroups  []string
+		adminConfigured bool
+		cloudConfigured bool
+		wantGroups      []string
+		wantAdminCalls  int
+		wantCloudCalls  int
+	}{
+		{
+			name:          "groups claim without a backend",
+			requestGroups: true,
+		},
+		{
+			name:            "skip unused Admin SDK lookup",
+			adminConfigured: true,
+		},
+		{
+			name:            "skip unused Cloud Identity lookup",
+			cloudConfigured: true,
+		},
+		{
+			name:            "groups claim from Cloud Identity",
+			requestGroups:   true,
+			cloudConfigured: true,
+			wantGroups:      membership,
+			wantCloudCalls:  1,
+		},
+		{
+			name:            "Admin SDK takes precedence over Cloud Identity",
+			requestGroups:   true,
+			adminConfigured: true,
+			cloudConfigured: true,
+			wantGroups:      membership,
+			wantAdminCalls:  1,
+		},
+		{
+			name:            "required groups from Admin SDK without a groups claim",
+			requiredGroups:  membership,
+			adminConfigured: true,
+			wantGroups:      membership,
+			wantAdminCalls:  1,
+		},
+		{
+			name:            "required groups from Cloud Identity without a groups claim",
+			requiredGroups:  membership,
+			cloudConfigured: true,
+			wantGroups:      membership,
+			wantCloudCalls:  1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adminCallCounter = make(map[string]int)
+			cloudIdentityCallCounter = make(map[string]int)
+			conn := &googleConnector{
+				logger:       slog.New(slog.DiscardHandler),
+				oauth2Config: &oauth2.Config{},
+				groups:       tc.requiredGroups,
+				adminSrv:     make(map[string]*admin.Service),
+			}
+			if tc.adminConfigured {
+				conn.adminSrv["dexidp.com"] = adminService
+			}
+			if tc.cloudConfigured {
+				conn.oauth2Config.Scopes = []string{cloudidentity.CloudIdentityGroupsReadonlyScope}
+			}
+
+			ctx := cloudIdentityTestContext(t, ts)
+			token := &oauth2.Token{AccessToken: "test-access-token"}
+			groups, err := conn.getGroups(ctx, connector.Scopes{Groups: tc.requestGroups}, token, user, false)
+			require.NoError(t, err)
+			assert.ElementsMatch(t, tc.wantGroups, groups)
+			assert.Equal(t, tc.wantAdminCalls, adminCallCounter[user])
+			assert.Equal(t, tc.wantCloudCalls, cloudIdentityCallCounter[user])
+		})
+	}
+}
+
+func TestGetGroupsUsingUser(t *testing.T) {
+	ts := testSetup()
+	t.Cleanup(ts.Close)
+
+	conn := &googleConnector{oauth2Config: &oauth2.Config{}}
+	token := &oauth2.Token{AccessToken: "test-access-token"}
+	type testCase struct {
+		userKey                        string
+		fetchTransitiveGroupMembership bool
+		expectedGroups                 []string
+	}
+
+	for name, testCase := range map[string]testCase{
+		"user1_non_transitive_lookup": {
+			userKey:                        "user_1@dexidp.com",
+			fetchTransitiveGroupMembership: false,
+			expectedGroups:                 []string{"groups_1@dexidp.com", "groups_2@dexidp.com"},
+		},
+		"user1_transitive_lookup": {
+			userKey:                        "user_1@dexidp.com",
+			fetchTransitiveGroupMembership: true,
+			expectedGroups:                 []string{"groups_0@dexidp.com", "groups_1@dexidp.com", "groups_2@dexidp.com"},
+		},
+		"user2_non_transitive_lookup": {
+			userKey:                        "user_2@dexidp.com",
+			fetchTransitiveGroupMembership: false,
+			expectedGroups:                 []string{"groups_1@dexidp.com"},
+		},
+		"user2_transitive_lookup": {
+			userKey:                        "user_2@dexidp.com",
+			fetchTransitiveGroupMembership: true,
+			expectedGroups:                 []string{"groups_0@dexidp.com", "groups_1@dexidp.com"},
+		},
+		"user_not_found": {
+			userKey: "user_3@dexidp.com",
+		},
+		"user_with_apostrophe": {
+			userKey:        "o'connor@dexidp.com",
+			expectedGroups: []string{"groups_1@dexidp.com"},
+		},
+	} {
+		cloudIdentityCallCounter = map[string]int{}
+		t.Run(name, func(t *testing.T) {
+			ctx := cloudIdentityTestContext(t, ts)
+			groups, err := conn.getGroupsUsingUser(ctx, token, testCase.userKey, testCase.fetchTransitiveGroupMembership)
+			require.NoError(t, err)
+			assert.ElementsMatch(t, testCase.expectedGroups, groups)
+			t.Logf("[%s] Amount of API calls per userKey: %+v\n", t.Name(), cloudIdentityCallCounter)
 		})
 	}
 }
