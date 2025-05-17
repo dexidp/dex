@@ -244,7 +244,7 @@ func TestGetGroups(t *testing.T) {
 			assert := assert.New(t)
 			lookup := make(map[string]struct{})
 
-			groups, err := conn.getGroups(testCase.userKey, testCase.fetchTransitiveGroupMembership, lookup)
+			groups, err := conn.getGroups(t.Context(), testCase.userKey, testCase.fetchTransitiveGroupMembership, lookup)
 			if testCase.shouldErr {
 				assert.NotNil(err)
 			} else {
@@ -300,7 +300,7 @@ func TestDomainToAdminEmailConfig(t *testing.T) {
 			assert := assert.New(t)
 			lookup := make(map[string]struct{})
 
-			_, err := conn.getGroups(testCase.userKey, true, lookup)
+			_, err := conn.getGroups(t.Context(), testCase.userKey, true, lookup)
 			if testCase.expectedErr != "" {
 				assert.ErrorContains(err, testCase.expectedErr)
 			} else {
@@ -393,7 +393,7 @@ func TestGetGroupsDomainParam(t *testing.T) {
 			}
 
 			// The mock returns no body for unknown keys, so only the request matters here.
-			_, _ = conn.getGroups(testCase.userKey, true, make(map[string]struct{}))
+			_, _ = conn.getGroups(t.Context(), testCase.userKey, true, make(map[string]struct{}))
 			assert.Equal(testCase.expectedDomains, domainParams)
 		})
 	}
@@ -486,7 +486,7 @@ func TestGCEWorkloadIdentity(t *testing.T) {
 			assert := assert.New(t)
 			lookup := make(map[string]struct{})
 
-			_, err := conn.getGroups(testCase.userKey, true, lookup)
+			_, err := conn.getGroups(t.Context(), testCase.userKey, true, lookup)
 			if testCase.expectedErr != "" {
 				assert.ErrorContains(err, testCase.expectedErr)
 			} else {

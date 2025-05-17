@@ -319,7 +319,7 @@ func (c *googleConnector) createIdentity(ctx context.Context, identity connector
 	}
 	claims.Subject = idToken.Subject
 
-	return c.identityFromClaims(identity, s, claims, token.RefreshToken)
+	return c.identityFromClaims(ctx, identity, s, claims, token.RefreshToken)
 }
 
 // TokenIdentity is used for token exchange. It accepts a Google ID token, which
@@ -365,7 +365,7 @@ func (c *googleConnector) TokenIdentity(ctx context.Context, subjectTokenType, s
 		return identity, errors.New(`google: missing "sub" claim`)
 	}
 
-	return c.identityFromClaims(identity, connector.Scopes{Groups: true}, claims, "")
+	return c.identityFromClaims(ctx, identity, connector.Scopes{Groups: true}, claims, "")
 }
 
 // accessTokenSubject asks Google's tokeninfo endpoint about an access token and
@@ -438,7 +438,7 @@ func (c *googleConnector) getJSON(req *http.Request, endpoint string, out any) e
 	return nil
 }
 
-func (c *googleConnector) identityFromClaims(identity connector.Identity, s connector.Scopes, claims googleClaims, refreshToken string) (connector.Identity, error) {
+func (c *googleConnector) identityFromClaims(ctx context.Context, identity connector.Identity, s connector.Scopes, claims googleClaims, refreshToken string) (connector.Identity, error) {
 	var err error
 
 	// Google sometimes do not return username and other claims. It is correct, according to OIDC spec.
@@ -457,7 +457,7 @@ func (c *googleConnector) identityFromClaims(identity connector.Identity, s conn
 	var groups []string
 	if len(c.adminSrv) > 0 && (s.Groups || len(c.groups) > 0) {
 		checkedGroups := make(map[string]struct{})
-		groups, err = c.getGroups(claims.Email, c.fetchTransitiveGroupMembership, checkedGroups)
+		groups, err = c.getGroups(ctx, claims.Email, c.fetchTransitiveGroupMembership, checkedGroups)
 		if err != nil {
 			return identity, fmt.Errorf("google: could not retrieve groups: %v", err)
 		}
@@ -486,8 +486,8 @@ func (c *googleConnector) identityFromClaims(identity connector.Identity, s conn
 }
 
 // getGroups creates a connection to the admin directory service and lists
-// all groups the user is a member of
-func (c *googleConnector) getGroups(email string, fetchTransitiveGroupMembership bool, checkedGroups map[string]struct{}) ([]string, error) {
+// all groups the user is a member of.
+func (c *googleConnector) getGroups(ctx context.Context, email string, fetchTransitiveGroupMembership bool, checkedGroups map[string]struct{}) ([]string, error) {
 	var userGroups []string
 	var err error
 	groupsList := &admin.Groups{}
@@ -507,7 +507,7 @@ func (c *googleConnector) getGroups(email string, fetchTransitiveGroupMembership
 	}
 
 	for {
-		call := adminSrv.Groups.List().UserKey(email).PageToken(groupsList.NextPageToken)
+		call := adminSrv.Groups.List().Context(ctx).UserKey(email).PageToken(groupsList.NextPageToken)
 		if restrictToDomain {
 			call = call.Domain(domain)
 		}
@@ -530,7 +530,7 @@ func (c *googleConnector) getGroups(email string, fetchTransitiveGroupMembership
 			}
 
 			// getGroups takes a user's email/alias as well as a group's email/alias
-			transitiveGroups, err := c.getGroups(group.Email, fetchTransitiveGroupMembership, checkedGroups)
+			transitiveGroups, err := c.getGroups(ctx, group.Email, fetchTransitiveGroupMembership, checkedGroups)
 			if err != nil {
 				return nil, fmt.Errorf("could not list transitive groups: %v", err)
 			}
