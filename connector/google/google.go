@@ -20,6 +20,7 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 	admin "google.golang.org/api/admin/directory/v1"
+	cloudidentity "google.golang.org/api/cloudidentity/v1"
 	"google.golang.org/api/impersonate"
 	"google.golang.org/api/option"
 
@@ -319,7 +320,7 @@ func (c *googleConnector) createIdentity(ctx context.Context, identity connector
 	}
 	claims.Subject = idToken.Subject
 
-	return c.identityFromClaims(ctx, identity, s, claims, token.RefreshToken)
+	return c.identityFromClaims(ctx, identity, s, claims, token)
 }
 
 // TokenIdentity is used for token exchange. It accepts a Google ID token, which
@@ -329,12 +330,12 @@ func (c *googleConnector) createIdentity(ctx context.Context, identity connector
 // with "Sign in with Google" could replay its users' tokens here. The same
 // hosted domain and group checks as a regular login apply.
 //
-// Scopes aren't part of a token exchange request, so groups are always fetched
-// when the connector is configured for it, and the server decides whether to
-// include them in the issued token.
+// The server decides whether to include group claims in the issued token.
+// Cloud Identity membership lookups require a verified Google access token.
 func (c *googleConnector) TokenIdentity(ctx context.Context, subjectTokenType, subjectToken string) (connector.Identity, error) {
 	var identity connector.Identity
 	var claims googleClaims
+	var token oauth2.Token
 
 	switch subjectTokenType {
 	case "urn:ietf:params:oauth:token-type:id_token":
@@ -357,6 +358,7 @@ func (c *googleConnector) TokenIdentity(ctx context.Context, subjectTokenType, s
 		if claims.Subject != tokenSubject {
 			return identity, errors.New("google: userinfo subject does not match the access token")
 		}
+		token.AccessToken = subjectToken
 	default:
 		return identity, fmt.Errorf("google: unknown token type for token exchange: %s", subjectTokenType)
 	}
@@ -365,7 +367,7 @@ func (c *googleConnector) TokenIdentity(ctx context.Context, subjectTokenType, s
 		return identity, errors.New(`google: missing "sub" claim`)
 	}
 
-	return c.identityFromClaims(ctx, identity, connector.Scopes{Groups: true}, claims, "")
+	return c.identityFromClaims(ctx, identity, connector.Scopes{Groups: true}, claims, &token)
 }
 
 // accessTokenSubject asks Google's tokeninfo endpoint about an access token and
@@ -438,9 +440,7 @@ func (c *googleConnector) getJSON(req *http.Request, endpoint string, out any) e
 	return nil
 }
 
-func (c *googleConnector) identityFromClaims(ctx context.Context, identity connector.Identity, s connector.Scopes, claims googleClaims, refreshToken string) (connector.Identity, error) {
-	var err error
-
+func (c *googleConnector) identityFromClaims(ctx context.Context, identity connector.Identity, s connector.Scopes, claims googleClaims, token *oauth2.Token) (connector.Identity, error) {
 	// Google sometimes do not return username and other claims. It is correct, according to OIDC spec.
 	// One option to solve this is to call the user endpoint, but Google throttles it more aggressive than
 	// the token endpoint. For concurrent refreshes it is an unwanted behavior.
@@ -454,12 +454,9 @@ func (c *googleConnector) identityFromClaims(ctx context.Context, identity conne
 		return identity, fmt.Errorf("oidc: unexpected hd claim %v", claims.HostedDomain)
 	}
 
-	var groups []string
-	if len(c.adminSrv) > 0 && (s.Groups || len(c.groups) > 0) {
-		groups, err = c.getGroupsUsingAdmin(ctx, claims.Email, c.fetchTransitiveGroupMembership)
-		if err != nil {
-			return identity, fmt.Errorf("google: could not retrieve groups: %v", err)
-		}
+	groups, err := c.getGroups(ctx, s, token, claims.Email, c.fetchTransitiveGroupMembership)
+	if err != nil {
+		return identity, fmt.Errorf("google: could not retrieve groups: %v", err)
 	}
 
 	if len(c.groups) > 0 {
@@ -478,10 +475,81 @@ func (c *googleConnector) identityFromClaims(ctx context.Context, identity conne
 		Username:      claims.Username,
 		Email:         claims.Email,
 		EmailVerified: claims.EmailVerified,
-		ConnectorData: []byte(refreshToken),
+		ConnectorData: []byte(token.RefreshToken),
 		Groups:        groups,
 	}
 	return identity, nil
+}
+
+// getGroups looks up memberships for group claims or the login allowlist.
+func (c *googleConnector) getGroups(ctx context.Context, s connector.Scopes, token *oauth2.Token, email string, fetchTransitiveGroupMembership bool) ([]string, error) {
+	if !s.Groups && len(c.groups) == 0 {
+		return nil, nil
+	}
+	if len(c.adminSrv) > 0 {
+		return c.getGroupsUsingAdmin(ctx, email, fetchTransitiveGroupMembership)
+	}
+	if token.AccessToken != "" && c.hasCloudIdentityGroupScope() {
+		return c.getGroupsUsingUser(ctx, token, email, fetchTransitiveGroupMembership)
+	}
+	return nil, nil
+}
+
+// hasCloudIdentityGroupScope returns true if the provided scopes contain the required scope
+// to retrieve groups from the Cloud Identity API.
+func (c *googleConnector) hasCloudIdentityGroupScope() bool {
+	return slices.ContainsFunc(c.oauth2Config.Scopes, func(s string) bool {
+		return s == cloudidentity.CloudPlatformScope || s == cloudidentity.CloudIdentityGroupsScope || s == cloudidentity.CloudIdentityGroupsReadonlyScope
+	})
+}
+
+// getGroupsUsingUser uses the user's OAuth token to look up direct and
+// optionally nested memberships through Cloud Identity.
+func (c *googleConnector) getGroupsUsingUser(ctx context.Context, token *oauth2.Token, email string, fetchTransitiveGroupMembership bool) ([]string, error) {
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, c.httpClient)
+	svc, err := cloudidentity.NewService(ctx, option.WithHTTPClient(c.oauth2Config.Client(ctx, token)))
+	if err != nil {
+		return nil, err
+	}
+
+	var userGroups []string
+	resp := &cloudidentity.SearchDirectGroupsResponse{}
+
+	checkedGroups := make(map[string]struct{})
+	stack := []string{email}
+	for len(stack) > 0 {
+		n := len(stack) - 1
+		curEmail := stack[n]
+		stack = stack[:n]
+
+		query := fmt.Sprintf("member_key_id==%q", curEmail)
+		for {
+			resp, err = svc.Groups.Memberships.SearchDirectGroups("groups/-").
+				Context(ctx).Query(query).PageToken(resp.NextPageToken).Do()
+			if err != nil {
+				return nil, fmt.Errorf("could not list groups: %v", err)
+			}
+
+			for _, m := range resp.Memberships {
+				group := m.GroupKey.Id
+				if _, exists := checkedGroups[group]; exists {
+					continue
+				}
+				checkedGroups[group] = struct{}{}
+				userGroups = append(userGroups, group)
+				if !fetchTransitiveGroupMembership {
+					continue
+				}
+				stack = append(stack, group)
+			}
+
+			if resp.NextPageToken == "" {
+				break
+			}
+		}
+	}
+
+	return userGroups, nil
 }
 
 // getGroupsUsingAdmin lists memberships through the Admin SDK.
