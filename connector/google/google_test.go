@@ -544,9 +544,11 @@ func TestGCEWorkloadIdentity(t *testing.T) {
 	defer metadataServer.Close()
 	metadataServerHost := strings.Replace(metadataServer.URL, "http://", "", 1)
 
-	os.Setenv("GCE_METADATA_HOST", metadataServerHost)
-	os.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
-	os.Setenv("HOME", "/tmp")
+	credentialsDir := t.TempDir()
+	t.Setenv("GCE_METADATA_HOST", metadataServerHost)
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+	t.Setenv("HOME", credentialsDir)
+	t.Setenv("APPDATA", credentialsDir)
 
 	gceMetadataFlags["failOnEmailRequest"] = true
 	_, err := newConnector(&Config{
