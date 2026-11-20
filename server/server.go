@@ -122,6 +122,7 @@ func newServer(ctx context.Context, c Config) (*Server, error) {
 			s.issuer.TypedAccessTokenClients[clientID] = true
 		}
 	}
+	s.issuer.Sessions = s.sessions
 	s.connectors = connectors.NewCache(ctx, s.storage, connectors.Resolver(s.storage, s.logger, ConnectorsConfig))
 	s.connectors.OnLoad = func(conn storage.Connector) error {
 		if err := s.expiryPolicy.Upsert(conn.ID, conn.Expiry); err != nil {
@@ -296,6 +297,7 @@ func (s *Server) mount(routes router.Mux, c Config, rc resolvedConfig) {
 			SupportedGrantTypes: rc.grantTypes,
 			IDJAG:               c.IDJAG,
 			IDJAGMetrics:        idJAGMetrics(c),
+			Delegation:          c.TokenExchangeDelegation,
 		},
 		&userinfo.Handler{
 			Issuer: s.issuerURL.String(),
@@ -309,6 +311,7 @@ func (s *Server) mount(routes router.Mux, c Config, rc resolvedConfig) {
 			Logger:       s.logger,
 			ExpiryPolicy: s.expiryPolicy,
 			Sessions:     sessions,
+			Tokens:       s.issuer,
 		},
 		&device.Handler{
 			IssuerURL:        s.issuerURL,
