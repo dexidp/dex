@@ -80,7 +80,7 @@ func (g *tokenExchange) Authorize(ctx context.Context, req *Request, client stor
 	if req.SubjectToken == "" {
 		return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Missing subject_token", Status: http.StatusBadRequest}
 	}
-	if g.delegation.actorConnectors[req.ConnectorID] {
+	if g.delegation.isActorConnector(client.ID, req.ConnectorID) {
 		return nil, invalidRequest("connector only verifies actor tokens")
 	}
 
@@ -212,7 +212,7 @@ func (g *tokenExchange) selfSubject(ctx context.Context, req *Request, client st
 	if _, oerr := g.resolveConnector(ctx, connectorID, client, oauth2.GrantTypeTokenExchange); oerr != nil {
 		return nil, invalidRequest(oerr.Description)
 	}
-	if g.delegation.actorConnectors[connectorID] {
+	if g.delegation.isActorConnector(client.ID, connectorID) {
 		return nil, invalidRequest("connector only verifies actor tokens")
 	}
 	if verified.SessionID != "" && verified.Client.RefreshBoundToSession() && !client.RefreshBoundToSession() {
