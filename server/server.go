@@ -281,6 +281,7 @@ func (s *Server) mount(routes router.Mux, c Config, rc resolvedConfig) {
 			IDJAG:               c.IDJAG,
 			IDJAGMetrics:        idJAGMetrics(c),
 			Delegation:          c.TokenExchangeDelegation,
+			MaxActorChainDepth:  c.TokenExchangeMaxActorChainDepth,
 		},
 		&userinfo.Handler{
 			Issuer: s.issuerURL.String(),

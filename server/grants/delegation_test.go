@@ -68,10 +68,13 @@ func TestEarliestExpiry(t *testing.T) {
 }
 
 func TestNewDelegationPolicies(t *testing.T) {
+	require.Equal(t, DefaultMaxActorChainDepth, newDelegationPolicies(nil, 0).maxActorChainDepth)
+	require.Equal(t, 2, newDelegationPolicies(nil, 2).maxActorChainDepth)
+
 	p := newDelegationPolicies([]DelegationPolicy{
 		{ClientID: "a", ActorConnectors: []string{"x"}},
 		{ClientID: "b", ActorConnectors: []string{"x", "y"}},
-	})
+	}, 0)
 	require.Equal(t, []string{"x", "y"}, p.byClient["b"].ActorConnectors)
 	_, ok := p.byClient["c"]
 	require.False(t, ok)
@@ -81,18 +84,23 @@ func TestNewDelegationPolicies(t *testing.T) {
 }
 
 func TestPriorActor(t *testing.T) {
-	got, err := priorActor(nil)
+	got, err := priorActor(nil, 1)
 	require.NoError(t, err)
 	require.Nil(t, got)
 
-	got, err = priorActor(map[string]any{"iss": "https://b", "sub": "b", "act": map[string]any{"sub": "a"}})
+	got, err = priorActor(map[string]any{"iss": "https://b", "sub": "b", "act": map[string]any{"sub": "a"}}, 2)
 	require.NoError(t, err)
 	require.Equal(t, &tokens.ActorClaims{Issuer: "https://b", Subject: "b", Act: &tokens.ActorClaims{Subject: "a"}}, got)
 
 	for _, bad := range []any{"a", map[string]any{"iss": "https://b"}, map[string]any{"sub": "b", "act": map[string]any{}}} {
-		_, err := priorActor(bad)
+		_, err := priorActor(bad, 2)
 		require.Error(t, err, "%v", bad)
 	}
+
+	_, err = priorActor(map[string]any{"sub": "b", "act": map[string]any{"sub": "a"}}, 1)
+	require.ErrorIs(t, err, errActorChainTooDeep)
+	_, err = priorActor(map[string]any{"sub": "a"}, 0)
+	require.ErrorIs(t, err, errActorChainTooDeep)
 }
 
 func TestDelegatedScopes(t *testing.T) {

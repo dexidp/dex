@@ -38,13 +38,27 @@ var standardScopes = map[string]bool{
 	tokens.ScopeFederatedID: true,
 }
 
+// DefaultMaxActorChainDepth is the number of actors an issued act claim may
+// name when no limit is configured.
+const DefaultMaxActorChainDepth = 4
+
+// errActorChainTooDeep is returned when a subject's act claim already names
+// as many actors as an issued token may carry.
+var errActorChainTooDeep = errors.New("act claim exceeds the maximum chain depth")
+
 // delegationPolicies indexes the configured policies by client.
 type delegationPolicies struct {
 	byClient map[string]DelegationPolicy
+	// maxActorChainDepth bounds the actors in an issued act claim, the new
+	// actor included, so repeated exchanges cannot grow a token without limit.
+	maxActorChainDepth int
 }
 
-func newDelegationPolicies(policies []DelegationPolicy) delegationPolicies {
-	p := delegationPolicies{byClient: make(map[string]DelegationPolicy, len(policies))}
+func newDelegationPolicies(policies []DelegationPolicy, maxActorChainDepth int) delegationPolicies {
+	if maxActorChainDepth <= 0 {
+		maxActorChainDepth = DefaultMaxActorChainDepth
+	}
+	p := delegationPolicies{byClient: make(map[string]DelegationPolicy, len(policies)), maxActorChainDepth: maxActorChainDepth}
 	for _, policy := range policies {
 		p.byClient[policy.ClientID] = policy
 	}
@@ -145,17 +159,21 @@ func mayActAllows(mayAct any, actor map[string]any, clientID string, singleActor
 
 // priorActor decodes a delegated subject token's act claim, with any nested
 // chain, so a new actor can be placed in front of it (RFC 8693 §4.1). It
-// returns nil when the claim is absent and an error when it is present but has
-// no sub at some level.
-func priorActor(claim any) (*tokens.ActorClaims, error) {
+// returns nil when the claim is absent, errActorChainTooDeep when the chain
+// names more than maxActors actors, and another error when it has no sub at
+// some level.
+func priorActor(claim any, maxActors int) (*tokens.ActorClaims, error) {
 	if claim == nil {
 		return nil, nil
+	}
+	if maxActors <= 0 {
+		return nil, errActorChainTooDeep
 	}
 	m, ok := claim.(map[string]any)
 	if !ok || claimString(m, "sub") == "" {
 		return nil, errors.New("malformed act claim")
 	}
-	inner, err := priorActor(m["act"])
+	inner, err := priorActor(m["act"], maxActors-1)
 	if err != nil {
 		return nil, err
 	}

@@ -383,12 +383,13 @@ func runServe(options serveOptions) error {
 	}
 
 	serverConfig := server.Config{
-		AllowedGrantTypes:       c.OAuth2.GrantTypes,
-		SupportedResponseTypes:  c.OAuth2.ResponseTypes,
-		SkipApprovalScreen:      c.OAuth2.SkipApprovalScreen,
-		AlwaysShowLoginScreen:   c.OAuth2.AlwaysShowLoginScreen,
-		PasswordConnector:       c.OAuth2.PasswordConnector,
-		TokenExchangeDelegation: delegationPolicies(c.OAuth2.TokenExchange.Delegation),
+		AllowedGrantTypes:               c.OAuth2.GrantTypes,
+		SupportedResponseTypes:          c.OAuth2.ResponseTypes,
+		SkipApprovalScreen:              c.OAuth2.SkipApprovalScreen,
+		AlwaysShowLoginScreen:           c.OAuth2.AlwaysShowLoginScreen,
+		PasswordConnector:               c.OAuth2.PasswordConnector,
+		TokenExchangeDelegation:         delegationPolicies(c.OAuth2.TokenExchange.Delegation),
+		TokenExchangeMaxActorChainDepth: c.OAuth2.TokenExchange.MaxActorChainDepth,
 		PKCE: authflow.PKCEConfig{
 			Enforce:                       c.OAuth2.PKCE.Enforce,
 			CodeChallengeMethodsSupported: c.OAuth2.PKCE.CodeChallengeMethodsSupported,

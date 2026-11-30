@@ -166,6 +166,9 @@ type Handler struct {
 	// Delegation enables RFC 8693 delegation on the token-exchange grant for
 	// the listed clients.
 	Delegation []DelegationPolicy
+	// MaxActorChainDepth bounds the number of actors in an issued act claim,
+	// the new actor included. Zero means DefaultMaxActorChainDepth.
+	MaxActorChainDepth int
 
 	grants map[string]Grant
 }
@@ -186,7 +189,7 @@ func (h *Handler) Mount(m router.Mux) {
 	h.register(h.SupportedGrantTypes,
 		&clientCredentials{issuer: h.Issuer, logger: h.Logger},
 		&password{issuer: h.Issuer, logger: h.Logger, connectorID: h.PasswordConnector, storage: h.Storage, sessionsEnabled: h.SessionsEnabled, now: h.Now},
-		&tokenExchange{issuer: h.Issuer, storage: h.Storage, logger: h.Logger, idJAG: newIDJAG(h.IDJAG, h.Issuer, h.Sessions, h.IDJAGMetrics, h.Logger), delegation: newDelegationPolicies(h.Delegation), resolveConnector: h.resolveConnector},
+		&tokenExchange{issuer: h.Issuer, storage: h.Storage, logger: h.Logger, idJAG: newIDJAG(h.IDJAG, h.Issuer, h.Sessions, h.IDJAGMetrics, h.Logger), delegation: newDelegationPolicies(h.Delegation, h.MaxActorChainDepth), resolveConnector: h.resolveConnector},
 		&authorizationCode{issuer: h.Issuer, storage: h.Storage, connectors: h.Connectors, now: h.Now, logger: h.Logger},
 		&refresh{storage: h.Storage, issuer: h.Issuer, policy: h.RefreshPolicy, sessions: h.Sessions, sessionsEnabled: h.SessionsEnabled, now: h.Now, logger: h.Logger},
 		&deviceCode{storage: h.Storage, now: h.Now, logger: h.Logger},
