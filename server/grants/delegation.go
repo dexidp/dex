@@ -42,6 +42,12 @@ var standardScopes = map[string]bool{
 // name when no limit is configured.
 const DefaultMaxActorChainDepth = 4
 
+// maxActClaimBytes bounds the serialized act claim of an issued token. Actor
+// identities come from verified tokens but have no length limit of their own;
+// 4 KiB keeps a token carrying the claim within common 8 KiB header limits
+// after base64 encoding.
+const maxActClaimBytes = 4096
+
 // errActorChainTooDeep is returned when a subject's act claim already names
 // as many actors as an issued token may carry.
 var errActorChainTooDeep = errors.New("act claim exceeds the maximum chain depth")

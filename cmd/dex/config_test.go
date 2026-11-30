@@ -863,7 +863,7 @@ connectors:
 	t.Run("negative maxActorChainDepth", func(t *testing.T) {
 		invalid := c
 		invalid.OAuth2.TokenExchange.MaxActorChainDepth = -1
-		require.ErrorContains(t, invalid.Validate(), "maxActorChainDepth must be positive")
+		require.ErrorContains(t, invalid.Validate(), "maxActorChainDepth must not be negative")
 	})
 
 	t.Run("connectors from storage only", func(t *testing.T) {

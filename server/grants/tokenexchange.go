@@ -2,6 +2,7 @@ package grants
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -424,6 +425,9 @@ func (g *tokenExchange) authorizeActor(ctx context.Context, req *Request, client
 	actor := &tokens.ActorClaims{Issuer: claimString(actorClaims, "iss"), Subject: claimString(actorClaims, "sub"), Act: prior}
 	if actor.Subject == "" {
 		return nil, time.Time{}, invalidRequest("invalid actor_token")
+	}
+	if encoded, err := json.Marshal(actor); err != nil || len(encoded) > maxActClaimBytes {
+		return nil, time.Time{}, invalidRequest("delegation chain is too large")
 	}
 	g.logger.InfoContext(ctx, "token exchange actor verified", "client_id", client.ID, "actor_connector_id", actorConnID, "actor_iss", actor.Issuer, "actor_sub", actor.Subject)
 	return actor, earliestExpiry(subjectClaims, actorClaims), nil
