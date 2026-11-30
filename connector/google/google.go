@@ -311,11 +311,18 @@ func (c *googleConnector) getGroups(email string, fetchTransitiveGroupMembership
 		return nil, err
 	}
 
+	// Without an impersonated admin the Directory API cannot infer the
+	// domain from the caller, so it has to be passed explicitly. This also
+	// limits the result to groups of that domain.
+	restrictToDomain := adminEmail == "" && domain != wildcardDomainToAdminEmail
+	if restrictToDomain {
+		c.logger.Debug("no admin to impersonate, listing groups of the member's domain only; groups from other domains are skipped",
+			"member", email, "domain", domain)
+	}
+
 	for {
 		call := adminSrv.Groups.List().UserKey(email).PageToken(groupsList.NextPageToken)
-		// Without an impersonated admin the Directory API cannot infer the
-		// domain from the caller, so it has to be passed explicitly.
-		if adminEmail == "" && domain != wildcardDomainToAdminEmail {
+		if restrictToDomain {
 			call = call.Domain(domain)
 		}
 		groupsList, err = call.Do()
