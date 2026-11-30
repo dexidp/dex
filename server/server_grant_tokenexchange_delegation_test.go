@@ -164,8 +164,12 @@ func TestHandleTokenExchangeDelegation(t *testing.T) {
 		{name: "delegating client without actor impersonates", edit: dropActor, expectedCode: http.StatusOK},
 		{name: "actor_connector_id is not a parameter", edit: func(v url.Values) { v.Set("actor_connector_id", "mock") }, expectedCode: http.StatusOK},
 		{name: "actor connector as subject connector", edit: func(v url.Values) { v.Set("connector_id", "actor") }, expectedCode: http.StatusBadRequest, expectedError: "connector only verifies actor tokens"},
-		{name: "actor connector as subject connector for plain client", edit: func(v url.Values) {
+		{name: "another client's actor connector as subject connector", edit: func(v url.Values) {
 			plain(v)
+			v.Set("connector_id", "actor")
+		}, expectedCode: http.StatusOK},
+		{name: "own actor connector as subject connector without actor", edit: func(v url.Values) {
+			dropActor(v)
 			v.Set("connector_id", "actor")
 		}, expectedCode: http.StatusBadRequest, expectedError: "connector only verifies actor tokens"},
 		{name: "access_token subject", edit: func(v url.Values) { v.Set("subject_token_type", oauth2.TokenTypeAccess) }, expectedCode: http.StatusBadRequest, expectedError: "token type not supported for delegation"},
@@ -391,7 +395,8 @@ func TestHandleTokenExchangeSelfIssuedSubject(t *testing.T) {
 }
 
 // The connector encoded in a Dex-issued subject token's sub must pass the
-// requesting client's connector policy and must not be an actor connector.
+// requesting client's connector policy and must not be one of its own actor
+// connectors.
 func TestHandleTokenExchangeSelfIssuedSubjectConnector(t *testing.T) {
 	httpServer, s, _, _ := delegationServer(t, time.Now(), func(c *Config) {
 		require.NoError(t, c.Storage.CreateClient(t.Context(), storage.Client{ID: "restricted", Secret: "secret", AllowedConnectors: []string{"other"}}))
@@ -409,9 +414,12 @@ func TestHandleTokenExchangeSelfIssuedSubjectConnector(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
 	require.Contains(t, rr.Body.String(), "Connector not allowed for this client.")
 
-	rr = postToken(t, s, httpServer, exchangeValues("plain", "", sign("plain", "actor"), oauth2.TokenTypeAccess, false))
+	rr = postToken(t, s, httpServer, exchangeValues("gateway", "", sign("gateway", "actor"), oauth2.TokenTypeAccess, false))
 	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
 	require.Contains(t, rr.Body.String(), "connector only verifies actor tokens")
+
+	rr = postToken(t, s, httpServer, exchangeValues("plain", "", sign("plain", "actor"), oauth2.TokenTypeAccess, false))
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 }
 
 // A Dex-issued subject token bound to a session is refused once the session

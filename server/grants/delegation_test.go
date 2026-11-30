@@ -72,10 +72,12 @@ func TestNewDelegationPolicies(t *testing.T) {
 		{ClientID: "a", ActorConnectors: []string{"x"}},
 		{ClientID: "b", ActorConnectors: []string{"x", "y"}},
 	})
-	require.Equal(t, map[string]bool{"x": true, "y": true}, p.actorConnectors)
 	require.Equal(t, []string{"x", "y"}, p.byClient["b"].ActorConnectors)
 	_, ok := p.byClient["c"]
 	require.False(t, ok)
+	require.True(t, p.isActorConnector("a", "x"))
+	require.False(t, p.isActorConnector("a", "y"), "another client's actor connector")
+	require.False(t, p.isActorConnector("c", "x"), "client without delegation")
 }
 
 func TestPriorActor(t *testing.T) {

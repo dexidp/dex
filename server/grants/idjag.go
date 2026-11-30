@@ -168,7 +168,7 @@ func (exchange *tokenExchange) authorizeIDJAG(ctx context.Context, req *Request,
 	if err != nil {
 		return nil, err
 	}
-	if exchange.delegation.actorConnectors[req.ConnectorID] {
+	if exchange.delegation.isActorConnector(client.ID, req.ConnectorID) {
 		return nil, invalidRequest("connector only verifies actor tokens")
 	}
 	audience := req.Audience[0]

@@ -38,25 +38,24 @@ var standardScopes = map[string]bool{
 	tokens.ScopeFederatedID: true,
 }
 
-// delegationPolicies indexes the configured policies by client and collects the
-// set of actor connectors, which no client may use as a subject connector.
+// delegationPolicies indexes the configured policies by client.
 type delegationPolicies struct {
-	byClient        map[string]DelegationPolicy
-	actorConnectors map[string]bool
+	byClient map[string]DelegationPolicy
 }
 
 func newDelegationPolicies(policies []DelegationPolicy) delegationPolicies {
-	p := delegationPolicies{
-		byClient:        make(map[string]DelegationPolicy, len(policies)),
-		actorConnectors: map[string]bool{},
-	}
+	p := delegationPolicies{byClient: make(map[string]DelegationPolicy, len(policies))}
 	for _, policy := range policies {
 		p.byClient[policy.ClientID] = policy
-		for _, id := range policy.ActorConnectors {
-			p.actorConnectors[id] = true
-		}
 	}
 	return p
+}
+
+// isActorConnector reports whether connectorID is one of the client's actor
+// connectors. A client may not use its own actor connectors as subject
+// connectors; other clients are governed by their allowedConnectors only.
+func (p delegationPolicies) isActorConnector(clientID, connectorID string) bool {
+	return slices.Contains(p.byClient[clientID].ActorConnectors, connectorID)
 }
 
 // claimString returns a string claim, or "" when absent or not a string.
