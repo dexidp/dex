@@ -403,7 +403,10 @@ func (g *tokenExchange) authorizeActor(ctx context.Context, req *Request, client
 	if !slices.Contains([]string{oauth2.TokenTypeID, oauth2.TokenTypeJWT}, req.ActorTokenType) {
 		return nil, time.Time{}, invalidRequest("token type not supported for delegation")
 	}
-	prior, err := priorActor(subjectClaims["act"])
+	prior, err := priorActor(subjectClaims["act"], g.delegation.maxActorChainDepth-1)
+	if errors.Is(err, errActorChainTooDeep) {
+		return nil, time.Time{}, invalidRequest("delegation chain is too deep")
+	}
 	if err != nil {
 		return nil, time.Time{}, invalidRequest("invalid subject_token")
 	}

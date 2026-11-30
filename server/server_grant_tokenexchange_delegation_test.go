@@ -95,6 +95,19 @@ func introspect(t *testing.T, s *Server, httpServer *httptest.Server, token stri
 	return intro
 }
 
+// actChain returns an act claim naming n nested actors.
+func actChain(n int) map[string]any {
+	var act map[string]any
+	for i := range n {
+		next := map[string]any{"sub": fmt.Sprintf("earlier-%d", i)}
+		if act != nil {
+			next["act"] = act
+		}
+		act = next
+	}
+	return act
+}
+
 func dropActor(v url.Values) {
 	v.Del("actor_token")
 	v.Del("actor_token_type")
@@ -180,6 +193,7 @@ func TestHandleTokenExchangeDelegation(t *testing.T) {
 		{name: "actor audience is another client", actor: func(c map[string]any) { c["aud"] = "other" }, expectedCode: http.StatusBadRequest, expectedError: "actor token audience does not include this client"},
 		{name: "actor without audience", actor: func(c map[string]any) { delete(c, "aud") }, expectedCode: http.StatusBadRequest, expectedError: "actor token audience does not include this client"},
 		{name: "subject act without sub", subject: func(c map[string]any) { c["act"] = map[string]any{"iss": "https://earlier.example.test"} }, expectedCode: http.StatusBadRequest, expectedError: "invalid subject_token"},
+		{name: "delegated subject past the maximum chain depth", subject: func(c map[string]any) { c["act"] = actChain(4) }, expectedCode: http.StatusBadRequest, expectedError: "delegation chain is too deep"},
 		{name: "plain client with delegated subject", edit: plain, subject: func(c map[string]any) { c["act"] = map[string]any{"sub": "earlier"} }, expectedCode: http.StatusBadRequest, expectedError: "delegated subject tokens require an actor_token"},
 		{name: "may_act names another actor", subject: func(c map[string]any) { c["may_act"] = map[string]any{"sub": "someone-else"} }, expectedCode: http.StatusBadRequest, expectedError: "actor is not authorized by the subject token's may_act claim"},
 		{name: "may_act with an unknown member", subject: func(c map[string]any) { c["may_act"] = map[string]any{"client_id": "gateway", "groups": []any{"x"}} }, expectedCode: http.StatusBadRequest, expectedError: "actor is not authorized by the subject token's may_act claim"},
@@ -531,4 +545,33 @@ func TestHandleTokenExchangeDelegationChain(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
 		require.Contains(t, rr.Body.String(), "subject token does not carry the requested scopes")
 	})
+}
+
+// A client that re-exchanges its own delegated token with the same actor token
+// nests one more actor each time; maxActorChainDepth stops the chain.
+func TestHandleTokenExchangeDelegationChainDepth(t *testing.T) {
+	now := time.Now()
+	httpServer, s, subjectConn, actorConn := delegationServer(t, now, func(c *Config) {
+		c.TokenExchangeMaxActorChainDepth = 2
+	})
+	defer httpServer.Close()
+	subjectConn.Claims = map[string]any{"sub": "person-1", "aud": "gateway"}
+	actorConn.Claims = map[string]any{"iss": delegationActorIssuer, "sub": delegationActorSubject, "aud": "gateway", "exp": float64(now.Add(10 * time.Minute).Unix())}
+
+	first := exchangeValues("gateway", "mock", "subject", oauth2.TokenTypeID, true)
+	first.Set("scope", "openid tools:read")
+	token := exchangedToken(t, s, httpServer, first)
+
+	again := exchangeValues("gateway", "", token, oauth2.TokenTypeAccess, true)
+	again.Set("scope", "openid tools:read")
+	token = exchangedToken(t, s, httpServer, again)
+	require.Equal(t, map[string]any{
+		"iss": delegationActorIssuer, "sub": delegationActorSubject,
+		"act": map[string]any{"iss": delegationActorIssuer, "sub": delegationActorSubject},
+	}, jwtPayload(t, token)["act"])
+
+	again.Set("subject_token", token)
+	rr := postToken(t, s, httpServer, again)
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "delegation chain is too deep")
 }
