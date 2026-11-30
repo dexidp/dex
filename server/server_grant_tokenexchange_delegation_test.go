@@ -194,6 +194,10 @@ func TestHandleTokenExchangeDelegation(t *testing.T) {
 		{name: "actor without audience", actor: func(c map[string]any) { delete(c, "aud") }, expectedCode: http.StatusBadRequest, expectedError: "actor token audience does not include this client"},
 		{name: "subject act without sub", subject: func(c map[string]any) { c["act"] = map[string]any{"iss": "https://earlier.example.test"} }, expectedCode: http.StatusBadRequest, expectedError: "invalid subject_token"},
 		{name: "delegated subject past the maximum chain depth", subject: func(c map[string]any) { c["act"] = actChain(4) }, expectedCode: http.StatusBadRequest, expectedError: "delegation chain is too deep"},
+		{name: "actor identity past the act size limit", actor: func(c map[string]any) { c["sub"] = strings.Repeat("a", 4097) }, expectedCode: http.StatusBadRequest, expectedError: "delegation chain is too large"},
+		{name: "delegated subject past the act size limit", subject: func(c map[string]any) {
+			c["act"] = map[string]any{"sub": strings.Repeat("a", 2048), "act": map[string]any{"sub": strings.Repeat("b", 2048)}}
+		}, expectedCode: http.StatusBadRequest, expectedError: "delegation chain is too large"},
 		{name: "plain client with delegated subject", edit: plain, subject: func(c map[string]any) { c["act"] = map[string]any{"sub": "earlier"} }, expectedCode: http.StatusBadRequest, expectedError: "delegated subject tokens require an actor_token"},
 		{name: "may_act names another actor", subject: func(c map[string]any) { c["may_act"] = map[string]any{"sub": "someone-else"} }, expectedCode: http.StatusBadRequest, expectedError: "actor is not authorized by the subject token's may_act claim"},
 		{name: "may_act with an unknown member", subject: func(c map[string]any) { c["may_act"] = map[string]any{"client_id": "gateway", "groups": []any{"x"}} }, expectedCode: http.StatusBadRequest, expectedError: "actor is not authorized by the subject token's may_act claim"},
