@@ -47,3 +47,23 @@ func TestClientGrantTypesRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+func TestClientGrantTypesRejectsUnknown(t *testing.T) {
+	logger := newLogger(t)
+	client := newAPI(t, memory.New(logger), logger)
+	t.Cleanup(client.Close)
+	unknown := []string{"client_credential"}
+
+	_, err := client.CreateClient(t.Context(), &api.CreateClientReq{Client: &api.Client{
+		Id: "restricted", Secret: "test-secret", GrantTypes: unknown,
+	}})
+	require.ErrorContains(t, err, `unknown grant type "client_credential"`)
+
+	_, err = client.CreateClient(t.Context(), &api.CreateClientReq{Client: &api.Client{Id: "restricted", Secret: "test-secret"}})
+	require.NoError(t, err)
+	_, err = client.UpdateClient(t.Context(), &api.UpdateClientReq{Id: "restricted", GrantTypes: &api.GrantTypes{GrantTypes: unknown}})
+	require.ErrorContains(t, err, `unknown grant type "client_credential"`)
+	stored, err := client.GetClient(t.Context(), &api.GetClientReq{Id: "restricted"})
+	require.NoError(t, err)
+	require.Empty(t, stored.Client.GrantTypes)
+}

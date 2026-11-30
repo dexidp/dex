@@ -170,17 +170,6 @@ func (h *Handler) parseDeviceCodeRequest(r *http.Request) (deviceCodeRequest, *d
 // createDeviceAuthorization mints and stores the device and user codes and builds
 // the authorization response the device polls against.
 func (h *Handler) createDeviceAuthorization(ctx context.Context, req deviceCodeRequest) (*DeviceCodeResponse, *deviceFlowError) {
-	client, err := h.Storage.GetClient(ctx, req.clientID)
-	if err != nil {
-		if err != storage.ErrNotFound {
-			h.Logger.ErrorContext(ctx, "failed to get device client", "err", err)
-			return nil, &deviceFlowError{status: http.StatusInternalServerError, code: oauth2.ServerError}
-		}
-		return nil, &deviceFlowError{status: http.StatusBadRequest, code: oauth2.InvalidClient}
-	}
-	if !client.AllowsGrantType(oauth2.GrantTypeDeviceCode) {
-		return nil, &deviceFlowError{status: http.StatusBadRequest, code: oauth2.UnauthorizedClient, message: "Grant type is not allowed for this client."}
-	}
 	h.Logger.InfoContext(ctx, "received device request", "client_id", req.clientID, "scoped", req.scopes)
 
 	deviceCode := storage.NewDeviceCode()
@@ -201,7 +190,6 @@ func (h *Handler) createDeviceAuthorization(ctx context.Context, req deviceCodeR
 
 	if err := h.Storage.CreateDeviceToken(ctx, storage.DeviceToken{
 		DeviceCode:          deviceCode,
-		ClientID:            req.clientID,
 		Status:              oauth2.DeviceTokenPending,
 		Expiry:              expireTime,
 		LastRequestTime:     h.Now(),
@@ -245,8 +233,13 @@ func (h *Handler) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Issue a code only to a client that can complete the flow.
-	if _, oerr := grants.AuthenticateClient(r.Context(), h.Storage, h.Logger, req.clientID, req.clientSecret); oerr != nil {
+	client, oerr := grants.AuthenticateClient(r.Context(), h.Storage, h.Logger, req.clientID, req.clientSecret)
+	if oerr != nil {
 		h.writeFlowError(r, w, oauth2FlowError(oerr))
+		return
+	}
+	if !client.AllowsGrantType(oauth2.GrantTypeDeviceCode) {
+		h.writeFlowError(r, w, &deviceFlowError{status: http.StatusBadRequest, code: oauth2.UnauthorizedClient, message: "Grant type is not allowed for this client."})
 		return
 	}
 

@@ -711,7 +711,6 @@ type DeviceRequest struct {
 // DeviceToken is a structure which represents the actual token of an authorized device and its rotation parameters
 type DeviceToken struct {
 	DeviceCode          string
-	ClientID            string
 	Status              string
 	Token               string
 	Expiry              time.Time

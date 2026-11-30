@@ -515,7 +515,6 @@ var migrations = []migration{
 	{
 		stmts: []string{
 			`alter table client add column grant_types bytea;`,
-			`alter table device_token add column client_id text not null default '';`,
 		},
 	},
 }

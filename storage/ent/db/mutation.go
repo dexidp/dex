@@ -5409,7 +5409,6 @@ type DeviceTokenMutation struct {
 	device_code           *string
 	status                *string
 	token                 *[]byte
-	client_id             *string
 	expiry                *time.Time
 	last_request          *time.Time
 	poll_interval         *int
@@ -5639,42 +5638,6 @@ func (m *DeviceTokenMutation) TokenCleared() bool {
 func (m *DeviceTokenMutation) ResetToken() {
 	m.token = nil
 	delete(m.clearedFields, devicetoken.FieldToken)
-}
-
-// SetClientID sets the "client_id" field.
-func (m *DeviceTokenMutation) SetClientID(s string) {
-	m.client_id = &s
-}
-
-// ClientID returns the value of the "client_id" field in the mutation.
-func (m *DeviceTokenMutation) ClientID() (r string, exists bool) {
-	v := m.client_id
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldClientID returns the old "client_id" field's value of the DeviceToken entity.
-// If the DeviceToken object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *DeviceTokenMutation) OldClientID(ctx context.Context) (v string, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldClientID is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldClientID requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldClientID: %w", err)
-	}
-	return oldValue.ClientID, nil
-}
-
-// ResetClientID resets all changes to the "client_id" field.
-func (m *DeviceTokenMutation) ResetClientID() {
-	m.client_id = nil
 }
 
 // SetExpiry sets the "expiry" field.
@@ -5911,7 +5874,7 @@ func (m *DeviceTokenMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *DeviceTokenMutation) Fields() []string {
-	fields := make([]string, 0, 9)
+	fields := make([]string, 0, 8)
 	if m.device_code != nil {
 		fields = append(fields, devicetoken.FieldDeviceCode)
 	}
@@ -5920,9 +5883,6 @@ func (m *DeviceTokenMutation) Fields() []string {
 	}
 	if m.token != nil {
 		fields = append(fields, devicetoken.FieldToken)
-	}
-	if m.client_id != nil {
-		fields = append(fields, devicetoken.FieldClientID)
 	}
 	if m.expiry != nil {
 		fields = append(fields, devicetoken.FieldExpiry)
@@ -5953,8 +5913,6 @@ func (m *DeviceTokenMutation) Field(name string) (ent.Value, bool) {
 		return m.Status()
 	case devicetoken.FieldToken:
 		return m.Token()
-	case devicetoken.FieldClientID:
-		return m.ClientID()
 	case devicetoken.FieldExpiry:
 		return m.Expiry()
 	case devicetoken.FieldLastRequest:
@@ -5980,8 +5938,6 @@ func (m *DeviceTokenMutation) OldField(ctx context.Context, name string) (ent.Va
 		return m.OldStatus(ctx)
 	case devicetoken.FieldToken:
 		return m.OldToken(ctx)
-	case devicetoken.FieldClientID:
-		return m.OldClientID(ctx)
 	case devicetoken.FieldExpiry:
 		return m.OldExpiry(ctx)
 	case devicetoken.FieldLastRequest:
@@ -6021,13 +5977,6 @@ func (m *DeviceTokenMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetToken(v)
-		return nil
-	case devicetoken.FieldClientID:
-		v, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetClientID(v)
 		return nil
 	case devicetoken.FieldExpiry:
 		v, ok := value.(time.Time)
@@ -6145,9 +6094,6 @@ func (m *DeviceTokenMutation) ResetField(name string) error {
 		return nil
 	case devicetoken.FieldToken:
 		m.ResetToken()
-		return nil
-	case devicetoken.FieldClientID:
-		m.ResetClientID()
 		return nil
 	case devicetoken.FieldExpiry:
 		m.ResetExpiry()

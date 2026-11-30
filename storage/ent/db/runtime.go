@@ -170,16 +170,12 @@ func init() {
 	devicetokenDescStatus := devicetokenFields[1].Descriptor()
 	// devicetoken.StatusValidator is a validator for the "status" field. It is called by the builders before save.
 	devicetoken.StatusValidator = devicetokenDescStatus.Validators[0].(func(string) error)
-	// devicetokenDescClientID is the schema descriptor for client_id field.
-	devicetokenDescClientID := devicetokenFields[3].Descriptor()
-	// devicetoken.DefaultClientID holds the default value on creation for the client_id field.
-	devicetoken.DefaultClientID = devicetokenDescClientID.Default.(string)
 	// devicetokenDescCodeChallenge is the schema descriptor for code_challenge field.
-	devicetokenDescCodeChallenge := devicetokenFields[7].Descriptor()
+	devicetokenDescCodeChallenge := devicetokenFields[6].Descriptor()
 	// devicetoken.DefaultCodeChallenge holds the default value on creation for the code_challenge field.
 	devicetoken.DefaultCodeChallenge = devicetokenDescCodeChallenge.Default.(string)
 	// devicetokenDescCodeChallengeMethod is the schema descriptor for code_challenge_method field.
-	devicetokenDescCodeChallengeMethod := devicetokenFields[8].Descriptor()
+	devicetokenDescCodeChallengeMethod := devicetokenFields[7].Descriptor()
 	// devicetoken.DefaultCodeChallengeMethod holds the default value on creation for the code_challenge_method field.
 	devicetoken.DefaultCodeChallengeMethod = devicetokenDescCodeChallengeMethod.Default.(string)
 	keysFields := schema.Keys{}.Fields()

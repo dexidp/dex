@@ -905,7 +905,6 @@ type DeviceToken struct {
 	k8sapi.ObjectMeta `json:"metadata,omitempty"`
 
 	Status              string    `json:"status,omitempty"`
-	ClientID            string    `json:"clientID,omitempty"`
 	Token               string    `json:"token,omitempty"`
 	Expiry              time.Time `json:"expiry"`
 	LastRequestTime     time.Time `json:"last_request"`
@@ -932,7 +931,6 @@ func (cli *client) fromStorageDeviceToken(t storage.DeviceToken) DeviceToken {
 			Namespace: cli.namespace,
 		},
 		Status:              t.Status,
-		ClientID:            t.ClientID,
 		Token:               t.Token,
 		Expiry:              t.Expiry,
 		LastRequestTime:     t.LastRequestTime,
@@ -946,7 +944,6 @@ func (cli *client) fromStorageDeviceToken(t storage.DeviceToken) DeviceToken {
 func toStorageDeviceToken(t DeviceToken) storage.DeviceToken {
 	return storage.DeviceToken{
 		DeviceCode:          t.ObjectMeta.Name,
-		ClientID:            t.ClientID,
 		Status:              t.Status,
 		Token:               t.Token,
 		Expiry:              t.Expiry,

@@ -32,6 +32,17 @@ const (
 	GrantTypeClientCredentials = "client_credentials"
 )
 
+// ClientGrantTypes are the grant types a client's grantTypes may list.
+var ClientGrantTypes = map[string]bool{
+	GrantTypeAuthorizationCode: true,
+	GrantTypeRefreshToken:      true,
+	GrantTypeImplicit:          true,
+	GrantTypePassword:          true,
+	GrantTypeDeviceCode:        true,
+	GrantTypeTokenExchange:     true,
+	GrantTypeClientCredentials: true,
+}
+
 // Token-exchange token types (RFC 8693 §3).
 const (
 	TokenTypeAccess  = "urn:ietf:params:oauth:token-type:access_token"

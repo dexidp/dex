@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/dexidp/dex/api/v2"
+	"github.com/dexidp/dex/server/oauth2"
 	"github.com/dexidp/dex/storage"
 )
 
@@ -49,6 +50,11 @@ func (d dexAPI) CreateClient(ctx context.Context, req *api.CreateClientReq) (*ap
 	if err := storage.ValidateRefreshTokenLifetime(req.Client.RefreshTokenLifetime); err != nil {
 		return nil, err
 	}
+	for _, gt := range req.Client.GrantTypes {
+		if !oauth2.ClientGrantTypes[gt] {
+			return nil, fmt.Errorf("unknown grant type %q", gt)
+		}
+	}
 
 	c := storage.Client{
 		ID:                     req.Client.Id,
@@ -84,6 +90,11 @@ func (d dexAPI) UpdateClient(ctx context.Context, req *api.UpdateClientReq) (*ap
 	}
 	if err := storage.ValidateRefreshTokenLifetime(req.GetRefreshTokenLifetime()); err != nil {
 		return nil, err
+	}
+	for _, gt := range req.GetGrantTypes().GetGrantTypes() {
+		if !oauth2.ClientGrantTypes[gt] {
+			return nil, fmt.Errorf("unknown grant type %q", gt)
+		}
 	}
 
 	err := d.s.UpdateClient(ctx, req.Id, func(old storage.Client) (storage.Client, error) {
