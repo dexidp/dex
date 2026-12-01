@@ -95,6 +95,7 @@ type staticPasswordsStorage struct {
 // WithStaticPasswords returns a storage with a read-only set of passwords.
 func WithStaticPasswords(s Storage, staticPasswords []Password, logger *slog.Logger) Storage {
 	passwordsByEmail := make(map[string]Password, len(staticPasswords))
+	userIDs := make(map[string]struct{}, len(staticPasswords))
 	for _, p := range staticPasswords {
 		// Enable case insensitive email comparison.
 		lowerEmail := strings.ToLower(p.Email)
@@ -102,6 +103,12 @@ func WithStaticPasswords(s Storage, staticPasswords []Password, logger *slog.Log
 			logger.Error("attempting to create StaticPasswords with the same email id", "email", p.Email)
 		}
 		passwordsByEmail[lowerEmail] = p
+
+		// The subject of an ID token is derived from the user ID.
+		if _, ok := userIDs[p.UserID]; ok {
+			logger.Error("attempting to create StaticPasswords with the same user id, these users get the same subject", "user_id", p.UserID)
+		}
+		userIDs[p.UserID] = struct{}{}
 	}
 
 	return staticPasswordsStorage{s, staticPasswords, passwordsByEmail, logger}

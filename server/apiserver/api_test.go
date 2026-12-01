@@ -116,6 +116,20 @@ func TestPassword(t *testing.T) {
 		t.Fatalf("Created password %s twice", createReq.Password.Email)
 	}
 
+	// Attempt to create a password for another email with the same user ID.
+	duplicateID := api.Password{
+		Email:    "other@example.com",
+		Hash:     p.Hash,
+		Username: "other",
+		UserId:   p.UserId,
+	}
+	if _, err := client.CreatePassword(ctx, &api.CreatePasswordReq{Password: &duplicateID}); err == nil {
+		t.Fatalf("Created password %s with the user ID %s of %s", duplicateID.Email, p.UserId, email)
+	}
+	if _, err := s.GetPassword(ctx, duplicateID.Email); err != storage.ErrNotFound {
+		t.Fatalf("Expected password %s not to be stored, got err %v", duplicateID.Email, err)
+	}
+
 	// Attempt to verify valid password and email
 	goodVerifyReq := &api.VerifyPasswordReq{
 		Email:    email,
