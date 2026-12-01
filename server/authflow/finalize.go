@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"github.com/dexidp/dex/connector"
+	"github.com/dexidp/dex/server/oauth2"
 	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/server/useridentity"
 	"github.com/dexidp/dex/storage"
@@ -90,6 +91,13 @@ func (h *Handler) finalizeLogin(ctx context.Context, identity connector.Identity
 		}
 	}
 	_, canRefresh := conn.(connector.RefreshConnector)
+	if offlineAccessRequested && canRefresh {
+		client, err := h.Storage.GetClient(ctx, authReq.ClientID)
+		if err != nil {
+			return storage.AuthRequest{}, fmt.Errorf("failed to get client: %w", err)
+		}
+		canRefresh = client.AllowsGrantType(oauth2.GrantTypeRefreshToken)
+	}
 
 	if offlineAccessRequested && canRefresh {
 		// Try to retrieve an existing OfflineSession object for the corresponding user.

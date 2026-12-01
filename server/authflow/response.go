@@ -23,6 +23,17 @@ import (
 // it mints the code (and, for implicit/hybrid flows, the tokens) and redirects
 // the browser back to the client, or renders the out-of-band page.
 func (h *Handler) writeResponse(w http.ResponseWriter, r *http.Request, authReq storage.AuthRequest) {
+	if slices.Contains(authReq.ResponseTypes, oauth2.ResponseTypeIDToken) || slices.Contains(authReq.ResponseTypes, oauth2.ResponseTypeToken) {
+		client, authError := h.getClientWithAuthError(r.Context(), authReq.ClientID)
+		if authError != nil {
+			h.renderError(r, w, authError.Status, authError.Error())
+			return
+		}
+		if !oauth2.GrantTypesAllowed(client.GrantTypes, oauth2.AuthorizationGrantTypes(authReq.RedirectURI, authReq.ResponseTypes)) {
+			h.renderError(r, w, http.StatusBadRequest, "Grant type is not allowed for this client.")
+			return
+		}
+	}
 	h.Sessions.UpdateTokenIssuedAt(r, authReq.ClientID)
 
 	ctx := r.Context()

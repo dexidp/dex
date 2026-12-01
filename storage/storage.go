@@ -9,11 +9,12 @@ import (
 	"fmt"
 	"io"
 	"math/big"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+
+	"github.com/dexidp/dex/server/oauth2"
 )
 
 var (
@@ -260,7 +261,17 @@ func (c Client) RefreshBoundToSession() bool {
 
 // AllowsGrantType reports whether the client's grant restrictions permit grantType.
 func (c Client) AllowsGrantType(grantType string) bool {
-	return len(c.GrantTypes) == 0 || slices.Contains(c.GrantTypes, grantType)
+	return oauth2.GrantTypeAllowed(c.GrantTypes, grantType)
+}
+
+// ValidateGrantTypes rejects grant names the server cannot enforce.
+func ValidateGrantTypes(grantTypes []string) error {
+	for _, grantType := range grantTypes {
+		if !oauth2.ClientGrantTypes[grantType] {
+			return fmt.Errorf("unknown grant type %q", grantType)
+		}
+	}
+	return nil
 }
 
 // ClientCredentialsClaims contains claims that are included in tokens issued via

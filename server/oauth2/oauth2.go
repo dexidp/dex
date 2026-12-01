@@ -1,5 +1,11 @@
 package oauth2
 
+import (
+	"net/url"
+	"slices"
+	"strings"
+)
+
 // Error codes returned in OAuth2/OIDC error responses (RFC 6749 §5.2, the OIDC
 // Core spec, and RFC 7662 for token introspection).
 const (
@@ -41,6 +47,38 @@ var ClientGrantTypes = map[string]bool{
 	GrantTypeDeviceCode:        true,
 	GrantTypeTokenExchange:     true,
 	GrantTypeClientCredentials: true,
+}
+
+// GrantTypeAllowed treats an empty restriction as unrestricted.
+func GrantTypeAllowed(configured []string, grantType string) bool {
+	return len(configured) == 0 || slices.Contains(configured, grantType)
+}
+
+// AuthorizationGrantTypes identifies the grants used by an authorization response.
+func AuthorizationGrantTypes(redirectURI string, responseTypes []string) []string {
+	redirect, err := url.Parse(redirectURI)
+	if err == nil && strings.HasSuffix(redirect.Path, DeviceCallbackURI) {
+		return []string{GrantTypeDeviceCode}
+	}
+	grants := []string{}
+	code := slices.Contains(responseTypes, ResponseTypeCode)
+	if code {
+		grants = append(grants, GrantTypeAuthorizationCode)
+	}
+	if slices.Contains(responseTypes, ResponseTypeToken) || (!code && slices.Contains(responseTypes, ResponseTypeIDToken)) {
+		grants = append(grants, GrantTypeImplicit)
+	}
+	return grants
+}
+
+// GrantTypesAllowed requires every requested grant to be permitted.
+func GrantTypesAllowed(configured, requested []string) bool {
+	for _, grantType := range requested {
+		if !GrantTypeAllowed(configured, grantType) {
+			return false
+		}
+	}
+	return true
 }
 
 // Token-exchange token types (RFC 8693 §3).
