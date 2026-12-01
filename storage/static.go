@@ -88,6 +88,7 @@ type staticPasswordsStorage struct {
 	passwords []Password
 	// A map of passwords that is indexed by lower-case email ids
 	passwordsByEmail map[string]Password
+	userIDs          map[string]struct{}
 
 	logger *slog.Logger
 }
@@ -103,15 +104,10 @@ func WithStaticPasswords(s Storage, staticPasswords []Password, logger *slog.Log
 			logger.Error("attempting to create StaticPasswords with the same email id", "email", p.Email)
 		}
 		passwordsByEmail[lowerEmail] = p
-
-		// The subject of an ID token is derived from the user ID.
-		if _, ok := userIDs[p.UserID]; ok {
-			logger.Error("attempting to create StaticPasswords with the same user id, these users get the same subject", "user_id", p.UserID)
-		}
 		userIDs[p.UserID] = struct{}{}
 	}
 
-	return staticPasswordsStorage{s, staticPasswords, passwordsByEmail, logger}
+	return staticPasswordsStorage{s, staticPasswords, passwordsByEmail, userIDs, logger}
 }
 
 func (s staticPasswordsStorage) isStatic(email string) bool {
@@ -151,6 +147,9 @@ func (s staticPasswordsStorage) CreatePassword(ctx context.Context, p Password) 
 	if s.isStatic(p.Email) {
 		return errors.New("static passwords: read-only cannot create password")
 	}
+	if _, ok := s.userIDs[p.UserID]; ok {
+		return ErrUserIDInUse
+	}
 	return s.Storage.CreatePassword(ctx, p)
 }
 
@@ -165,7 +164,16 @@ func (s staticPasswordsStorage) UpdatePassword(ctx context.Context, email string
 	if s.isStatic(email) {
 		return errors.New("static passwords: read-only cannot update password")
 	}
-	return s.Storage.UpdatePassword(ctx, email, updater)
+	return s.Storage.UpdatePassword(ctx, email, func(old Password) (Password, error) {
+		updated, err := updater(old)
+		if err != nil {
+			return updated, err
+		}
+		if _, ok := s.userIDs[updated.UserID]; ok && updated.UserID != old.UserID {
+			return updated, ErrUserIDInUse
+		}
+		return updated, nil
+	})
 }
 
 // staticConnectorsStorage represents a storage with read-only set of connectors.

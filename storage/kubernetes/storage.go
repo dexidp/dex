@@ -270,7 +270,49 @@ func (cli *client) CreateAuthCode(ctx context.Context, c storage.AuthCode) error
 }
 
 func (cli *client) CreatePassword(ctx context.Context, p storage.Password) error {
-	return cli.post(resourcePassword, cli.fromStoragePassword(p))
+	email := strings.ToLower(p.Email)
+	inUse, err := cli.passwordUserIDInUse(p.UserID, email)
+	if err != nil {
+		return err
+	}
+	if inUse {
+		return storage.ErrUserIDInUse
+	}
+
+	if err := cli.post(resourcePassword, cli.fromStoragePassword(p)); err != nil {
+		return err
+	}
+
+	// Kubernetes has no transactions across objects, so check again after
+	// the write. If a concurrent create used the same user ID, remove this
+	// password. Both creates may fail this way, but both cannot succeed:
+	// the later write always sees the earlier one.
+	inUse, err = cli.passwordUserIDInUse(p.UserID, email)
+	if err != nil || inUse {
+		if derr := cli.delete(resourcePassword, cli.idToName(email)); derr != nil {
+			return fmt.Errorf("remove password with duplicate user ID: %v", derr)
+		}
+		if err != nil {
+			return err
+		}
+		return storage.ErrUserIDInUse
+	}
+	return nil
+}
+
+// passwordUserIDInUse reports whether a password other than the one with the
+// given (lower case) email uses userID.
+func (cli *client) passwordUserIDInUse(userID, email string) (bool, error) {
+	var passwordList PasswordList
+	if err := cli.list(resourcePassword, &passwordList); err != nil {
+		return false, fmt.Errorf("failed to list passwords: %v", err)
+	}
+	for _, p := range passwordList.Passwords {
+		if p.UserID == userID && p.Email != email {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (cli *client) CreateRefresh(ctx context.Context, r storage.RefreshToken) error {
@@ -535,9 +577,44 @@ func (cli *client) UpdatePassword(ctx context.Context, email string, updater fun
 	}
 	updated.Email = p.Email
 
+	userIDChanged := updated.UserID != p.UserID
+	if userIDChanged {
+		inUse, err := cli.passwordUserIDInUse(updated.UserID, p.Email)
+		if err != nil {
+			return err
+		}
+		if inUse {
+			return storage.ErrUserIDInUse
+		}
+	}
+
 	newPassword := cli.fromStoragePassword(updated)
 	newPassword.ObjectMeta = p.ObjectMeta
-	return cli.put(resourcePassword, p.ObjectMeta.Name, newPassword)
+	if err := cli.put(resourcePassword, p.ObjectMeta.Name, newPassword); err != nil {
+		return err
+	}
+	if !userIDChanged {
+		return nil
+	}
+
+	// As in CreatePassword, check again after the write and restore the old
+	// user ID if a concurrent write took the new one.
+	inUse, err := cli.passwordUserIDInUse(updated.UserID, p.Email)
+	if err != nil || inUse {
+		current, gerr := cli.getPassword(p.Email)
+		if gerr != nil {
+			return fmt.Errorf("restore password with duplicate user ID: %v", gerr)
+		}
+		current.UserID = p.UserID
+		if perr := cli.put(resourcePassword, current.ObjectMeta.Name, current); perr != nil {
+			return fmt.Errorf("restore password with duplicate user ID: %v", perr)
+		}
+		if err != nil {
+			return err
+		}
+		return storage.ErrUserIDInUse
+	}
+	return nil
 }
 
 func (cli *client) UpdateOfflineSessions(ctx context.Context, userID string, connID string, updater func(old storage.OfflineSessions) (storage.OfflineSessions, error)) error {

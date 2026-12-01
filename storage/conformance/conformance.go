@@ -3,8 +3,11 @@ package conformance
 
 import (
 	"crypto/ecdsa"
+	"errors"
+	"fmt"
 	"reflect"
 	"sort"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,6 +53,8 @@ func RunTests(t *testing.T, newStorage func(t *testing.T) storage.Storage) {
 		{"ClientCRUD", testClientCRUD},
 		{"RefreshTokenCRUD", testRefreshTokenCRUD},
 		{"PasswordCRUD", testPasswordCRUD},
+		{"PasswordUniqueUserID", testPasswordUniqueUserID},
+		{"PasswordConcurrentCreateSameUserID", testPasswordConcurrentCreateSameUserID},
 		{"KeysCRUD", testKeysCRUD},
 		{"OfflineSessionCRUD", testOfflineSessionCRUD},
 		{"ConnectorCRUD", testConnectorCRUD},
@@ -691,6 +696,129 @@ func testPasswordCRUD(t *testing.T, s storage.Storage) {
 
 	_, err = s.GetPassword(ctx, password1.Email)
 	mustBeErrNotFound(t, "password", err)
+}
+
+func testPasswordUniqueUserID(t *testing.T, s storage.Storage) {
+	ctx := t.Context()
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	jane := storage.Password{Email: "jane@example.com", Hash: passwordHash, Username: "jane", UserID: "jane-id"}
+	john := storage.Password{Email: "john@example.com", Hash: passwordHash, Username: "john", UserID: "john-id"}
+	for _, p := range []storage.Password{jane, john} {
+		if err := s.CreatePassword(ctx, p); err != nil {
+			t.Fatalf("create password %s: %v", p.Email, err)
+		}
+	}
+
+	// Another email with the user ID of jane.
+	impostor := storage.Password{Email: "impostor@example.com", Hash: passwordHash, Username: "impostor", UserID: jane.UserID}
+	if err := s.CreatePassword(ctx, impostor); !errors.Is(err, storage.ErrUserIDInUse) {
+		t.Fatalf("create password with a user ID in use: expected storage.ErrUserIDInUse, got %v", err)
+	}
+	_, err = s.GetPassword(ctx, impostor.Email)
+	mustBeErrNotFound(t, "password", err)
+
+	// Creating the same email twice is still reported as ErrAlreadyExists.
+	err = s.CreatePassword(ctx, jane)
+	mustBeErrAlreadyExists(t, "password", err)
+
+	// Changing the user ID of john to the one of jane fails and keeps john's.
+	err = s.UpdatePassword(ctx, john.Email, func(old storage.Password) (storage.Password, error) {
+		old.UserID = jane.UserID
+		return old, nil
+	})
+	if !errors.Is(err, storage.ErrUserIDInUse) {
+		t.Fatalf("update password to a user ID in use: expected storage.ErrUserIDInUse, got %v", err)
+	}
+	got, err := s.GetPassword(ctx, john.Email)
+	if err != nil {
+		t.Fatalf("get password %s: %v", john.Email, err)
+	}
+	if got.UserID != john.UserID {
+		t.Fatalf("expected user ID of %s to stay %q, got %q", john.Email, john.UserID, got.UserID)
+	}
+
+	// Updates that keep the user ID, or move to a free one, still work.
+	if err := s.UpdatePassword(ctx, jane.Email, func(old storage.Password) (storage.Password, error) {
+		old.Username = "jane doe"
+		return old, nil
+	}); err != nil {
+		t.Fatalf("update password without changing the user ID: %v", err)
+	}
+	if err := s.UpdatePassword(ctx, john.Email, func(old storage.Password) (storage.Password, error) {
+		old.UserID = "john-new-id"
+		return old, nil
+	}); err != nil {
+		t.Fatalf("update password to a free user ID: %v", err)
+	}
+
+	// Once jane is deleted, her user ID is free again.
+	if err := s.DeletePassword(ctx, jane.Email); err != nil {
+		t.Fatalf("delete password: %v", err)
+	}
+	if err := s.CreatePassword(ctx, impostor); err != nil {
+		t.Fatalf("create password with a freed user ID: %v", err)
+	}
+}
+
+func testPasswordConcurrentCreateSameUserID(t *testing.T, s storage.Storage) {
+	ctx := t.Context()
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const n = 10
+	const userID = "shared-id"
+	var (
+		wg        sync.WaitGroup
+		mu        sync.Mutex
+		succeeded []string
+	)
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			email := fmt.Sprintf("user%d@example.com", i)
+			err := s.CreatePassword(ctx, storage.Password{
+				Email:    email,
+				Hash:     passwordHash,
+				Username: fmt.Sprintf("user%d", i),
+				UserID:   userID,
+			})
+			// The losers may see ErrUserIDInUse or a backend specific
+			// conflict error, such as a serialization failure.
+			if err == nil {
+				mu.Lock()
+				succeeded = append(succeeded, email)
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Backends with transactions let exactly one create win. Kubernetes has
+	// none and may reject all of them, so only require that at most one won.
+	if len(succeeded) > 1 {
+		t.Fatalf("expected at most one password with user ID %q to be created, got %d: %v", userID, len(succeeded), succeeded)
+	}
+
+	passwords, err := s.ListPasswords(ctx)
+	if err != nil {
+		t.Fatalf("list passwords: %v", err)
+	}
+	var stored []string
+	for _, p := range passwords {
+		if p.UserID == userID {
+			stored = append(stored, p.Email)
+		}
+	}
+	if len(stored) != len(succeeded) {
+		t.Fatalf("expected the stored passwords with user ID %q to be %v, got %v", userID, succeeded, stored)
+	}
 }
 
 func testOfflineSessionCRUD(t *testing.T, s storage.Storage) {

@@ -5,12 +5,28 @@ import (
 	"strings"
 
 	"github.com/dexidp/dex/storage"
+	"github.com/dexidp/dex/storage/ent/db"
 	"github.com/dexidp/dex/storage/ent/db/password"
 )
 
 // CreatePassword saves provided password into the database.
 func (d *Database) CreatePassword(ctx context.Context, password storage.Password) error {
-	_, err := d.client.Password.Create().
+	// The check and the insert share a transaction, which runs at the
+	// serializable isolation level, so concurrent creates cannot both pass.
+	tx, err := d.BeginTx(ctx)
+	if err != nil {
+		return convertDBError("create password tx: %w", err)
+	}
+
+	inUse, err := passwordUserIDInUse(ctx, tx, password.UserID, password.Email)
+	if err != nil {
+		return rollback(tx, "create password check user id: %w", err)
+	}
+	if inUse {
+		return rollback(tx, "create password: %w", storage.ErrUserIDInUse)
+	}
+
+	_, err = tx.Password.Create().
 		SetEmail(password.Email).
 		SetHash(password.Hash).
 		SetUsername(password.Username).
@@ -21,9 +37,21 @@ func (d *Database) CreatePassword(ctx context.Context, password storage.Password
 		SetGroups(password.Groups).
 		Save(ctx)
 	if err != nil {
-		return convertDBError("create password: %w", err)
+		return rollback(tx, "create password: %w", err)
+	}
+
+	if err = tx.Commit(); err != nil {
+		return rollback(tx, "create password commit: %w", err)
 	}
 	return nil
+}
+
+// passwordUserIDInUse reports whether a password other than the one with the
+// given email uses userID.
+func passwordUserIDInUse(ctx context.Context, tx *db.Tx, userID, email string) (bool, error) {
+	return tx.Password.Query().
+		Where(password.UserID(userID), password.EmailNEQ(email)).
+		Exist(ctx)
 }
 
 // ListPasswords extracts an array of passwords from the database.
@@ -83,6 +111,16 @@ func (d *Database) UpdatePassword(ctx context.Context, email string, updater fun
 	newPassword, err := updater(toStoragePassword(passwordToUpdate))
 	if err != nil {
 		return rollback(tx, "update password updating: %w", err)
+	}
+
+	if newPassword.UserID != passwordToUpdate.UserID {
+		inUse, err := passwordUserIDInUse(ctx, tx, newPassword.UserID, passwordToUpdate.Email)
+		if err != nil {
+			return rollback(tx, "update password check user id: %w", err)
+		}
+		if inUse {
+			return rollback(tx, "update password: %w", storage.ErrUserIDInUse)
+		}
 	}
 
 	_, err = tx.Password.Update().

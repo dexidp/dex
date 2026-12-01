@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"go.etcd.io/etcd/api/v3/mvccpb"
 	clientv3 "go.etcd.io/etcd/client/v3"
 
 	"github.com/dexidp/dex/storage"
@@ -295,8 +296,69 @@ func (c *conn) ListClients(ctx context.Context) (clients []storage.Client, err e
 	return clients, nil
 }
 
+// passwordTxnAttempts bounds how often a password write is retried when
+// another password was written between the read and the commit.
+const passwordTxnAttempts = 5
+
 func (c *conn) CreatePassword(ctx context.Context, p storage.Password) error {
-	return c.txnCreate(ctx, passwordPrefix+strings.ToLower(p.Email), p)
+	ctx, cancel := context.WithTimeout(ctx, defaultStorageTimeout)
+	defer cancel()
+	key := passwordPrefix + strings.ToLower(p.Email)
+	b, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+
+	for range passwordTxnAttempts {
+		res, err := c.db.Get(ctx, passwordPrefix, clientv3.WithPrefix())
+		if err != nil {
+			return err
+		}
+		for _, kv := range res.Kvs {
+			if string(kv.Key) == key {
+				return storage.ErrAlreadyExists
+			}
+		}
+		inUse, err := passwordUserIDInUse(res.Kvs, p.UserID, key)
+		if err != nil {
+			return err
+		}
+		if inUse {
+			return storage.ErrUserIDInUse
+		}
+
+		// Commit only if no password was written since the read above, so a
+		// concurrent create with the same user ID cannot slip in between.
+		txnResp, err := c.db.Txn(ctx).
+			If(clientv3.Compare(clientv3.ModRevision(passwordPrefix), "<", res.Header.Revision+1).WithPrefix()).
+			Then(clientv3.OpPut(key, string(b))).
+			Commit()
+		if err != nil {
+			return err
+		}
+		if txnResp.Succeeded {
+			return nil
+		}
+	}
+	return fmt.Errorf("failed to create key=%q: concurrent conflicting update happened", key)
+}
+
+// passwordUserIDInUse reports whether a password other than the one stored
+// under key uses userID.
+func passwordUserIDInUse(kvs []*mvccpb.KeyValue, userID, key string) (bool, error) {
+	for _, kv := range kvs {
+		if string(kv.Key) == key {
+			continue
+		}
+		var p storage.Password
+		if err := json.Unmarshal(kv.Value, &p); err != nil {
+			return false, err
+		}
+		if p.UserID == userID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (c *conn) GetPassword(ctx context.Context, email string) (p storage.Password, err error) {
@@ -309,19 +371,55 @@ func (c *conn) GetPassword(ctx context.Context, email string) (p storage.Passwor
 func (c *conn) UpdatePassword(ctx context.Context, email string, updater func(p storage.Password) (storage.Password, error)) error {
 	ctx, cancel := context.WithTimeout(ctx, defaultStorageTimeout)
 	defer cancel()
-	return c.txnUpdate(ctx, keyEmail(passwordPrefix, email), func(currentValue []byte) ([]byte, error) {
-		var current storage.Password
-		if len(currentValue) > 0 {
-			if err := json.Unmarshal(currentValue, &current); err != nil {
-				return nil, err
-			}
+	key := keyEmail(passwordPrefix, email)
+
+	getResp, err := c.db.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	var current storage.Password
+	var modRev int64
+	if len(getResp.Kvs) > 0 {
+		if err := json.Unmarshal(getResp.Kvs[0].Value, &current); err != nil {
+			return err
 		}
-		updated, err := updater(current)
+		modRev = getResp.Kvs[0].ModRevision
+	}
+
+	updated, err := updater(current)
+	if err != nil {
+		return err
+	}
+	b, err := json.Marshal(updated)
+	if err != nil {
+		return err
+	}
+
+	cmps := []clientv3.Cmp{clientv3.Compare(clientv3.ModRevision(key), "=", modRev)}
+	if updated.UserID != current.UserID {
+		res, err := c.db.Get(ctx, passwordPrefix, clientv3.WithPrefix())
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return json.Marshal(updated)
-	})
+		inUse, err := passwordUserIDInUse(res.Kvs, updated.UserID, key)
+		if err != nil {
+			return err
+		}
+		if inUse {
+			return storage.ErrUserIDInUse
+		}
+		// Also require that no password was written since the check.
+		cmps = append(cmps, clientv3.Compare(clientv3.ModRevision(passwordPrefix), "<", res.Header.Revision+1).WithPrefix())
+	}
+
+	txnResp, err := c.db.Txn(ctx).If(cmps...).Then(clientv3.OpPut(key, string(b))).Commit()
+	if err != nil {
+		return err
+	}
+	if !txnResp.Succeeded {
+		return fmt.Errorf("failed to update key=%q: concurrent conflicting update happened", key)
+	}
+	return nil
 }
 
 func (c *conn) DeletePassword(ctx context.Context, email string) error {

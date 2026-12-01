@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -37,19 +36,6 @@ func (d dexAPI) CreatePassword(ctx context.Context, req *api.CreatePasswordReq) 
 		return nil, err
 	}
 
-	// The subject of an ID token is derived from the user ID, so two
-	// passwords with the same user ID would log in as the same user.
-	passwords, err := d.s.ListPasswords(ctx)
-	if err != nil {
-		d.logger.Error("failed to list passwords", "err", err)
-		return nil, fmt.Errorf("list passwords: %v", err)
-	}
-	for _, existing := range passwords {
-		if existing.UserID == req.Password.UserId && !strings.EqualFold(existing.Email, req.Password.Email) {
-			return nil, fmt.Errorf("user ID %q is already in use", req.Password.UserId)
-		}
-	}
-
 	p := storage.Password{
 		Email:    req.Password.Email,
 		Hash:     req.Password.Hash,
@@ -60,6 +46,9 @@ func (d dexAPI) CreatePassword(ctx context.Context, req *api.CreatePasswordReq) 
 	if err := d.s.CreatePassword(ctx, p); err != nil {
 		if err == storage.ErrAlreadyExists {
 			return &api.CreatePasswordResp{AlreadyExists: true}, nil
+		}
+		if errors.Is(err, storage.ErrUserIDInUse) {
+			return nil, fmt.Errorf("user ID %q is already in use", req.Password.UserId)
 		}
 		d.logger.Error("failed to create password", "err", err)
 		return nil, fmt.Errorf("create password: %v", err)
