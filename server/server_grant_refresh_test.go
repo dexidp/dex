@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/dexidp/dex/server/connectors"
 	"github.com/dexidp/dex/server/internal"
 	"github.com/dexidp/dex/server/session"
+	"github.com/dexidp/dex/server/signer"
 	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
 	"github.com/dexidp/dex/storage/memory"
@@ -1072,4 +1074,47 @@ func TestRefreshLockedAccountDenied(t *testing.T) {
 	}))
 	rr = doRefreshGrant(t, s, first, 0)
 	require.Equal(t, http.StatusOK, rr.Code, "unlocked account refresh failed: %s", rr.Body.String())
+}
+
+// keyReadCounter counts the reads of the signing keys from the storage.
+type keyReadCounter struct {
+	storage.Storage
+
+	reads atomic.Int64
+}
+
+func (s *keyReadCounter) GetKeys(ctx context.Context) (storage.Keys, error) {
+	s.reads.Add(1)
+	return s.Storage.GetKeys(ctx)
+}
+
+// TestTokenRequestsDoNotReadSigningKeys checks that the local signer serves the
+// signing keys from memory: every token it signs asks for them twice, which
+// would otherwise be four storage reads per password grant or refresh.
+func TestTokenRequestsDoNotReadSigningKeys(t *testing.T) {
+	keys := &keyReadCounter{Storage: memory.New(newLogger(t))}
+	httpServer, s := newTestServer(t, func(c *Config) {
+		c.PasswordConnector = "local"
+		c.Storage = keys
+
+		sig, err := (&signer.LocalConfig{KeysRotationPeriod: "6h"}).Open(t.Context(), keys, time.Hour, time.Now, newLogger(t))
+		require.NoError(t, err)
+		c.Signer = sig
+	})
+	defer httpServer.Close()
+	seedLocalPasswordDB(t, s)
+
+	before := keys.reads.Load()
+	refreshToken := doPasswordGrant(t, s)
+	assert.Zero(t, keys.reads.Load()-before, "password grant read the signing keys")
+
+	before = keys.reads.Load()
+	for range 3 {
+		rr := doRefreshGrant(t, s, refreshToken, 0)
+		require.Equal(t, http.StatusOK, rr.Code, "refresh grant failed: %s", rr.Body.String())
+		var resp tokenResponse
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+		refreshToken = resp.RefreshToken
+	}
+	assert.Zero(t, keys.reads.Load()-before, "refresh grants read the signing keys")
 }
