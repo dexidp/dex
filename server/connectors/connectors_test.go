@@ -4,8 +4,14 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
 	"github.com/dexidp/dex/connector"
@@ -78,7 +84,8 @@ func TestGetNotFound(t *testing.T) {
 	cache, _, calls := newTestCache(t)
 
 	_, err := cache.Get(ctx, "missing")
-	require.Error(t, err)
+	require.ErrorIs(t, err, storage.ErrNotFound)
+	require.NotErrorIs(t, err, ErrConnectorUnavailable)
 	require.Equal(t, 0, *calls)
 }
 
@@ -137,4 +144,190 @@ func TestPasswordDBRefreshUserRevoked(t *testing.T) {
 
 	_, err = db.Refresh(ctx, connector.Scopes{}, connector.Identity{UserID: "new", Email: "jane@example.com"})
 	require.NoError(t, err)
+}
+
+// flakyResolver fails to open a connector until it is told to succeed.
+type flakyResolver struct {
+	works atomic.Bool
+	calls atomic.Int64
+}
+
+func (r *flakyResolver) resolve(c storage.Connector) (connector.Connector, error) {
+	r.calls.Add(1)
+	if !r.works.Load() {
+		return nil, errors.New("provider is down")
+	}
+	return stubConn{version: c.ResourceVersion}, nil
+}
+
+func TestGetReportsUnavailableConnector(t *testing.T) {
+	ctx := t.Context()
+	store := memory.New(slog.New(slog.DiscardHandler))
+	r := &flakyResolver{}
+	cache := NewCache(store, r.resolve)
+	require.NoError(t, store.CreateConnector(ctx, storage.Connector{ID: "c1", Type: "oidc", ResourceVersion: "1"}))
+
+	_, err := cache.Get(ctx, "c1")
+	require.ErrorIs(t, err, ErrConnectorUnavailable)
+	require.NotErrorIs(t, err, storage.ErrNotFound)
+
+	r.works.Store(true)
+	got, err := cache.Get(ctx, "c1")
+	require.NoError(t, err)
+	require.Equal(t, stubConn{version: "1"}, got.Connector)
+}
+
+func TestGetSharesOpeningAttempt(t *testing.T) {
+	ctx := t.Context()
+	store := memory.New(slog.New(slog.DiscardHandler))
+	release := make(chan struct{})
+	var calls atomic.Int64
+	cache := NewCache(store, func(c storage.Connector) (connector.Connector, error) {
+		calls.Add(1)
+		<-release
+		return stubConn{version: c.ResourceVersion}, nil
+	})
+	require.NoError(t, store.CreateConnector(ctx, storage.Connector{ID: "c1", Type: "oidc", ResourceVersion: "1"}))
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 10)
+	for range 10 {
+		wg.Go(func() {
+			_, err := cache.Get(ctx, "c1")
+			errs <- err
+		})
+	}
+	require.Eventually(t, func() bool { return calls.Load() == 1 }, 5*time.Second, time.Millisecond)
+	close(release)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	require.Equal(t, int64(1), calls.Load(), "concurrent requests must share one opening attempt")
+}
+
+func TestGetStopsWaitingWhenContextEnds(t *testing.T) {
+	store := memory.New(slog.New(slog.DiscardHandler))
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	cache := NewCache(store, func(c storage.Connector) (connector.Connector, error) {
+		<-release
+		return stubConn{version: c.ResourceVersion}, nil
+	})
+	require.NoError(t, store.CreateConnector(t.Context(), storage.Connector{ID: "c1", Type: "oidc", ResourceVersion: "1"}))
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	_, err := cache.Get(ctx, "c1")
+	require.ErrorIs(t, err, ErrConnectorUnavailable)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+func TestRetryFailed(t *testing.T) {
+	ctx := t.Context()
+	logger := slog.New(slog.DiscardHandler)
+	store := memory.New(logger)
+	r := &flakyResolver{}
+	cache := NewCache(store, r.resolve)
+	for _, id := range []string{"down", "deleted"} {
+		conn := storage.Connector{ID: id, Type: "oidc", ResourceVersion: "1"}
+		require.NoError(t, store.CreateConnector(ctx, conn))
+		_, err := cache.Open(conn)
+		require.Error(t, err)
+	}
+
+	// While the provider is down the failures stay recorded.
+	cache.retryFailed(ctx, logger)
+	_, ok := cache.Cached("down")
+	require.False(t, ok)
+	requireConnectorOpen(t, cache, `
+dex_connector_open{connector_id="deleted",connector_type="oidc"} 0
+dex_connector_open{connector_id="down",connector_type="oidc"} 0
+`)
+
+	r.works.Store(true)
+	require.NoError(t, store.DeleteConnector(ctx, "deleted"))
+	cache.retryFailed(ctx, logger)
+
+	_, ok = cache.Cached("down")
+	require.True(t, ok, "the connector must open once its provider is back")
+	requireConnectorOpen(t, cache, `
+dex_connector_open{connector_id="down",connector_type="oidc"} 1
+`)
+}
+
+func TestRetryFailedRunsInBackground(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	logger := slog.New(slog.DiscardHandler)
+	store := memory.New(logger)
+	r := &flakyResolver{}
+	cache := NewCache(store, r.resolve)
+	conn := storage.Connector{ID: "down", Type: "oidc", ResourceVersion: "1"}
+	require.NoError(t, store.CreateConnector(ctx, conn))
+	_, err := cache.Open(conn)
+	require.Error(t, err)
+
+	done := make(chan struct{})
+	go func() {
+		cache.RetryFailed(ctx, 10*time.Millisecond, logger)
+		close(done)
+	}()
+
+	r.works.Store(true)
+	require.Eventually(t, func() bool {
+		_, ok := cache.Cached("down")
+		return ok
+	}, 5*time.Second, 10*time.Millisecond)
+
+	cancel()
+	<-done
+}
+
+func TestCollectReportsLastAttempt(t *testing.T) {
+	ctx := t.Context()
+	store := memory.New(slog.New(slog.DiscardHandler))
+	r := &flakyResolver{}
+	cache := NewCache(store, r.resolve)
+	require.NoError(t, store.CreateConnector(ctx, storage.Connector{ID: "c1", Type: "oidc", ResourceVersion: "1"}))
+	require.NoError(t, store.CreateConnector(ctx, storage.Connector{ID: "idle", Type: "ldap", ResourceVersion: "1"}))
+
+	r.works.Store(true)
+	_, err := cache.Get(ctx, "c1")
+	require.NoError(t, err)
+	requireConnectorOpen(t, cache, `
+dex_connector_open{connector_id="c1",connector_type="oidc"} 1
+`)
+
+	// A new version that fails to open is reported, although the previous one
+	// is still cached.
+	r.works.Store(false)
+	require.NoError(t, store.UpdateConnector(ctx, "c1", func(c storage.Connector) (storage.Connector, error) {
+		c.ResourceVersion = "2"
+		return c, nil
+	}))
+	_, err = cache.Get(ctx, "c1")
+	require.ErrorIs(t, err, ErrConnectorUnavailable)
+	requireConnectorOpen(t, cache, `
+dex_connector_open{connector_id="c1",connector_type="oidc"} 0
+`)
+
+	cache.Close("c1")
+	requireConnectorOpen(t, cache, "")
+}
+
+func requireConnectorOpen(t *testing.T, cache *Cache, series string) {
+	t.Helper()
+
+	registry := prometheus.NewRegistry()
+	require.NoError(t, registry.Register(cache))
+	expected := ""
+	if strings.TrimSpace(series) != "" {
+		expected = `
+# HELP dex_connector_open Result of the last attempt to open the connector on this instance: 1 if it opened, 0 if it failed.
+# TYPE dex_connector_open gauge
+` + strings.TrimLeft(series, "\n")
+	}
+	require.NoError(t, testutil.GatherAndCompare(registry, strings.NewReader(expected), "dex_connector_open"))
 }

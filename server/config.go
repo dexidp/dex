@@ -98,6 +98,11 @@ type Config struct {
 	// This allows the server to operate with a subset of connectors if some are misconfigured.
 	ContinueOnConnectorFailure bool
 
+	// ConnectorRetryInterval is how often, with ContinueOnConnectorFailure, the
+	// connectors whose last opening attempt failed are opened again. Defaults to
+	// 30 seconds.
+	ConnectorRetryInterval time.Duration
+
 	// SessionConfig holds session settings. Nil when sessions are disabled.
 	SessionConfig *session.Config
 
