@@ -611,3 +611,83 @@ func TestRefreshStoreUpdateOfflineSessionAfterRevoke(t *testing.T) {
 	})
 	require.Error(t, err)
 }
+
+// contextStorage fails the writes whose context is done, as storages that pass
+// the context to their database do.
+type contextStorage struct {
+	storage.Storage
+}
+
+func (s *contextStorage) UpdateRefreshToken(ctx context.Context, id string, updater func(r storage.RefreshToken) (storage.RefreshToken, error)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.Storage.UpdateRefreshToken(ctx, id, updater)
+}
+
+func (s *contextStorage) UpdateOfflineSessions(ctx context.Context, userID, connID string, updater func(s storage.OfflineSessions) (storage.OfflineSessions, error)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.Storage.UpdateOfflineSessions(ctx, userID, connID, updater)
+}
+
+// TestRefreshStoreRotateOutlivesCanceledRequest checks that a client that goes
+// away while the connector refreshes does not lose the upstream refresh token
+// the provider rotated: the connector call and the writes after it are not
+// canceled with the request.
+func TestRefreshStoreRotateOutlivesCanceledRequest(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	store := &contextStorage{Storage: memory.New(logger)}
+	rt := NewRefreshStore(store, time.Now, logger)
+	seedRefreshToken(t, store.Storage, time.Now().Add(-time.Hour))
+	strategy := NewRefreshStrategy(true, 0, 0, 0, nil)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fresh := func(ctx context.Context) (connector.Identity, error) {
+		// The provider has rotated its refresh token; then the client hangs up.
+		cancel()
+		if err := ctx.Err(); err != nil {
+			return connector.Identity{}, err
+		}
+		return connector.Identity{UserID: "u1", Username: "bob", ConnectorData: []byte("rotated")}, nil
+	}
+
+	stored, err := store.GetRefresh(t.Context(), "r1")
+	require.NoError(t, err)
+	_, _, err = rt.Rotate(ctx, &stored, &internal.RefreshToken{RefreshId: "r1", Token: "t1"}, strategy, fresh)
+	require.NoError(t, err)
+
+	offline, err := store.GetOfflineSessions(t.Context(), "u1", "mock")
+	require.NoError(t, err)
+	require.Equal(t, []byte("rotated"), offline.ConnectorData, "the rotated upstream token must be stored")
+	after, err := store.GetRefresh(t.Context(), "r1")
+	require.NoError(t, err)
+	require.Equal(t, "bob", after.Claims.Username)
+}
+
+// TestRefreshStoreRotateBoundsIdentityResolution checks that the identity
+// resolution, detached from the request, still ends.
+func TestRefreshStoreRotateBoundsIdentityResolution(t *testing.T) {
+	rt, store := newTestStore(t)
+	rt.identityTimeout = 50 * time.Millisecond
+	seedRefreshToken(t, store, time.Now().Add(-time.Hour))
+	strategy := NewRefreshStrategy(true, 0, 0, 0, nil)
+
+	fresh := func(ctx context.Context) (connector.Identity, error) {
+		<-ctx.Done()
+		return connector.Identity{}, ctx.Err()
+	}
+
+	stored, err := store.GetRefresh(t.Context(), "r1")
+	require.NoError(t, err)
+	start := time.Now()
+	_, _, err = rt.Rotate(t.Context(), &stored, &internal.RefreshToken{RefreshId: "r1", Token: "t1"}, strategy, fresh)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Less(t, time.Since(start), 5*time.Second)
+
+	after, err := store.GetRefresh(t.Context(), "r1")
+	require.NoError(t, err)
+	require.Equal(t, "t1", after.Token, "the claim must be undone")
+}
