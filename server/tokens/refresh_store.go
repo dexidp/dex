@@ -19,11 +19,19 @@ type RefreshStore struct {
 	storage storage.Storage
 	now     func() time.Time
 	logger  *slog.Logger
+
+	// identityTimeout bounds the identity resolution of a rotation, which may
+	// call the upstream provider.
+	identityTimeout time.Duration
 }
+
+// defaultIdentityTimeout bounds the identity resolution of a rotation. It runs
+// detached from the request, so it needs a bound of its own.
+const defaultIdentityTimeout = 30 * time.Second
 
 // NewRefreshStore returns a store backed by the given storage.
 func NewRefreshStore(storage storage.Storage, now func() time.Time, logger *slog.Logger) *RefreshStore {
-	return &RefreshStore{storage: storage, now: now, logger: logger}
+	return &RefreshStore{storage: storage, now: now, logger: logger, identityTimeout: defaultIdentityTimeout}
 }
 
 // Create issues a new refresh token for the authorization and records it in the
@@ -213,10 +221,19 @@ func (rt *RefreshStore) Rotate(ctx context.Context, storageToken *storage.Refres
 	}
 
 	if mint {
+		// From here on the work does not stop when the client goes away. The
+		// connector may rotate the upstream refresh token, and the provider then
+		// has spent the old one: a call or a write cut short by a canceled request
+		// would lose the new one, and the next refresh would present a spent token.
+		// The identity resolution gets a bound of its own instead.
+		ctx = context.WithoutCancel(ctx)
+
 		// Resolve the identity outside any transaction: the connector may read
 		// storage (the password DB does) or contact an upstream provider.
+		identityCtx, cancel := context.WithTimeout(ctx, rt.identityTimeout)
 		var idErr error
-		ident, idErr = freshIdentity(ctx)
+		ident, idErr = freshIdentity(identityCtx)
+		cancel()
 		if idErr != nil {
 			rt.undoClaim(ctx, storageToken.ID, strategy.RotationEnabled(), newToken.Token, prevObsolete, lastUsed, claimedFrom)
 			return "", ident, idErr
