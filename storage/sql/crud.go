@@ -97,6 +97,18 @@ func (c *conn) GarbageCollect(ctc context.Context, now time.Time) (storage.GCRes
 		result.AuthRequests = n
 	}
 
+	// The expiry of the GCDueCount-th earliest auth request left, if there are
+	// that many.
+	var due time.Time
+	err = c.QueryRow(`select expiry from auth_request order by expiry limit 1 offset $1`, storage.GCDueCount-1).Scan(&due)
+	switch {
+	case err == nil:
+		result.Due = due
+	case errors.Is(err, sql.ErrNoRows):
+	default:
+		return result, fmt.Errorf("gc auth_request due: %v", err)
+	}
+
 	r, err = c.Exec(`delete from auth_code where expiry < $1`, now)
 	if err != nil {
 		return result, fmt.Errorf("gc auth_code: %v", err)

@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path"
+	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -71,9 +74,8 @@ func TestGarbageCollectConcurrentDelete(t *testing.T) {
 				} else {
 					require.Error(t, err)
 					require.Contains(t, logs.String(), "failed to delete")
-					if resource == resourceAuthSession {
-						want.AuthSessions = 0
-					}
+					// A failed delete is not counted as deleted.
+					want = storage.GCResult{}
 				}
 				require.Equal(t, want, result)
 			})
@@ -153,4 +155,116 @@ func gcTestResult(resource string) storage.GCResult {
 	default:
 		panic("unexpected garbage collection resource")
 	}
+}
+
+// pagedAPI is a fake of the Kubernetes API that keeps the auth requests by name
+// and serves their list in pages, with a continue token that names the last
+// object of the page, as the API server does.
+type pagedAPI struct {
+	mu      sync.Mutex
+	objects map[string]map[string]interface{}
+	// gone answers 410 Gone to this many lists with a continue token.
+	gone int
+}
+
+func (a *pagedAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	resource, name := path.Base(path.Dir(r.URL.Path)), path.Base(r.URL.Path)
+	switch r.Method {
+	case http.MethodGet:
+		items := []interface{}{}
+		metadata := map[string]string{}
+		if name == resourceAuthRequest {
+			token := r.URL.Query().Get("continue")
+			if token != "" && a.gone > 0 {
+				a.gone--
+				w.WriteHeader(http.StatusGone)
+				return
+			}
+			names := slices.Sorted(maps.Keys(a.objects))
+			start, _ := slices.BinarySearch(names, token)
+			if token != "" && start < len(names) && names[start] == token {
+				start++
+			}
+			end := len(names)
+			if limit, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && start+limit < end {
+				end = start + limit
+				metadata["continue"] = names[end-1]
+			}
+			for _, n := range names[start:end] {
+				items = append(items, a.objects[n])
+			}
+		}
+		json.NewEncoder(w).Encode(map[string]interface{}{"items": items, "metadata": metadata})
+	case http.MethodDelete:
+		if resource != resourceAuthRequest {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if _, ok := a.objects[name]; !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		delete(a.objects, name)
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+// newPagedAPI stores n auth requests with random names, every third one live,
+// and returns how many are expired.
+func newPagedAPI(n int, now time.Time) (*pagedAPI, int) {
+	a := &pagedAPI{objects: map[string]map[string]interface{}{}}
+	expired := 0
+	for i := range n {
+		name := storage.NewID()
+		expiry := now.Add(time.Duration(i+1) * time.Second)
+		if i%3 != 0 {
+			expiry = now.Add(-time.Duration(i+1) * time.Second)
+			expired++
+		}
+		a.objects[name] = gcTestObject(name, expiry, expiry)
+	}
+	return a, expired
+}
+
+func (a *pagedAPI) count() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.objects)
+}
+
+// TestGarbageCollectAllPages checks that the garbage collection deletes the
+// expired auth requests past the first page of a list.
+func TestGarbageCollectAllPages(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	const total = 3000
+	api, expired := newPagedAPI(total, now)
+	server := httptest.NewServer(api)
+	t.Cleanup(server.Close)
+	cli := &client{client: server.Client(), baseURL: server.URL, logger: slog.New(slog.DiscardHandler)}
+
+	result, err := cli.GarbageCollect(context.Background(), now)
+	require.NoError(t, err)
+	require.Equal(t, int64(expired), result.AuthRequests)
+	require.Equal(t, total-expired, api.count(), "only the live auth requests must be left")
+	require.False(t, result.Due.IsZero(), "1000 live auth requests are left")
+}
+
+// TestGarbageCollectRestartsExpiredList checks that a continue token the API
+// server no longer has starts the list over once.
+func TestGarbageCollectRestartsExpiredList(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	const total = 1500
+	api, expired := newPagedAPI(total, now)
+	api.gone = 1
+	server := httptest.NewServer(api)
+	t.Cleanup(server.Close)
+	cli := &client{client: server.Client(), baseURL: server.URL, logger: slog.New(slog.DiscardHandler)}
+
+	result, err := cli.GarbageCollect(context.Background(), now)
+	require.NoError(t, err)
+	require.Equal(t, int64(expired), result.AuthRequests)
+	require.Equal(t, total-expired, api.count())
 }
