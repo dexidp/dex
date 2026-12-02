@@ -134,6 +134,8 @@ func newServer(ctx context.Context, c Config) (*Server, error) {
 		PKCEMethods:     c.PKCE.CodeChallengeMethodsSupported,
 		SessionsEnabled: c.SessionConfig != nil,
 		IDJAGEnabled:    c.IDJAG != nil,
+
+		RevocationEnabled: featureflags.TokenRevocationEnabled.Enabled(),
 	}
 
 	if err := s.openConnectors(ctx, c); err != nil {
@@ -280,6 +282,7 @@ func (s *Server) mount(routes router.Mux, c Config, rc resolvedConfig) {
 			SupportedGrantTypes: rc.grantTypes,
 			IDJAG:               c.IDJAG,
 			IDJAGMetrics:        idJAGMetrics(c),
+			RevocationEnabled:   featureflags.TokenRevocationEnabled.Enabled(),
 		},
 		&userinfo.Handler{
 			Issuer: s.issuerURL.String(),

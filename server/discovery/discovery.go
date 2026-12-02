@@ -32,6 +32,8 @@ type Handler struct {
 	PKCEMethods     []string
 	SessionsEnabled bool
 	IDJAGEnabled    bool
+	// RevocationEnabled advertises the token revocation endpoint (RFC 7009).
+	RevocationEnabled bool
 
 	// Now is the clock, for tests. Defaults to time.Now.
 	Now func() time.Time
@@ -62,7 +64,11 @@ type Document struct {
 	UserInfo       string `json:"userinfo_endpoint"`
 	DeviceEndpoint string `json:"device_authorization_endpoint"`
 	Introspect     string `json:"introspection_endpoint"`
-	EndSession     string `json:"end_session_endpoint,omitempty"`
+	// Revocation and RevocationAuthMethods advertise the token revocation
+	// endpoint (RFC 7009, RFC 8414 §2) when it is enabled.
+	Revocation            string   `json:"revocation_endpoint,omitempty"`
+	RevocationAuthMethods []string `json:"revocation_endpoint_auth_methods_supported,omitempty"`
+	EndSession            string   `json:"end_session_endpoint,omitempty"`
 	// BackchannelLogout and BackchannelLogoutSession advertise OIDC Back-Channel
 	// Logout 1.0. Both are omitted rather than sent as false when sessions are off,
 	// matching how end_session_endpoint disappears with them.
@@ -235,6 +241,11 @@ func (h *Handler) construct(ctx context.Context) (Document, error) {
 	sort.Strings(d.ResponseTypes)
 
 	d.GrantTypes = h.GrantTypes
+
+	if h.RevocationEnabled {
+		d.Revocation = h.IssuerURL.AbsURL("/token/revoke")
+		d.RevocationAuthMethods = []string{"client_secret_basic", "client_secret_post"}
+	}
 
 	if h.SessionsEnabled {
 		d.EndSession = h.IssuerURL.AbsURL("/logout")
