@@ -70,7 +70,7 @@ func (h *Handler) handleApproval(w http.ResponseWriter, r *http.Request) {
 	authReq, err := h.Storage.GetAuthRequest(ctx, r.FormValue("req"))
 	if err != nil {
 		if err == storage.ErrNotFound {
-			h.renderError(r, w, http.StatusBadRequest, "User session error.")
+			templates.RenderLoginExpired(h.Templates, h.Logger, r, w)
 			return
 		}
 		h.Logger.ErrorContext(ctx, "failed to get auth request", "err", err)
