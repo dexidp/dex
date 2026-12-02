@@ -307,6 +307,26 @@ func (rt *RefreshStore) updateOfflineSession(ctx context.Context, refresh *stora
 	return nil
 }
 
+// RevokeGrant deletes the refresh token and the reference to it in the offline
+// session. The reference is removed only while it still names this token: a
+// newer login of the same client may have replaced it, and keeps its own.
+func (rt *RefreshStore) RevokeGrant(ctx context.Context, refresh *storage.RefreshToken) error {
+	err := rt.storage.UpdateOfflineSessions(ctx, refresh.Claims.UserID, refresh.ConnectorID, func(old storage.OfflineSessions) (storage.OfflineSessions, error) {
+		if ref, ok := old.Refresh[refresh.ClientID]; ok && ref.ID == refresh.ID {
+			delete(old.Refresh, refresh.ClientID)
+		}
+		return old, nil
+	})
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return fmt.Errorf("update offline session: %w", err)
+	}
+
+	if err := rt.storage.DeleteRefresh(ctx, refresh.ID); err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return fmt.Errorf("delete refresh token: %w", err)
+	}
+	return nil
+}
+
 // RevokeClients deletes the refresh tokens issued to the named clients for the
 // user/connector pair, in one pass over the offline session. Every other client's
 // token is left alone. See RevokeAll for the unscoped variant.

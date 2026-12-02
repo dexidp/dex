@@ -611,3 +611,41 @@ func TestRefreshStoreUpdateOfflineSessionAfterRevoke(t *testing.T) {
 	})
 	require.Error(t, err)
 }
+
+func TestRefreshStoreRevokeGrant(t *testing.T) {
+	ctx := t.Context()
+	rs, s := newTestStore(t)
+
+	claims := storage.Claims{UserID: "user-1"}
+	for _, id := range []string{"old", "new"} {
+		require.NoError(t, s.CreateRefresh(ctx, storage.RefreshToken{ID: id, ClientID: "client-1", ConnectorID: "conn-1", Claims: claims}))
+	}
+	require.NoError(t, s.CreateOfflineSessions(ctx, storage.OfflineSessions{
+		UserID:  "user-1",
+		ConnID:  "conn-1",
+		Refresh: map[string]*storage.RefreshTokenRef{"client-1": {ID: "new", ClientID: "client-1"}},
+	}))
+
+	// A token that the offline session no longer references: a newer login of
+	// the same client keeps its reference.
+	old, err := s.GetRefresh(ctx, "old")
+	require.NoError(t, err)
+	require.NoError(t, rs.RevokeGrant(ctx, &old))
+	_, err = s.GetRefresh(ctx, "old")
+	require.ErrorIs(t, err, storage.ErrNotFound)
+	offline, err := s.GetOfflineSessions(ctx, "user-1", "conn-1")
+	require.NoError(t, err)
+	require.Contains(t, offline.Refresh, "client-1")
+
+	newer, err := s.GetRefresh(ctx, "new")
+	require.NoError(t, err)
+	require.NoError(t, rs.RevokeGrant(ctx, &newer))
+	_, err = s.GetRefresh(ctx, "new")
+	require.ErrorIs(t, err, storage.ErrNotFound)
+	offline, err = s.GetOfflineSessions(ctx, "user-1", "conn-1")
+	require.NoError(t, err)
+	require.NotContains(t, offline.Refresh, "client-1")
+
+	// Revoking a token that is already gone is not an error.
+	require.NoError(t, rs.RevokeGrant(ctx, &newer))
+}

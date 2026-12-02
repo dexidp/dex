@@ -158,6 +158,8 @@ type Handler struct {
 	SupportedGrantTypes []string
 	IDJAG               *IDJAGConfig
 	IDJAGMetrics        *IDJAGMetrics
+	// RevocationEnabled serves the token revocation endpoint (RFC 7009).
+	RevocationEnabled bool
 
 	grants map[string]Grant
 }
@@ -170,9 +172,10 @@ func (h *Handler) register(supported []string, gs ...Grant) {
 	}
 }
 
-// Mount wires the endpoint's grants and registers the token route. Only grants
-// whose type is in SupportedGrantTypes are registered, so a grant type disabled
-// by config is simply not served.
+// Mount wires the endpoint's grants and registers the token route, and the token
+// revocation route when it is enabled. Only grants whose type is in
+// SupportedGrantTypes are registered, so a grant type disabled by config is
+// simply not served.
 func (h *Handler) Mount(m router.Mux) {
 	h.grants = map[string]Grant{}
 	h.register(h.SupportedGrantTypes,
@@ -184,6 +187,9 @@ func (h *Handler) Mount(m router.Mux) {
 		&deviceCode{storage: h.Storage, now: h.Now, logger: h.Logger},
 	)
 	m.HandleCORS("/token", h.handleToken)
+	if h.RevocationEnabled {
+		m.HandleCORS(RevokePath, h.handleRevoke)
+	}
 }
 
 // handleToken serves /token: it validates the request shape and dispatches to the
