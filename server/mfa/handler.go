@@ -2,6 +2,7 @@ package mfa
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -61,6 +62,10 @@ func (h *Handler) validateMFARequest(w http.ResponseWriter, r *http.Request) (*m
 	ctx := r.Context()
 
 	authReq, err := h.Storage.GetAuthRequest(ctx, r.FormValue("req"))
+	if errors.Is(err, storage.ErrNotFound) {
+		templates.RenderLoginExpired(h.Templates, h.Logger, r, w)
+		return nil, false
+	}
 	if err != nil {
 		h.Logger.ErrorContext(ctx, "failed to get auth request", "err", err)
 		h.renderError(r, w, http.StatusInternalServerError, "Database error.")
@@ -198,6 +203,10 @@ func (h *Handler) handleMFA(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	authReq, err := h.Storage.GetAuthRequest(ctx, r.FormValue("req"))
+	if errors.Is(err, storage.ErrNotFound) {
+		templates.RenderLoginExpired(h.Templates, h.Logger, r, w)
+		return
+	}
 	if err != nil {
 		h.Logger.ErrorContext(ctx, "failed to get auth request", "err", err)
 		h.renderError(r, w, http.StatusInternalServerError, "Database error.")
