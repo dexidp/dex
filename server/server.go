@@ -189,6 +189,8 @@ func (s *Server) openConnectors(ctx context.Context, c Config) error {
 
 	var failedCount int
 	for _, conn := range storageConnectors {
+		// Logged before the attempt, so a connector that blocks the startup is named.
+		s.logger.Info("opening connector", "connector_id", conn.ID, "connector_type", conn.Type)
 		if _, err := s.connectors.Open(conn); err != nil {
 			failedCount++
 			if c.ContinueOnConnectorFailure {
