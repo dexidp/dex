@@ -1,6 +1,16 @@
 package templates
 
-import "testing"
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"testing/fstest"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/dexidp/dex/web"
+)
 
 func TestRelativeURL(t *testing.T) {
 	tests := []struct {
@@ -102,5 +112,100 @@ func TestSortConnectorsKeepsCaseVariantsStable(t *testing.T) {
 
 	if connectors[0].ID != "second" || connectors[1].ID != "first" {
 		t.Fatalf("names differing only in case were reordered: %q, %q", connectors[0].ID, connectors[1].ID)
+	}
+}
+
+func TestAssetsVersion(t *testing.T) {
+	assets := fstest.MapFS{
+		"static/main.css":        {Data: []byte("body {}")},
+		"themes/light/style.css": {Data: []byte("a {}")},
+		"templates/header.html":  {Data: []byte("<html>")},
+	}
+	version := assetsVersion(assets)
+	assert.Len(t, version, 16)
+	assert.Equal(t, version, assetsVersion(assets), "the same assets must give the same version")
+
+	changed := fstest.MapFS{
+		"static/main.css":        {Data: []byte("body { margin: 0 }")},
+		"themes/light/style.css": assets["themes/light/style.css"],
+		"templates/header.html":  assets["templates/header.html"],
+	}
+	assert.NotEqual(t, version, assetsVersion(changed), "a changed file must change the version")
+
+	renamed := fstest.MapFS{
+		"static/other.css":       assets["static/main.css"],
+		"themes/light/style.css": assets["themes/light/style.css"],
+		"templates/header.html":  assets["templates/header.html"],
+	}
+	assert.NotEqual(t, version, assetsVersion(renamed), "a renamed file must change the version")
+}
+
+func TestPagesLinkVersionedStylesheets(t *testing.T) {
+	//nolint:dogsled // only the templates are needed here
+	_, _, _, tmpls, err := LoadWebConfig(Config{WebFS: web.FS(), IssuerURL: "https://dex.example.com"})
+	require.NoError(t, err)
+
+	version := assetsVersion(web.FS())
+	w := httptest.NewRecorder()
+	require.NoError(t, tmpls.Login(httptest.NewRequest(http.MethodGet, "/auth", nil), w, []ConnectorInfo{{ID: "local", Name: "Email"}}))
+
+	body := w.Body.String()
+	assert.Contains(t, body, `href="static/main.css?v=`+version+`"`)
+	assert.Contains(t, body, `href="theme/styles.css?v=`+version+`"`)
+}
+
+func TestAssetsCacheControl(t *testing.T) {
+	static, theme, _, _, err := LoadWebConfig(Config{WebFS: web.FS(), IssuerURL: "https://dex.example.com"})
+	require.NoError(t, err)
+	current := "?v=" + assetsVersion(web.FS())
+
+	tests := []struct {
+		name             string
+		handler          http.Handler
+		target           string
+		wantStatus       int
+		wantCacheControl string
+	}{
+		{
+			name:             "stylesheet of this version",
+			handler:          static,
+			target:           "/main.css" + current,
+			wantStatus:       http.StatusOK,
+			wantCacheControl: cacheImmutable,
+		},
+		{
+			name:             "theme stylesheet of this version",
+			handler:          theme,
+			target:           "/styles.css" + current,
+			wantStatus:       http.StatusOK,
+			wantCacheControl: cacheImmutable,
+		},
+		{
+			name:             "stylesheet of another version",
+			handler:          static,
+			target:           "/main.css?v=0123456789abcdef",
+			wantStatus:       http.StatusOK,
+			wantCacheControl: cacheNoStore,
+		},
+		{
+			name:       "asset without a version",
+			handler:    theme,
+			target:     "/logo.png",
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "missing asset of this version",
+			handler:    static,
+			target:     "/missing.css" + current,
+			wantStatus: http.StatusNotFound,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			tt.handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tt.target, nil))
+			assert.Equal(t, tt.wantStatus, w.Code)
+			assert.Equal(t, tt.wantCacheControl, w.Header().Get("Cache-Control"))
+		})
 	}
 }

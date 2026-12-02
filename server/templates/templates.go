@@ -2,6 +2,8 @@ package templates
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"html/template"
 	"io"
@@ -68,7 +70,7 @@ type Config struct {
 	Extra     map[string]string
 }
 
-func getFuncMap(c Config) (template.FuncMap, error) {
+func getFuncMap(c Config, assetVersion string) (template.FuncMap, error) {
 	funcs := sprig.FuncMap()
 
 	issuerURL, err := url.Parse(c.IssuerURL)
@@ -80,6 +82,10 @@ func getFuncMap(c Config) (template.FuncMap, error) {
 		"extra":  func(k string) string { return c.Extra[k] },
 		"issuer": func() string { return c.Issuer },
 		"logo":   func() string { return c.LogoURL },
+		// assetVersion identifies the content of the web assets. Templates append
+		// it to asset URLs as the "v" query parameter, so a browser fetches the
+		// assets again when they change.
+		"assetVersion": func() string { return assetVersion },
 		"url": func(reqPath, assetPath string) string {
 			return relativeURL(issuerURL.Path, reqPath, assetPath)
 		},
@@ -131,17 +137,104 @@ func LoadWebConfig(c Config) (http.Handler, http.Handler, http.HandlerFunc, *Tem
 		return nil, nil, nil, nil, fmt.Errorf("read robots.txt dir: %v", err)
 	}
 
-	static := http.FileServer(http.FS(staticFiles))
-	theme := http.FileServer(http.FS(themeFiles))
+	version := assetsVersion(c.WebFS)
+	static := cacheControl(http.FileServer(http.FS(staticFiles)), version)
+	theme := cacheControl(http.FileServer(http.FS(themeFiles)), version)
 	robots := func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, string(robotsContent)) }
 
-	templates, err := loadTemplates(c, "templates")
+	templates, err := loadTemplates(c, "templates", version)
 
 	return static, theme, robots, templates, err
 }
 
+// assetVersionQuery is the query parameter that carries the asset version in
+// the asset URLs of the templates.
+const assetVersionQuery = "v"
+
+const (
+	// cacheImmutable lets a browser keep an asset of this version for a year
+	// without revalidating it.
+	cacheImmutable = "public, max-age=31536000, immutable"
+	// cacheNoStore keeps a browser from storing an asset requested under another
+	// version, which this server does not have.
+	cacheNoStore = "no-store"
+)
+
+// cacheControl sets Cache-Control for the assets requested with a version.
+//
+// An asset requested under the version of the assets this server serves can be
+// kept for long: a change of the assets changes the version, and so the URL.
+// An asset requested under another version is not stored: during a rollout, a
+// page rendered by one release can load its stylesheet from a server of the
+// other, and the browser must not keep the wrong file under that URL.
+// Requests without a version, such as the logo and the favicon, are served as
+// before.
+func cacheControl(h http.Handler, version string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requested := r.URL.Query().Get(assetVersionQuery)
+		switch {
+		case requested == "":
+		case requested == version:
+			w = &immutableWriter{ResponseWriter: w}
+		default:
+			w.Header().Set("Cache-Control", cacheNoStore)
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// immutableWriter sets Cache-Control to cacheImmutable on a successful
+// response, so that an error, such as a missing file, is not kept.
+type immutableWriter struct {
+	http.ResponseWriter
+	wroteHeader bool
+}
+
+func (w *immutableWriter) WriteHeader(code int) {
+	if !w.wroteHeader {
+		w.wroteHeader = true
+		if code == http.StatusOK || code == http.StatusPartialContent || code == http.StatusNotModified {
+			w.Header().Set("Cache-Control", cacheImmutable)
+		}
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *immutableWriter) Write(b []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+// Unwrap lets http.ResponseController reach the underlying writer.
+func (w *immutableWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+// assetsVersion returns a short hash of the names and contents of the files in
+// fsys. The version of the binary would not do: the web directory can be
+// replaced without rebuilding Dex.
+func assetsVersion(fsys fs.FS) string {
+	h := sha256.New()
+	// Files that cannot be read are skipped: they cannot be served either.
+	_ = fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		content, err := fs.ReadFile(fsys, p)
+		if err != nil {
+			return nil
+		}
+		fmt.Fprintf(h, "%s\x00%d\x00", p, len(content))
+		h.Write(content)
+		return nil
+	})
+	return hex.EncodeToString(h.Sum(nil)[:8])
+}
+
 // loadTemplates parses the expected templates from the provided directory.
-func loadTemplates(c Config, templatesDir string) (*Templates, error) {
+func loadTemplates(c Config, templatesDir, assetVersion string) (*Templates, error) {
 	files, err := fs.ReadDir(c.WebFS, templatesDir)
 	if err != nil {
 		return nil, fmt.Errorf("read dir: %v", err)
@@ -158,7 +251,7 @@ func loadTemplates(c Config, templatesDir string) (*Templates, error) {
 		return nil, fmt.Errorf("no files in template dir %q", templatesDir)
 	}
 
-	funcs, err := getFuncMap(c)
+	funcs, err := getFuncMap(c, assetVersion)
 	if err != nil {
 		return nil, err
 	}
