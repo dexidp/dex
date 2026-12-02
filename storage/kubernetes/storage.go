@@ -906,33 +906,27 @@ func isKubernetesAPIConflictError(err error) bool {
 	return false
 }
 
+// conflictRetrySteps are the base pauses, in milliseconds, before each retry of
+// a write that conflicted. Each pause is its step plus up to the step again at
+// random, from 5-10ms to 200-400ms, 0.4-0.8s in total. A request to the
+// Kubernetes API takes milliseconds, so concurrent writers of one object, such
+// as parallel logins of one user updating the same OfflineSessions, need pauses
+// of that order to each get a turn.
+var conflictRetrySteps = []int{5, 10, 20, 50, 100, 200}
+
 func retryOnConflict(ctx context.Context, action func() error) error {
-	policy := []int{10, 20, 100, 300, 600}
-
-	attempts := 0
-	getNextStep := func() time.Duration {
-		step := policy[attempts]
-		return time.Duration(step*5+rand.Intn(step)) * time.Microsecond
-	}
-
-	if err := action(); err == nil || !isKubernetesAPIConflictError(err) {
-		return err
-	}
-
-	for {
+	err := action()
+	for attempt := 0; err != nil && isKubernetesAPIConflictError(err); attempt++ {
+		if attempt == len(conflictRetrySteps) {
+			return fmt.Errorf("maximum timeout reached while retrying a conflicted request: %w", err)
+		}
+		step := conflictRetrySteps[attempt]
 		select {
-		case <-time.After(getNextStep()):
-			err := action()
-			if err == nil || !isKubernetesAPIConflictError(err) {
-				return err
-			}
-
-			attempts++
-			if attempts >= 4 {
-				return fmt.Errorf("maximum timeout reached while retrying a conflicted request: %w", err)
-			}
+		case <-time.After(time.Duration(step+rand.Intn(step)) * time.Millisecond):
 		case <-ctx.Done():
 			return errors.New("canceled")
 		}
+		err = action()
 	}
+	return err
 }

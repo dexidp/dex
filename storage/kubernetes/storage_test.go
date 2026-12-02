@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -308,6 +309,82 @@ func TestRetryOnConflict(t *testing.T) {
 			}
 		})
 	}
+}
+
+// versionedObject simulates an object of the Kubernetes API that writers update
+// with optimistic concurrency: a write based on a stale version conflicts.
+type versionedObject struct {
+	mu      sync.Mutex
+	version int
+	latency time.Duration
+}
+
+func (o *versionedObject) read() int {
+	time.Sleep(o.latency)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.version
+}
+
+func (o *versionedObject) write(version int) error {
+	time.Sleep(o.latency)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if version != o.version {
+		return &httpErr{status: http.StatusConflict}
+	}
+	o.version++
+	return nil
+}
+
+// TestRetryOnConflictConcurrentWriters updates one object from several writers
+// at once, as parallel logins of one user update the same OfflineSessions. Each
+// request takes a few milliseconds, so the pauses between the retries must be of
+// the same order for every writer to get its turn.
+func TestRetryOnConflictConcurrentWriters(t *testing.T) {
+	const writers = 8
+	obj := &versionedObject{latency: 2 * time.Millisecond}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, writers)
+	for range writers {
+		wg.Go(func() {
+			errs <- retryOnConflict(t.Context(), func() error {
+				return obj.write(obj.read())
+			})
+		})
+	}
+	wg.Wait()
+	close(errs)
+
+	var failed int
+	for err := range errs {
+		if err != nil {
+			failed++
+		}
+	}
+	require.Zero(t, failed, "writers that gave up")
+	require.Equal(t, writers, obj.version)
+}
+
+func TestRetryOnConflictStops(t *testing.T) {
+	var calls int
+	err := retryOnConflict(t.Context(), func() error {
+		calls++
+		return &httpErr{status: http.StatusConflict}
+	})
+	require.ErrorContains(t, err, "maximum timeout reached while retrying a conflicted request")
+	require.Equal(t, len(conflictRetrySteps)+1, calls, "one try and one after each pause")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	calls = 0
+	err = retryOnConflict(ctx, func() error {
+		calls++
+		return &httpErr{status: http.StatusConflict}
+	})
+	require.Error(t, err)
+	require.Equal(t, 1, calls, "a canceled context stops the retries")
 }
 
 func TestRefreshTokenLock(t *testing.T) {
