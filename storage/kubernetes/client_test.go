@@ -3,8 +3,10 @@ package kubernetes
 import (
 	"hash"
 	"hash/fnv"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync"
@@ -320,3 +322,114 @@ func main() {
 	fmt.Println(token)
 }
 */
+
+// throttlingServer answers 429 to the first throttled requests, with retryAfter
+// in Retry-After when it is set, and then status.
+type throttlingServer struct {
+	mu         sync.Mutex
+	throttled  int
+	retryAfter string
+	status     int
+	requests   int
+	bodies     []string
+}
+
+func (s *throttlingServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.requests++
+	s.bodies = append(s.bodies, string(body))
+	if s.requests <= s.throttled {
+		if s.retryAfter != "" {
+			w.Header().Set("Retry-After", s.retryAfter)
+		}
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
+	w.WriteHeader(s.status)
+	w.Write([]byte(`{}`))
+}
+
+func TestClientRetriesThrottledRequests(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		send   func(cli *client) error
+	}{
+		{
+			name:   "get",
+			status: http.StatusOK,
+			send:   func(cli *client) error { return cli.get(resourceAuthRequest, "a", &AuthRequest{}) },
+		},
+		{
+			name:   "create",
+			status: http.StatusCreated,
+			send:   func(cli *client) error { return cli.post(resourceAuthRequest, AuthRequest{ClientID: "client"}) },
+		},
+		{
+			name:   "update",
+			status: http.StatusOK,
+			send:   func(cli *client) error { return cli.put(resourceAuthRequest, "a", AuthRequest{ClientID: "client"}) },
+		},
+		{
+			name:   "delete",
+			status: http.StatusOK,
+			send:   func(cli *client) error { return cli.delete(resourceAuthRequest, "a") },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &throttlingServer{throttled: 2, status: tt.status}
+			server := httptest.NewServer(s)
+			t.Cleanup(server.Close)
+			cli := &client{client: server.Client(), baseURL: server.URL, apiVersion: "dex.coreos.com/v1", namespace: "default"}
+
+			require.NoError(t, tt.send(cli))
+			require.Equal(t, 3, s.requests, "two throttled attempts and one that succeeds")
+			for _, body := range s.bodies[1:] {
+				require.Equal(t, s.bodies[0], body, "a retry must send the same body")
+			}
+		})
+	}
+}
+
+func TestClientReturnsThrottlingPastBudget(t *testing.T) {
+	// The API server asks for a pause longer than the budget: the 429 is
+	// returned at once.
+	s := &throttlingServer{throttled: 100, retryAfter: "60", status: http.StatusCreated}
+	server := httptest.NewServer(s)
+	t.Cleanup(server.Close)
+	cli := &client{client: server.Client(), baseURL: server.URL, apiVersion: "dex.coreos.com/v1", namespace: "default"}
+
+	err := cli.post(resourceAuthRequest, AuthRequest{ClientID: "client"})
+	var httpError httpError
+	require.ErrorAs(t, err, &httpError)
+	require.Equal(t, http.StatusTooManyRequests, httpError.StatusCode())
+	require.Equal(t, 1, s.requests)
+}
+
+func TestThrottlePause(t *testing.T) {
+	tests := []struct {
+		name       string
+		retryAfter string
+		attempt    int
+		min, max   time.Duration
+	}{
+		{name: "first backoff", attempt: 0, min: 100 * time.Millisecond, max: 150 * time.Millisecond},
+		{name: "third backoff", attempt: 2, min: 400 * time.Millisecond, max: 600 * time.Millisecond},
+		{name: "longest backoff", attempt: 10, min: 1600 * time.Millisecond, max: 2400 * time.Millisecond},
+		{name: "retry after", retryAfter: "2", attempt: 0, min: 2 * time.Second, max: 3 * time.Second},
+		{name: "invalid retry after", retryAfter: "soon", attempt: 0, min: 100 * time.Millisecond, max: 150 * time.Millisecond},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for range 100 {
+				pause := throttlePause(tt.retryAfter, tt.attempt)
+				require.GreaterOrEqual(t, pause, tt.min)
+				require.LessOrEqual(t, pause, tt.max)
+			}
+		})
+	}
+}
