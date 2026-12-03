@@ -25,6 +25,7 @@ func (d dexAPI) GetClient(ctx context.Context, req *api.GetClientReq) (*api.GetC
 			Public:                 c.Public,
 			LogoUrl:                c.LogoURL,
 			AllowedConnectors:      c.AllowedConnectors,
+			GrantTypes:             c.GrantTypes,
 			SsoSharedWith:          c.SSOSharedWith,
 			BackchannelLogoutUri:   c.BackchannelLogoutURI,
 			PostLogoutRedirectUris: c.PostLogoutRedirectURIs,
@@ -48,6 +49,9 @@ func (d dexAPI) CreateClient(ctx context.Context, req *api.CreateClientReq) (*ap
 	if err := storage.ValidateRefreshTokenLifetime(req.Client.RefreshTokenLifetime); err != nil {
 		return nil, err
 	}
+	if err := storage.ValidateGrantTypes(req.Client.GrantTypes); err != nil {
+		return nil, err
+	}
 
 	c := storage.Client{
 		ID:                     req.Client.Id,
@@ -58,6 +62,7 @@ func (d dexAPI) CreateClient(ctx context.Context, req *api.CreateClientReq) (*ap
 		Name:                   req.Client.Name,
 		LogoURL:                req.Client.LogoUrl,
 		AllowedConnectors:      req.Client.AllowedConnectors,
+		GrantTypes:             req.Client.GrantTypes,
 		SSOSharedWith:          req.Client.SsoSharedWith,
 		BackchannelLogoutURI:   req.Client.BackchannelLogoutUri,
 		PostLogoutRedirectURIs: req.Client.PostLogoutRedirectUris,
@@ -83,6 +88,9 @@ func (d dexAPI) UpdateClient(ctx context.Context, req *api.UpdateClientReq) (*ap
 	if err := storage.ValidateRefreshTokenLifetime(req.GetRefreshTokenLifetime()); err != nil {
 		return nil, err
 	}
+	if err := storage.ValidateGrantTypes(req.GetGrantTypes().GetGrantTypes()); err != nil {
+		return nil, err
+	}
 
 	err := d.s.UpdateClient(ctx, req.Id, func(old storage.Client) (storage.Client, error) {
 		if req.RedirectUris != nil {
@@ -99,6 +107,9 @@ func (d dexAPI) UpdateClient(ctx context.Context, req *api.UpdateClientReq) (*ap
 		}
 		if req.AllowedConnectors != nil {
 			old.AllowedConnectors = req.AllowedConnectors
+		}
+		if req.GrantTypes != nil {
+			old.GrantTypes = req.GrantTypes.GrantTypes
 		}
 		if req.SsoSharedWith != nil {
 			old.SSOSharedWith = req.SsoSharedWith
@@ -155,6 +166,7 @@ func (d dexAPI) ListClients(ctx context.Context, req *api.ListClientReq) (*api.L
 			Public:                 client.Public,
 			LogoUrl:                client.LogoURL,
 			AllowedConnectors:      client.AllowedConnectors,
+			GrantTypes:             client.GrantTypes,
 			SsoSharedWith:          client.SSOSharedWith,
 			BackchannelLogoutUri:   client.BackchannelLogoutURI,
 			PostLogoutRedirectUris: client.PostLogoutRedirectURIs,

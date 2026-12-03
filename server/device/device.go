@@ -233,8 +233,13 @@ func (h *Handler) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Issue a code only to a client that can complete the flow.
-	if _, oerr := grants.AuthenticateClient(r.Context(), h.Storage, h.Logger, req.clientID, req.clientSecret); oerr != nil {
+	client, oerr := grants.AuthenticateClient(r.Context(), h.Storage, h.Logger, req.clientID, req.clientSecret)
+	if oerr != nil {
 		h.writeFlowError(r, w, oauth2FlowError(oerr))
+		return
+	}
+	if !client.AllowsGrantType(oauth2.GrantTypeDeviceCode) {
+		h.writeFlowError(r, w, &deviceFlowError{status: http.StatusBadRequest, code: oauth2.UnauthorizedClient, message: "Grant type is not allowed for this client."})
 		return
 	}
 
@@ -389,6 +394,9 @@ func (h *Handler) completeDeviceAuthorization(w http.ResponseWriter, r *http.Req
 	client, oerr := grants.AuthenticateClient(ctx, h.Storage, h.Logger, deviceReq.ClientID, deviceReq.ClientSecret)
 	if oerr != nil {
 		return "", oauth2FlowError(oerr)
+	}
+	if !client.AllowsGrantType(oauth2.GrantTypeDeviceCode) {
+		return "", &deviceFlowError{status: http.StatusBadRequest, code: oauth2.UnauthorizedClient, message: "Grant type is not allowed for this client."}
 	}
 
 	// ExchangeAuthCode consumes the code (its atomic single-use gate) and returns

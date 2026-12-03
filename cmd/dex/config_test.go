@@ -87,6 +87,35 @@ func TestInvalidRefreshTokenLifetime(t *testing.T) {
 	require.Contains(t, err.Error(), `client "proxy"`)
 }
 
+// TestStaticClientGrantTypes: a misspelled grant must fail at load instead of
+// refusing every request the client makes.
+func TestStaticClientGrantTypes(t *testing.T) {
+	for _, testCase := range []struct {
+		name       string
+		grantTypes string
+		wantErr    string
+	}{
+		{name: "omitted"},
+		{name: "known", grantTypes: "grantTypes: [client_credentials]"},
+		{name: "unknown", grantTypes: "grantTypes: [client_credential]", wantErr: `client "application": unknown grant type "client_credential"`},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			configuration := Config{
+				Issuer:  "http://127.0.0.1:5556/dex",
+				Storage: Storage{Type: "sqlite3", Config: &sql.SQLite3{File: "examples/dex.db"}},
+				Web:     Web{HTTP: "127.0.0.1:5556"},
+			}
+			require.NoError(t, yaml.Unmarshal([]byte("staticClients:\n- id: application\n  "+testCase.grantTypes+"\n"), &configuration))
+			err := configuration.Validate()
+			if testCase.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, testCase.wantErr)
+		})
+	}
+}
+
 // TestInvalidTLSPreferences: bad cipher suite and curve names must be reported
 // alongside the other config errors instead of hiding them.
 func TestInvalidTLSPreferences(t *testing.T) {

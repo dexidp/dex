@@ -66,10 +66,10 @@ func (h *Handler) handleConnectorLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Check if the connector allows the requested grant type.
-	grantType := h.grantTypeFromAuthRequest(r)
-	if !connectors.GrantTypeAllowed(conn.GrantTypes, grantType) {
+	grantTypes := h.grantTypesFromAuthRequest(r)
+	if !oauth2.GrantTypesAllowed(conn.GrantTypes, grantTypes) {
 		h.Logger.ErrorContext(r.Context(), "connector does not allow requested grant type",
-			"connector_id", connID, "grant_type", grantType)
+			"connector_id", connID, "grant_types", grantTypes)
 		h.renderError(r, w, http.StatusBadRequest, "Requested connector does not support this grant type.")
 		return
 	}

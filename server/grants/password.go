@@ -96,5 +96,5 @@ func (g *password) Authorize(ctx context.Context, req *Request, client storage.C
 		Nonce:         req.Nonce,
 		ConnectorData: identity.ConnectorData,
 	}
-	return issueTokens(ctx, g.logger, g.issuer, auth, "", shouldIssueRefreshToken(conn, req.Scopes))
+	return issueTokens(ctx, g.logger, g.issuer, auth, "", shouldIssueRefreshToken(conn, client, req.Scopes))
 }

@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	gosundheit "github.com/AppsFlyer/go-sundheit"
@@ -236,25 +238,20 @@ func normalizeConfig(c *Config) (resolvedConfig, error) {
 // types it advertises. A response type enabling the implicit flow adds the
 // implicit grant; AllowedGrantTypes, when set, narrows the result to it.
 func supportedTypes(c *Config) (map[string]bool, []string, error) {
-	allGrants := map[string]bool{
-		oauth2.GrantTypeAuthorizationCode: true,
-		oauth2.GrantTypeRefreshToken:      true,
-		oauth2.GrantTypeDeviceCode:        true,
-		oauth2.GrantTypeTokenExchange:     true,
-		oauth2.GrantTypeClientCredentials: true,
-	}
+	allGrants := maps.Clone(oauth2.ClientGrantTypes)
+	delete(allGrants, oauth2.GrantTypeImplicit)
+	delete(allGrants, oauth2.GrantTypePassword)
 	responseTypes := make(map[string]bool)
 
 	for _, respType := range c.SupportedResponseTypes {
 		switch respType {
-		case oauth2.ResponseTypeCode, oauth2.ResponseTypeIDToken, oauth2.ResponseTypeCodeIDToken:
-			// continue
-		case oauth2.ResponseTypeToken, oauth2.ResponseTypeCodeToken, oauth2.ResponseTypeIDTokenToken, oauth2.ResponseTypeCodeIDTokenToken:
-			// response_type=token is an implicit flow, let's add it to the discovery info
-			// https://datatracker.ietf.org/doc/html/rfc6749#section-4.2.1
-			allGrants[oauth2.GrantTypeImplicit] = true
+		case oauth2.ResponseTypeCode, oauth2.ResponseTypeIDToken, oauth2.ResponseTypeCodeIDToken,
+			oauth2.ResponseTypeToken, oauth2.ResponseTypeCodeToken, oauth2.ResponseTypeIDTokenToken, oauth2.ResponseTypeCodeIDTokenToken:
 		default:
 			return nil, nil, fmt.Errorf("unsupported response_type %q", respType)
+		}
+		for _, grantType := range oauth2.AuthorizationGrantTypes(false, strings.Fields(respType)) {
+			allGrants[grantType] = true
 		}
 		responseTypes[respType] = true
 	}
