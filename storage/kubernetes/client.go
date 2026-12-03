@@ -385,8 +385,12 @@ func (cli *client) put(resource, name string, v interface{}) error {
 }
 
 // throttleRetryBudget bounds the total pause before the retries of a request
-// that the API server throttled.
-const throttleRetryBudget = 10 * time.Second
+// that the API server throttled. It is a variable for tests.
+var throttleRetryBudget = 10 * time.Second
+
+// minThrottlePause is the first pause without Retry-After, and the least
+// budget worth another retry.
+const minThrottlePause = 100 * time.Millisecond
 
 // do sends the request and sends it again while the API server answers
 // 429 Too Many Requests, within throttleRetryBudget.
@@ -396,8 +400,11 @@ const throttleRetryBudget = 10 * time.Second
 // this way, so a refused create or update has not been applied and can be sent
 // again. Each pause is the Retry-After of the answer, or 100ms doubling up to
 // 1.6s without one, plus up to half of it again at random, so replicas throttled
-// together do not come back together. When the next pause would exceed the
-// budget, the 429 is returned.
+// together do not come back together. A longer pause is cut to between half
+// and all of what is left of the budget: under a lasting overload, API
+// Priority and Fairness raises Retry-After up to 32s, and following it would
+// mean no retry at all. Once less than minThrottlePause of the budget is left,
+// the 429 is returned.
 func (cli *client) do(req *http.Request) (*http.Response, error) {
 	var paused time.Duration
 	for attempt := 0; ; attempt++ {
@@ -406,9 +413,14 @@ func (cli *client) do(req *http.Request) (*http.Response, error) {
 			return resp, err
 		}
 
-		pause := throttlePause(resp.Header.Get("Retry-After"), attempt)
-		if paused+pause > throttleRetryBudget || (req.Body != nil && req.GetBody == nil) {
+		left := throttleRetryBudget - paused
+		if left < minThrottlePause || (req.Body != nil && req.GetBody == nil) {
 			return resp, nil
+		}
+		pause := throttlePause(resp.Header.Get("Retry-After"), attempt)
+		if pause > left {
+			// Spread the cut pause too, between half and all of what is left.
+			pause = left/2 + time.Duration(rand.Int64N(int64(left/2)+1))
 		}
 		closeResp(resp)
 		time.Sleep(pause)
@@ -427,7 +439,7 @@ func (cli *client) do(req *http.Request) (*http.Response, error) {
 // throttlePause returns the pause before retry number attempt of a throttled
 // request.
 func throttlePause(retryAfter string, attempt int) time.Duration {
-	base := 100 * time.Millisecond << min(attempt, 4) // 100ms to 1.6s
+	base := minThrottlePause << min(attempt, 4) // 100ms to 1.6s
 	if seconds, err := strconv.Atoi(retryAfter); err == nil && seconds > 0 {
 		base = time.Duration(seconds) * time.Second
 	}

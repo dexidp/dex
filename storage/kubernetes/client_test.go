@@ -395,19 +395,47 @@ func TestClientRetriesThrottledRequests(t *testing.T) {
 	}
 }
 
+// setThrottleRetryBudget shortens the retry budget for the duration of a test.
+func setThrottleRetryBudget(t *testing.T, budget time.Duration) {
+	saved := throttleRetryBudget
+	throttleRetryBudget = budget
+	t.Cleanup(func() { throttleRetryBudget = saved })
+}
+
+func TestClientRetriesWhenRetryAfterExceedsBudget(t *testing.T) {
+	// API Priority and Fairness raises Retry-After up to 32s under a lasting
+	// overload, past the budget. The pause is cut to what is left of the
+	// budget, and the request is sent again.
+	setThrottleRetryBudget(t, 300*time.Millisecond)
+	s := &throttlingServer{throttled: 1, retryAfter: "32", status: http.StatusCreated}
+	server := httptest.NewServer(s)
+	t.Cleanup(server.Close)
+	cli := &client{client: server.Client(), baseURL: server.URL, apiVersion: "dex.coreos.com/v1", namespace: "default"}
+
+	start := time.Now()
+	require.NoError(t, cli.post(resourceAuthRequest, AuthRequest{ClientID: "client"}))
+	require.Equal(t, 2, s.requests, "one throttled attempt and one that succeeds")
+	require.Less(t, time.Since(start), 5*time.Second, "the pause must not follow a Retry-After longer than the budget")
+}
+
 func TestClientReturnsThrottlingPastBudget(t *testing.T) {
-	// The API server asks for a pause longer than the budget: the 429 is
-	// returned at once.
+	// The API server keeps refusing: once the budget is spent, the 429 is
+	// returned.
+	setThrottleRetryBudget(t, 300*time.Millisecond)
 	s := &throttlingServer{throttled: 100, retryAfter: "60", status: http.StatusCreated}
 	server := httptest.NewServer(s)
 	t.Cleanup(server.Close)
 	cli := &client{client: server.Client(), baseURL: server.URL, apiVersion: "dex.coreos.com/v1", namespace: "default"}
 
+	start := time.Now()
 	err := cli.post(resourceAuthRequest, AuthRequest{ClientID: "client"})
 	var httpError httpError
 	require.ErrorAs(t, err, &httpError)
 	require.Equal(t, http.StatusTooManyRequests, httpError.StatusCode())
-	require.Equal(t, 1, s.requests)
+	require.GreaterOrEqual(t, s.requests, 2, "the request is sent again within the budget")
+	elapsed := time.Since(start)
+	require.GreaterOrEqual(t, elapsed, 200*time.Millisecond, "the pauses use most of the budget")
+	require.Less(t, elapsed, 5*time.Second)
 }
 
 func TestThrottlePause(t *testing.T) {
