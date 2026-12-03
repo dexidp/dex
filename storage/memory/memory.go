@@ -83,12 +83,16 @@ func (s *memStorage) GarbageCollect(ctx context.Context, now time.Time) (result 
 				result.AuthCodes++
 			}
 		}
+		var live []time.Time
 		for id, a := range s.authReqs {
 			if now.After(a.Expiry) {
 				delete(s.authReqs, id)
 				result.AuthRequests++
+				continue
 			}
+			live = append(live, a.Expiry)
 		}
+		result.Due = storage.GCDue(live)
 		for id, a := range s.deviceRequests {
 			if now.After(a.Expiry) {
 				delete(s.deviceRequests, id)

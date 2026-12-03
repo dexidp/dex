@@ -159,7 +159,7 @@ func newServer(ctx context.Context, c Config) (*Server, error) {
 	s.mux = r
 
 	c.Signer.Start(ctx)
-	s.startGarbageCollection(ctx, value(c.GCFrequency, 5*time.Minute), rc.now)
+	s.startGarbageCollection(ctx, value(c.GCFrequency, 5*time.Minute), value(c.GCBusyFrequency, 30*time.Second), rc.now)
 
 	return s, nil
 }
@@ -410,26 +410,6 @@ func (k *keyCacher) GetKeys(ctx context.Context) (storage.Keys, error) {
 		k.keys.Store(&storageKeys)
 	}
 	return storageKeys, nil
-}
-
-func (s *Server) startGarbageCollection(ctx context.Context, frequency time.Duration, now func() time.Time) {
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(frequency):
-				if r, err := s.storage.GarbageCollect(ctx, now()); err != nil {
-					s.logger.ErrorContext(ctx, "garbage collection failed", "err", err)
-				} else if !r.IsEmpty() {
-					s.logger.InfoContext(ctx, "garbage collection run, delete auth",
-						"requests", r.AuthRequests, "auth_codes", r.AuthCodes,
-						"device_requests", r.DeviceRequests, "device_tokens", r.DeviceTokens,
-						"auth_sessions", r.AuthSessions)
-				}
-			}
-		}
-	}()
 }
 
 // renderError renders a user-facing error page for the non-flow endpoints the
