@@ -1,9 +1,7 @@
 package oauth2
 
 import (
-	"net/url"
 	"slices"
-	"strings"
 )
 
 // Error codes returned in OAuth2/OIDC error responses (RFC 6749 §5.2, the OIDC
@@ -54,18 +52,19 @@ func GrantTypeAllowed(configured []string, grantType string) bool {
 	return len(configured) == 0 || slices.Contains(configured, grantType)
 }
 
-// AuthorizationGrantTypes identifies the grants used by an authorization response.
-func AuthorizationGrantTypes(redirectURI string, responseTypes []string) []string {
-	redirect, err := url.Parse(redirectURI)
-	if err == nil && strings.HasSuffix(redirect.Path, DeviceCallbackURI) {
-		return []string{GrantTypeDeviceCode}
-	}
+// AuthorizationGrantTypes identifies the grants used by an authorization response
+// (OpenID Connect Dynamic Client Registration 1.0 §2). On Dex's device callback the
+// code is redeemed by the device grant instead of the authorization code grant.
+func AuthorizationGrantTypes(deviceCallback bool, responseTypes []string) []string {
 	grants := []string{}
-	code := slices.Contains(responseTypes, ResponseTypeCode)
-	if code {
-		grants = append(grants, GrantTypeAuthorizationCode)
+	if slices.Contains(responseTypes, ResponseTypeCode) {
+		if deviceCallback {
+			grants = append(grants, GrantTypeDeviceCode)
+		} else {
+			grants = append(grants, GrantTypeAuthorizationCode)
+		}
 	}
-	if slices.Contains(responseTypes, ResponseTypeToken) || (!code && slices.Contains(responseTypes, ResponseTypeIDToken)) {
+	if slices.Contains(responseTypes, ResponseTypeToken) || slices.Contains(responseTypes, ResponseTypeIDToken) {
 		grants = append(grants, GrantTypeImplicit)
 	}
 	return grants

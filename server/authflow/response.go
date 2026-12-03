@@ -29,7 +29,7 @@ func (h *Handler) writeResponse(w http.ResponseWriter, r *http.Request, authReq 
 			h.renderError(r, w, authError.Status, authError.Error())
 			return
 		}
-		if !oauth2.GrantTypesAllowed(client.GrantTypes, oauth2.AuthorizationGrantTypes(authReq.RedirectURI, authReq.ResponseTypes)) {
+		if !oauth2.GrantTypesAllowed(client.GrantTypes, oauth2.AuthorizationGrantTypes(h.IssuerURL.IsDeviceCallback(authReq.RedirectURI), authReq.ResponseTypes)) {
 			h.renderError(r, w, http.StatusBadRequest, "Grant type is not allowed for this client.")
 			return
 		}

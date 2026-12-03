@@ -320,7 +320,7 @@ func (h *Handler) parseAuthorizationRequest(r *http.Request) (*storage.AuthReque
 	if len(responseTypes) == 0 {
 		return nil, "", newredirectedAuthErr(oauth2.InvalidRequest, "No response_type provided")
 	}
-	if !oauth2.GrantTypesAllowed(client.GrantTypes, oauth2.AuthorizationGrantTypes(redirectURI, responseTypes)) {
+	if !oauth2.GrantTypesAllowed(client.GrantTypes, oauth2.AuthorizationGrantTypes(h.IssuerURL.IsDeviceCallback(redirectURI), responseTypes)) {
 		return nil, "", newredirectedAuthErr(oauth2.UnauthorizedClient, "Grant type is not allowed for this client.")
 	}
 	if !client.AllowsGrantType(oauth2.GrantTypeRefreshToken) {

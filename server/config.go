@@ -250,7 +250,7 @@ func supportedTypes(c *Config) (map[string]bool, []string, error) {
 		default:
 			return nil, nil, fmt.Errorf("unsupported response_type %q", respType)
 		}
-		for _, grantType := range oauth2.AuthorizationGrantTypes("", strings.Fields(respType)) {
+		for _, grantType := range oauth2.AuthorizationGrantTypes(false, strings.Fields(respType)) {
 			allGrants[grantType] = true
 		}
 		responseTypes[respType] = true

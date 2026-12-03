@@ -53,7 +53,8 @@ func TestNormalizeConfigGrantTypes(t *testing.T) {
 		implicit     bool
 	}{
 		{responseType: oauth2.ResponseTypeIDToken, implicit: true},
-		{responseType: oauth2.ResponseTypeCodeIDToken},
+		{responseType: oauth2.ResponseTypeCodeIDToken, implicit: true},
+		{responseType: oauth2.ResponseTypeCode},
 		{responseType: oauth2.ResponseTypeCodeToken, implicit: true},
 	} {
 		t.Run(testCase.responseType, func(t *testing.T) {

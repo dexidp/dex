@@ -18,7 +18,7 @@ import (
 
 // grantTypesFromAuthRequest identifies the grants used by the authorization request.
 func (h *Handler) grantTypesFromAuthRequest(r *http.Request) []string {
-	return oauth2.AuthorizationGrantTypes(r.Form.Get("redirect_uri"), strings.Fields(r.Form.Get("response_type")))
+	return oauth2.AuthorizationGrantTypes(h.IssuerURL.IsDeviceCallback(r.Form.Get("redirect_uri")), strings.Fields(r.Form.Get("response_type")))
 }
 
 // handleAuthorization handles the OAuth2 auth endpoint. It is both the entry and
