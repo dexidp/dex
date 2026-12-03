@@ -177,6 +177,13 @@ func (c *Config) discoveryTimeout() (time.Duration, error) {
 	return d, nil
 }
 
+// Validate checks the options that do not need the provider. Dex calls it
+// when it reads the configuration.
+func (c *Config) Validate() error {
+	_, err := c.discoveryTimeout()
+	return err
+}
+
 func getProvider(ctx context.Context, issuer string, overrides ProviderDiscoveryOverrides) (*oidc.Provider, error) {
 	provider, err := oidc.NewProvider(ctx, issuer)
 	if err != nil {

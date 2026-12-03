@@ -694,6 +694,15 @@ func (c *Connector) UnmarshalJSON(b []byte) error {
 		}
 	}
 
+	// Options that a connector can check without opening it are checked here,
+	// so that an invalid value stops Dex when it reads the configuration
+	// instead of leaving the connector closed.
+	if v, ok := connConfig.(interface{ Validate() error }); ok {
+		if err := v.Validate(); err != nil {
+			return fmt.Errorf("invalid config of connector %q: %v", conn.ID, err)
+		}
+	}
+
 	*c = Connector{
 		Type:       conn.Type,
 		Name:       conn.Name,
