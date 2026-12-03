@@ -63,7 +63,13 @@ func sessionExpiredAt(o gcObject, now time.Time) bool {
 // the live ones in front of them.
 //
 // An object that is already gone, for example deleted by another replica, is
-// counted as deleted. A failure to list or delete the objects of one kind does
+// counted as deleted. Expired objects are not used any more, so deletes that
+// find them gone mean that another replica is collecting the same kind: after
+// gcYieldNotFound of them, the pass reads the rest of the kind without
+// deleting, and leaves the expired objects to that replica. Otherwise a replica
+// that starts while another is in the middle of its pass lists the objects
+// that one has not deleted yet, in the same order, catches up with it and
+// sends a second delete for each object. A failure to list or delete the objects of one kind does
 // not stop the other kinds; every such error is returned.
 func (cli *client) GarbageCollect(ctx context.Context, now time.Time) (storage.GCResult, error) {
 	var (
@@ -88,6 +94,10 @@ func (cli *client) GarbageCollect(ctx context.Context, now time.Time) (storage.G
 	return result, errors.Join(errs...)
 }
 
+// gcYieldNotFound is how many deletes of expired objects that another replica
+// already deleted make a pass stop deleting objects of that kind.
+const gcYieldNotFound = 3
+
 // collectKind deletes the expired objects of one kind, page by page, and returns
 // how many it deleted and the expiries of the objects that are still live. A
 // continue token that the API server no longer has (410 Gone, the revision of
@@ -98,6 +108,7 @@ func (cli *client) collectKind(ctx context.Context, kind gcKind, now time.Time) 
 	var (
 		failed   int
 		firstErr error
+		notFound int
 	)
 	deleteErr := func() error {
 		if failed == 0 {
@@ -129,10 +140,16 @@ func (cli *client) collectKind(ctx context.Context, kind gcKind, now time.Time) 
 				live = append(live, o.Expiry)
 				continue
 			}
+			if notFound >= gcYieldNotFound {
+				continue
+			}
 			err := cli.delete(kind.resource, o.Metadata.Name)
 			switch {
-			case err == nil, errors.Is(err, storage.ErrNotFound):
+			case err == nil:
 				deleted++
+			case errors.Is(err, storage.ErrNotFound):
+				deleted++
+				notFound++
 			default:
 				failed++
 				if firstErr == nil {

@@ -165,9 +165,16 @@ type pagedAPI struct {
 	objects map[string]map[string]interface{}
 	// gone answers 410 Gone to this many lists with a continue token.
 	gone int
+	// deleteDelay is the time every delete takes, outside the lock.
+	deleteDelay time.Duration
+	// deleted and notFound count the answers to deletes.
+	deleted, notFound int
 }
 
 func (a *pagedAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodDelete {
+		time.Sleep(a.deleteDelay)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	resource, name := path.Base(path.Dir(r.URL.Path)), path.Base(r.URL.Path)
@@ -203,9 +210,11 @@ func (a *pagedAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if _, ok := a.objects[name]; !ok {
+			a.notFound++
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
+		a.deleted++
 		delete(a.objects, name)
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -267,4 +276,39 @@ func TestGarbageCollectRestartsExpiredList(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(expired), result.AuthRequests)
 	require.Equal(t, total-expired, api.count())
+}
+
+// TestGarbageCollectReplicasDoNotDuplicateDeletes runs the garbage collection
+// of two replicas against the same objects, the second starting while the
+// first is in the middle of its pass. The second lists the objects the first
+// has not deleted yet, in the same order, and would catch up with it, sending
+// a second delete for most objects. A replica whose deletes find the objects
+// already gone leaves them to the other one.
+func TestGarbageCollectReplicasDoNotDuplicateDeletes(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	const total = 1200 // 400 live, enough for a Due
+	api, expired := newPagedAPI(total, now)
+	api.deleteDelay = time.Millisecond
+	server := httptest.NewServer(api)
+	t.Cleanup(server.Close)
+
+	var wg sync.WaitGroup
+	results := make([]storage.GCResult, 2)
+	for i := range results {
+		wg.Go(func() {
+			time.Sleep(time.Duration(i) * 50 * time.Millisecond)
+			cli := &client{client: server.Client(), baseURL: server.URL, logger: slog.New(slog.DiscardHandler)}
+			r, err := cli.GarbageCollect(context.Background(), now)
+			require.NoError(t, err)
+			results[i] = r
+		})
+	}
+	wg.Wait()
+
+	require.Equal(t, total-expired, api.count(), "every expired auth request is deleted")
+	require.Equal(t, expired, api.deleted)
+	require.LessOrEqual(t, api.notFound, 10, "deletes of objects the other replica already deleted")
+	for i, r := range results {
+		require.False(t, r.Due.IsZero(), "replica %d must still report when the next collection is due", i)
+	}
 }
