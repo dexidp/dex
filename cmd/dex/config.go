@@ -157,6 +157,16 @@ func (c Config) Validate() error {
 					return fmt.Errorf("staticClients: client %q: idJAGPolicies.audienceClientIDs: %q needs a client ID and must be in allowedAudiences", client.ID, aud)
 				}
 			}
+			for aud, claims := range client.IDJAGPolicy.AudienceClaims {
+				if !slices.Contains(client.IDJAGPolicy.AllowedAudiences, aud) {
+					return fmt.Errorf("staticClients: client %q: idJAGPolicies.audienceClaims: %q must be in allowedAudiences", client.ID, aud)
+				}
+				for _, claim := range claims {
+					if claim != "groups" {
+						return fmt.Errorf("staticClients: client %q: idJAGPolicies.audienceClaims: unsupported claim %q for %q", client.ID, claim, aud)
+					}
+				}
+			}
 		}
 	}
 
@@ -228,6 +238,9 @@ type IDJAGPolicy struct {
 	AllowedAudiences  []string          `json:"allowedAudiences"`
 	AllowedScopes     []string          `json:"allowedScopes"`
 	AudienceClientIDs map[string]string `json:"audienceClientIDs,omitempty"`
+	// AudienceClaims lists, per audience, the subject token claims to copy into
+	// its ID-JAGs. Only "groups" is supported.
+	AudienceClaims map[string][]string `json:"audienceClaims,omitempty"`
 }
 
 type password storage.Password

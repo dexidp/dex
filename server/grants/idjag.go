@@ -36,6 +36,9 @@ type IDJAGPolicy struct {
 	// AudienceClientIDs maps an audience to the client's ID at that Resource
 	// Authorization Server. Without an entry, client_id is the dex client ID.
 	AudienceClientIDs map[string]string
+	// AudienceClaims maps an audience to the subject token claims copied into
+	// the ID-JAGs issued for it (draft §3.1). Only "groups" is supported.
+	AudienceClaims map[string][]string
 }
 
 // IDJAGMetrics counts ID-JAG requests. A nil *IDJAGMetrics records nothing.
@@ -144,10 +147,11 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 	logAttrs = append(logAttrs, "sub", idToken.Subject)
 
 	var subjectClaims struct {
-		Email         string `json:"email"`
-		EmailVerified bool   `json:"email_verified"`
-		SessionID     string `json:"sid"`
-		AuthTime      int64  `json:"auth_time"`
+		Email         string   `json:"email"`
+		EmailVerified bool     `json:"email_verified"`
+		SessionID     string   `json:"sid"`
+		AuthTime      int64    `json:"auth_time"`
+		Groups        []string `json:"groups"`
 	}
 	if err := idToken.Claims(&subjectClaims); err != nil {
 		g.logger.ErrorContext(ctx, "failed to decode subject token claims", "err", err)
@@ -187,8 +191,12 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 	}
 	// The Resource AS may use email to resolve or provision the user, so only a
 	// verified one is passed on.
-	if subjectClaims.EmailVerified {
+	if subjectClaims.EmailVerified && subjectClaims.Email != "" {
 		claims.Email = subjectClaims.Email
+		claims.EmailVerified = true
+	}
+	if slices.Contains(g.config.Policies[client.ID].AudienceClaims[audience], "groups") {
+		claims.Groups = subjectClaims.Groups
 	}
 
 	token, claims, err := g.issuer.SignIDJAG(ctx, claims, g.config.ValidFor)

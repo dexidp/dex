@@ -113,6 +113,8 @@ func TestTokenExchangeIDJAG(t *testing.T) {
 	require.Equal(t, "https://chat.example/api", claims.Resource)
 	require.Equal(t, "chat.read", claims.Scope)
 	require.Equal(t, "kilgore@kilgore.trout", claims.Email)
+	require.True(t, claims.EmailVerified)
+	require.Empty(t, claims.Groups, "no audienceClaims, no groups")
 	require.NotEmpty(t, claims.JWTID)
 	require.Equal(t, int64(300), claims.Expiry-claims.IssuedAt)
 }
@@ -202,6 +204,7 @@ func TestTokenExchangeIDJAGUnverifiedEmail(t *testing.T) {
 	require.NoError(t, json.NewDecoder(rr.Body).Decode(&res))
 	claims := decodeIDJAG(t, res.AccessToken)
 	require.Empty(t, claims.Email)
+	require.False(t, claims.EmailVerified)
 }
 
 func TestTokenExchangeIDJAGAuthTime(t *testing.T) {
@@ -230,6 +233,43 @@ func TestTokenExchangeIDJAGAuthTime(t *testing.T) {
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	require.NoError(t, json.NewDecoder(rr.Body).Decode(&res))
 	require.Zero(t, decodeIDJAG(t, res.AccessToken).AuthTime, "no auth_time in the subject token, none in the ID-JAG")
+}
+
+func TestTokenExchangeIDJAGAudienceClaims(t *testing.T) {
+	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
+		"client_1": {
+			AllowedAudiences: []string{idJAGAudience, "https://wiki.example/"},
+			AudienceClaims:   map[string][]string{idJAGAudience: {"groups"}},
+		},
+	}, nil)
+	defer httpServer.Close()
+
+	subjectToken, _, err := s.issuer.SignIDToken(t.Context(), tokens.Authorization{
+		Client:      storage.Client{ID: "client_1"},
+		Claims:      storage.Claims{UserID: "0-385-28089-0", Groups: []string{"authors", "readers"}},
+		Scopes:      []string{"openid", "groups"},
+		ConnectorID: "mock",
+	}, "", "")
+	require.NoError(t, err)
+
+	for audience, want := range map[string][]string{
+		idJAGAudience:           {"authors", "readers"},
+		"https://wiki.example/": nil,
+	} {
+		vals := idJAGRequest(subjectToken)
+		vals.Set("audience", audience)
+		rr := postToken(t, s, httpServer, vals)
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		var res tokens.Response
+		require.NoError(t, json.NewDecoder(rr.Body).Decode(&res))
+		require.Equal(t, want, decodeIDJAG(t, res.AccessToken).Groups, audience)
+	}
+
+	rr := postToken(t, s, httpServer, idJAGRequest(signSubjectToken(t, s, "client_1", "mock", true)))
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var res tokens.Response
+	require.NoError(t, json.NewDecoder(rr.Body).Decode(&res))
+	require.Empty(t, decodeIDJAG(t, res.AccessToken).Groups, "no groups in the subject token, none in the ID-JAG")
 }
 
 func TestTokenExchangeIDJAGAudienceClientID(t *testing.T) {
