@@ -182,6 +182,10 @@ type LogoutCallbackConnector interface {
 	HandleLogoutCallback(ctx context.Context, r *http.Request) error
 }
 
+type PayloadExtender interface {
+	ExtendPayload(scopes []string, payload []byte, connectorData []byte) ([]byte, error)
+}
+
 // StatefulLogoutCallbackConnector is an optional capability for connectors
 // whose logout flow needs server-side correlation state to be carried from
 // the outgoing logout request to the inbound logout response. The server
