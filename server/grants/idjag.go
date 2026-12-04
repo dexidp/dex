@@ -2,6 +2,7 @@ package grants
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -94,9 +95,10 @@ func newIDJAG(config *IDJAGConfig, issuer *tokens.Issuer, sessions *session.Mana
 	return g
 }
 
-// Authorize verifies the subject token, an ID token this server issued to the
+// authorizeIDJAG verifies the subject token, an ID token this server issued to the
 // client, applies the client's policy and issues the ID-JAG.
-func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Client) (Responder, error) {
+func (exchange *tokenExchange) authorizeIDJAG(ctx context.Context, req *Request, client storage.Client) (Responder, error) {
+	g := exchange.idJAG
 	logAttrs := []any{
 		"client_id", client.ID, "connector_id", req.ConnectorID,
 		"audience", req.Audience, "resource", req.Resource, "requested_scope", req.Scopes,
@@ -117,9 +119,6 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 	if client.Public || client.Secret == "" {
 		return nil, reject("public_client", &oauth2.Error{Type: oauth2.InvalidClient, Description: "Client authentication is required.", Status: http.StatusUnauthorized})
 	}
-	if req.ConnectorID == "" {
-		return nil, reject("missing_connector_id", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Missing connector_id.", Status: http.StatusBadRequest})
-	}
 	if len(req.Audience) != 1 || req.Audience[0] == "" {
 		return nil, reject("invalid_audience", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Exactly one audience is required.", Status: http.StatusBadRequest})
 	}
@@ -133,32 +132,16 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 		return nil, reject("invalid_subject_token_type", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Invalid subject_token_type.", Status: http.StatusBadRequest})
 	}
 
-	idToken, err := g.issuer.VerifyIDToken(ctx, req.SubjectToken, client.ID)
+	subject, reason, oerr := exchange.idJAGSubject(ctx, req, client)
+	if oerr != nil {
+		return nil, reject(reason, oerr)
+	}
+	logAttrs = append(logAttrs, "sub", claimString(subject.claims, "sub"))
+
+	actor, expiresAt, err := exchange.authorizeActor(ctx, req, client, subject.claims)
 	if err != nil {
-		return nil, reject("invalid_subject_token", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Invalid subject_token.", Status: http.StatusBadRequest}, "err", err)
+		return nil, err
 	}
-	var subject internal.IDTokenSubject
-	if err := internal.Unmarshal(idToken.Subject, &subject); err != nil || subject.ConnId != req.ConnectorID {
-		return nil, reject("connector_mismatch", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "subject_token was not issued through the requested connector.", Status: http.StatusBadRequest})
-	}
-	logAttrs = append(logAttrs, "sub", idToken.Subject)
-
-	var subjectClaims struct {
-		Email         string `json:"email"`
-		EmailVerified bool   `json:"email_verified"`
-		SessionID     string `json:"sid"`
-		AuthTime      int64  `json:"auth_time"`
-	}
-	if err := idToken.Claims(&subjectClaims); err != nil {
-		g.logger.ErrorContext(ctx, "failed to decode subject token claims", "err", err)
-		return nil, &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
-	}
-	// Same rule as introspection: ending the session revokes the tokens of a
-	// client bound to it.
-	if subjectClaims.SessionID != "" && client.RefreshBoundToSession() && !g.sessions.Alive(ctx, subjectClaims.SessionID) {
-		return nil, reject("session_ended", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Invalid subject_token.", Status: http.StatusBadRequest})
-	}
-
 	audience := req.Audience[0]
 	scopes, reason := g.config.evaluate(client.ID, audience, req.Scopes)
 	switch reason {
@@ -171,26 +154,36 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 		return nil, deny(reason, &oauth2.Error{Type: oauth2.AccessDenied, Status: http.StatusBadRequest})
 	}
 
+	if actor != nil {
+		scopes = delegatedScopes(scopes, subject.claims["scope"], subject.claims["act"] != nil)
+		if len(req.Scopes) > 0 && len(scopes) == 0 {
+			return nil, invalidScope("subject token does not carry the requested scopes")
+		}
+	}
 	clientID := client.ID
 	if id, ok := g.config.Policies[client.ID].AudienceClientIDs[audience]; ok {
 		clientID = id
 	}
 	claims := tokens.IDJAGClaims{
-		Subject:  idToken.Subject,
+		Act:      actor,
+		Subject:  claimString(subject.claims, "sub"),
 		Audience: audience,
 		ClientID: clientID,
 		Scope:    strings.Join(scopes, " "),
-		AuthTime: subjectClaims.AuthTime,
+		AuthTime: claimInt64(subject.claims, "auth_time"),
 	}
 	if len(req.Resource) == 1 {
 		claims.Resource = req.Resource[0]
 	}
 	// The Resource AS may use email to resolve or provision the user, so only a
 	// verified one is passed on.
-	if subjectClaims.EmailVerified {
-		claims.Email = subjectClaims.Email
+	if verified, _ := subject.claims["email_verified"].(bool); verified {
+		claims.Email = claimString(subject.claims, "email")
 	}
 
+	if actor != nil && !expiresAt.IsZero() {
+		claims.Expiry = expiresAt.Unix()
+	}
 	token, claims, err := g.issuer.SignIDJAG(ctx, claims, g.config.ValidFor)
 	if err != nil {
 		g.logger.ErrorContext(ctx, "failed to sign ID-JAG", "err", err)
@@ -205,7 +198,7 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 		AccessToken:     token,
 		IssuedTokenType: oauth2.TokenTypeIDJAG,
 		TokenType:       "N_A",
-		ExpiresIn:       int(g.config.ValidFor.Seconds()),
+		ExpiresIn:       int(claims.Expiry - claims.IssuedAt),
 	}
 	if scopesReduced {
 		resp.Scope = claims.Scope
@@ -278,4 +271,72 @@ func (m *IDJAGMetrics) issue(scopesReduced bool) {
 	if scopesReduced {
 		m.scopeReductions.Inc()
 	}
+}
+
+// idJAGSubject verifies the subject token of an ID-JAG request. It must be an
+// identity assertion Dex issued, an ID token, whose aud names the requesting
+// client (draft-ietf-oauth-identity-assertion-authz-grant Section 4.3.3).
+//
+// Without an actor_token the token must also have been issued to the client
+// (azp), so a client cannot obtain an ID-JAG from another client's token without
+// being recorded. With an actor_token the client acts for the subject: the
+// subject is verified as a delegating client's Dex-issued subject, and the
+// connector comes from its sub. A connector_id, when sent, must name that
+// connector, and it may not be one of the client's actor connectors.
+//
+// On a refusal it returns the log reason and the error to answer with.
+func (exchange *tokenExchange) idJAGSubject(ctx context.Context, req *Request, client storage.Client) (*subject, string, *oauth2.Error) {
+	if req.ActorToken == "" {
+		return exchange.idJAGOwnSubject(ctx, req, client)
+	}
+	verified, err := exchange.selfSubject(ctx, req, client, exchange.issuer.VerifyIdentityAssertion)
+	if err != nil {
+		var oerr *oauth2.Error
+		if errors.As(err, &oerr) {
+			return nil, "invalid_subject_token", oerr
+		}
+		return nil, "invalid_subject_token", &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
+	}
+	if req.ConnectorID != "" && req.ConnectorID != verified.connectorID {
+		return nil, "connector_mismatch", invalidRequest("subject_token was not issued through the requested connector.")
+	}
+	return verified, "", nil
+}
+
+// idJAGOwnSubject verifies an ID token Dex issued to the requesting client
+// through the requested connector, with the client's session check.
+func (exchange *tokenExchange) idJAGOwnSubject(ctx context.Context, req *Request, client storage.Client) (*subject, string, *oauth2.Error) {
+	g := exchange.idJAG
+	if req.ConnectorID == "" {
+		return nil, "missing_connector_id", invalidRequest("Missing connector_id.")
+	}
+	idToken, err := g.issuer.VerifyIDToken(ctx, req.SubjectToken, client.ID)
+	if err != nil {
+		g.logger.InfoContext(ctx, "failed to verify ID-JAG subject token", "err", err)
+		return nil, "invalid_subject_token", invalidRequest("Invalid subject_token.")
+	}
+	var claims map[string]any
+	if err := idToken.Claims(&claims); err != nil {
+		return nil, "invalid_subject_token", &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
+	}
+	var encoded internal.IDTokenSubject
+	if err := internal.Unmarshal(idToken.Subject, &encoded); err != nil || encoded.ConnId != req.ConnectorID {
+		return nil, "connector_mismatch", invalidRequest("subject_token was not issued through the requested connector.")
+	}
+	sessionID := claimString(claims, "sid")
+	// Same rule as introspection: ending the session revokes the tokens of a
+	// client bound to it.
+	if sessionID != "" && client.RefreshBoundToSession() && !g.sessions.Alive(ctx, sessionID) {
+		return nil, "session_ended", invalidRequest("Invalid subject_token.")
+	}
+	if exchange.delegation.isActorConnector(client.ID, req.ConnectorID) {
+		return nil, "actor_connector", invalidRequest("connector only verifies actor tokens")
+	}
+	return &subject{connectorID: encoded.ConnId, sessionID: sessionID, claims: claims}, "", nil
+}
+
+// claimInt64 returns a numeric claim, or 0 when absent or not a number.
+func claimInt64(claims map[string]any, name string) int64 {
+	n, _ := claims[name].(float64)
+	return int64(n)
 }
