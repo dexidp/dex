@@ -886,3 +886,103 @@ func TestTokenExchangeActorOIDC(t *testing.T) {
 		}
 	}
 }
+
+// TestTokenExchangeIDJAGDelegatedSubject covers a gateway that holds an ID token
+// another client obtained for the person, with the gateway in its aud. With an
+// actor token the gateway gets the ID-JAG in one exchange, the person's sub kept
+// and the actor named once; without one the token must be issued to the
+// gateway.
+func TestTokenExchangeIDJAGDelegatedSubject(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	for _, test := range []struct {
+		name       string
+		subject    func(*Server) string
+		connector  string
+		withActor  bool
+		wantError  string
+		wantDetail string
+	}{
+		{
+			name: "another client's token naming the gateway, with an actor",
+			subject: func(s *Server) string {
+				return signSubjectToken(t, s, "plain", "mock", true, "audience:server:client_id:gateway")
+			},
+			withActor: true,
+		},
+		{
+			name: "connector_id naming the subject's connector",
+			subject: func(s *Server) string {
+				return signSubjectToken(t, s, "plain", "mock", true, "audience:server:client_id:gateway")
+			},
+			connector: "mock",
+			withActor: true,
+		},
+		{
+			name: "connector_id naming another connector",
+			subject: func(s *Server) string {
+				return signSubjectToken(t, s, "plain", "mock", true, "audience:server:client_id:gateway")
+			},
+			connector:  "other-actor",
+			withActor:  true,
+			wantError:  oauth2.InvalidRequest,
+			wantDetail: "subject_token was not issued through the requested connector.",
+		},
+		{
+			name:       "aud not naming the gateway",
+			subject:    func(s *Server) string { return signSubjectToken(t, s, "plain", "mock", true) },
+			withActor:  true,
+			wantError:  oauth2.InvalidRequest,
+			wantDetail: "subject token audience does not include this client",
+		},
+		{
+			name: "without an actor the token must be issued to the gateway",
+			subject: func(s *Server) string {
+				return signSubjectToken(t, s, "plain", "mock", true, "audience:server:client_id:gateway")
+			},
+			connector:  "mock",
+			wantError:  oauth2.InvalidRequest,
+			wantDetail: "Invalid subject_token.",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			httpServer, server, _, actorConnector := delegationServer(t, now, func(config *Config) {
+				config.IDJAG = &grants.IDJAGConfig{Policies: map[string]grants.IDJAGPolicy{"gateway": {AllowedAudiences: []string{idJAGAudience}, AllowedScopes: []string{"chat.read"}}}}
+			})
+			defer httpServer.Close()
+			actorConnector.Claims = map[string]any{"iss": delegationActorIssuer, "sub": delegationActorSubject, "aud": "gateway", "exp": float64(now.Add(2 * time.Minute).Unix())}
+			subjectToken := test.subject(server)
+
+			values := exchangeValues("gateway", test.connector, subjectToken, oauth2.TokenTypeID, test.withActor)
+			values.Set("requested_token_type", oauth2.TokenTypeIDJAG)
+			values.Set("audience", idJAGAudience)
+			values.Set("scope", "chat.read")
+			rr := postToken(t, server, httpServer, values)
+
+			if test.wantError != "" {
+				require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+				var failure struct {
+					Error       string `json:"error"`
+					Description string `json:"error_description"`
+				}
+				require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &failure))
+				require.Equal(t, test.wantError, failure.Error)
+				require.Equal(t, test.wantDetail, failure.Description)
+				return
+			}
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+			var result tokens.Response
+			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &result))
+			signature, err := jose.ParseSignedCompact(result.AccessToken, []jose.SignatureAlgorithm{jose.RS256})
+			require.NoError(t, err)
+			verified, err := signature.Verify(&testKey.PublicKey)
+			require.NoError(t, err)
+			var claims tokens.IDJAGClaims
+			require.NoError(t, json.Unmarshal(verified, &claims))
+			require.Equal(t, jwtSubject(t, subjectToken), claims.Subject)
+			require.Equal(t, "gateway", claims.ClientID)
+			require.Equal(t, idJAGAudience, claims.Audience)
+			require.Equal(t, &tokens.ActorClaims{Issuer: delegationActorIssuer, Subject: delegationActorSubject}, claims.Act)
+			require.Equal(t, "kilgore@kilgore.trout", claims.Email)
+		})
+	}
+}

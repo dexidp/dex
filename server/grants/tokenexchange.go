@@ -179,18 +179,18 @@ type subject struct {
 // not verify is refused with invalid_request on every path (RFC 8693 §2.2.2).
 func (g *tokenExchange) verifySubject(ctx context.Context, req *Request, client storage.Client, conn connectors.Connector, delegating bool) (*subject, error) {
 	if req.ConnectorID == "" {
-		return g.selfSubject(ctx, req, client)
+		return g.selfSubject(ctx, req, client, g.issuer.VerifyToken)
 	}
 	return g.connectorSubject(ctx, req, client, conn, delegating)
 }
 
-// selfSubject verifies a subject token Dex issued itself, with its own keys and
-// the session check of the client it was issued to. The identity is rebuilt
-// from the token so the issued sub is the same; the token must have been
-// issued to the requesting client, and the connector encoded in its sub must
-// be one the requesting client may use for token exchange.
-func (g *tokenExchange) selfSubject(ctx context.Context, req *Request, client storage.Client) (*subject, error) {
-	verified, err := g.issuer.VerifyToken(ctx, req.SubjectToken)
+// selfSubject verifies a subject token Dex issued itself with verify, using its
+// own keys and the session check of the client it was issued to. The identity
+// is rebuilt from the token so the issued sub is the same; the token's aud must
+// name the requesting client, and the connector encoded in its sub must be one
+// the requesting client may use for token exchange.
+func (g *tokenExchange) selfSubject(ctx context.Context, req *Request, client storage.Client, verify func(context.Context, string) (*tokens.VerifiedToken, error)) (*subject, error) {
+	verified, err := verify(ctx, req.SubjectToken)
 	switch {
 	case errors.Is(err, tokens.ErrSessionEnded):
 		return nil, invalidRequest("subject token session has ended")

@@ -291,7 +291,19 @@ type VerifiedToken struct {
 // (RFC 7662 §4 reports such a token inactive). It returns ErrInvalidToken or
 // ErrSessionEnded for those refusals and other errors for storage failures.
 func (i *Issuer) VerifyToken(ctx context.Context, raw string) (*VerifiedToken, error) {
-	token, err := i.verifyToken(ctx, raw, "", true)
+	return i.verifyIssued(ctx, raw, true)
+}
+
+// VerifyIdentityAssertion is VerifyToken for an ID token only: an access token,
+// an ID-JAG or a logout token is refused, as an identity assertion must be a
+// token issued for that purpose (draft-ietf-oauth-identity-assertion-authz-grant
+// Section 4.3.3).
+func (i *Issuer) VerifyIdentityAssertion(ctx context.Context, raw string) (*VerifiedToken, error) {
+	return i.verifyIssued(ctx, raw, false)
+}
+
+func (i *Issuer) verifyIssued(ctx context.Context, raw string, acceptAccessTokens bool) (*VerifiedToken, error) {
+	token, err := i.verifyToken(ctx, raw, "", acceptAccessTokens)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidToken, err)
 	}
