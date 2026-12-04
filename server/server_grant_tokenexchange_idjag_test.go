@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -133,6 +135,31 @@ func TestTokenExchangeIDJAGScopeReduced(t *testing.T) {
 	require.NoError(t, json.NewDecoder(rr.Body).Decode(&res))
 	require.Equal(t, "chat.read", res.Scope, "scope is required when it differs from the requested scope")
 	require.Equal(t, "chat.read", decodeIDJAG(t, res.AccessToken).Scope)
+}
+
+func TestTokenExchangeIDJAGAuthorizationDetails(t *testing.T) {
+	for _, authorizationDetails := range []string{"", "{", "[]", `[{"type":"unknown"}]`} {
+		t.Run(authorizationDetails, func(t *testing.T) {
+			var logs bytes.Buffer
+			httpServer, server := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
+				"client_1": {AllowedAudiences: []string{idJAGAudience}},
+			}, func(configuration *Config) {
+				configuration.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+			})
+			t.Cleanup(httpServer.Close)
+
+			values := idJAGRequest(signSubjectToken(t, server, "client_1", "mock", true))
+			values.Set("authorization_details", authorizationDetails)
+			response := postToken(t, server, httpServer, values)
+			require.Equal(t, http.StatusBadRequest, response.Code)
+			var body map[string]any
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+			require.Equal(t, "invalid_authorization_details", body["error"])
+			require.NotContains(t, body, "access_token")
+			require.Contains(t, logs.String(), `"reason":"unsupported_authorization_details"`)
+			require.NotContains(t, logs.String(), values.Get("subject_token"))
+		})
+	}
 }
 
 func TestTokenExchangeIDJAGES256(t *testing.T) {
