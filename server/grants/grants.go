@@ -45,11 +45,12 @@ type Request struct {
 	Password string
 
 	// token exchange (RFC 8693)
-	SubjectToken       string
-	SubjectTokenType   string
-	RequestedTokenType string
-	Audience           []string
-	Resource           []string
+	SubjectToken                string
+	SubjectTokenType            string
+	RequestedTokenType          string
+	Audience                    []string
+	Resource                    []string
+	AuthorizationDetailsPresent bool
 
 	// refresh holds the refresh token the refresh grant looks up while resolving
 	// the connector, so it is fetched and decoded once and reused in Authorize.
@@ -65,21 +66,22 @@ func parseRequest(r *http.Request) (*Request, *oauth2.Error) {
 	}
 
 	req := &Request{
-		Scopes:             strings.Fields(r.PostFormValue("scope")),
-		Nonce:              r.PostFormValue("nonce"),
-		ConnectorID:        r.PostFormValue("connector_id"),
-		DeviceCode:         r.PostFormValue("device_code"),
-		Code:               r.PostFormValue("code"),
-		RedirectURI:        r.PostFormValue("redirect_uri"),
-		CodeVerifier:       r.PostFormValue("code_verifier"),
-		RefreshToken:       r.PostFormValue("refresh_token"),
-		Username:           r.PostFormValue("username"),
-		Password:           r.PostFormValue("password"),
-		SubjectToken:       r.PostFormValue("subject_token"),
-		SubjectTokenType:   r.PostFormValue("subject_token_type"),
-		RequestedTokenType: r.PostFormValue("requested_token_type"),
-		Audience:           r.PostForm["audience"],
-		Resource:           r.PostForm["resource"],
+		Scopes:                      strings.Fields(r.PostFormValue("scope")),
+		Nonce:                       r.PostFormValue("nonce"),
+		ConnectorID:                 r.PostFormValue("connector_id"),
+		DeviceCode:                  r.PostFormValue("device_code"),
+		Code:                        r.PostFormValue("code"),
+		RedirectURI:                 r.PostFormValue("redirect_uri"),
+		CodeVerifier:                r.PostFormValue("code_verifier"),
+		RefreshToken:                r.PostFormValue("refresh_token"),
+		Username:                    r.PostFormValue("username"),
+		Password:                    r.PostFormValue("password"),
+		SubjectToken:                r.PostFormValue("subject_token"),
+		SubjectTokenType:            r.PostFormValue("subject_token_type"),
+		RequestedTokenType:          r.PostFormValue("requested_token_type"),
+		Audience:                    r.PostForm["audience"],
+		Resource:                    r.PostForm["resource"],
+		AuthorizationDetailsPresent: r.PostForm.Has("authorization_details"),
 	}
 
 	var oerr *oauth2.Error

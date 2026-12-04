@@ -1,24 +1,25 @@
 package oauth2
 
 // Error codes returned in OAuth2/OIDC error responses (RFC 6749 §5.2, the OIDC
-// Core spec, and RFC 7662 for token introspection).
+// Core spec, RFC 7662 for token introspection, and RFC 9396 for authorization details).
 const (
-	InvalidRequest          = "invalid_request"
-	UnauthorizedClient      = "unauthorized_client"
-	AccessDenied            = "access_denied"
-	UnsupportedResponseType = "unsupported_response_type"
-	RequestNotSupported     = "request_not_supported"
-	InvalidScope            = "invalid_scope"
-	ServerError             = "server_error"
-	TemporarilyUnavailable  = "temporarily_unavailable"
-	UnsupportedGrantType    = "unsupported_grant_type"
-	InvalidGrant            = "invalid_grant"
-	InvalidClient           = "invalid_client"
-	InvalidTarget           = "invalid_target"
-	InactiveToken           = "inactive_token"
-	LoginRequired           = "login_required"
-	InteractionRequired     = "interaction_required"
-	ConsentRequired         = "consent_required"
+	InvalidRequest              = "invalid_request"
+	UnauthorizedClient          = "unauthorized_client"
+	AccessDenied                = "access_denied"
+	UnsupportedResponseType     = "unsupported_response_type"
+	RequestNotSupported         = "request_not_supported"
+	InvalidScope                = "invalid_scope"
+	ServerError                 = "server_error"
+	TemporarilyUnavailable      = "temporarily_unavailable"
+	UnsupportedGrantType        = "unsupported_grant_type"
+	InvalidGrant                = "invalid_grant"
+	InvalidClient               = "invalid_client"
+	InvalidTarget               = "invalid_target"
+	InvalidAuthorizationDetails = "invalid_authorization_details"
+	InactiveToken               = "inactive_token"
+	LoginRequired               = "login_required"
+	InteractionRequired         = "interaction_required"
+	ConsentRequired             = "consent_required"
 )
 
 // Grant types supported at the token endpoint.
