@@ -21,6 +21,12 @@ var hashForSigAlg = map[jose.SignatureAlgorithm]func() hash.Hash{
 	jose.ES256: sha256.New,
 	jose.ES384: sha512.New384,
 	jose.ES512: sha512.New,
+	// ML-DSA has no associated hash function and no OpenID specification
+	// defines one for at_hash/c_hash yet, so the SHA-2 variant matching the
+	// NIST security category of each parameter set is used.
+	jose.MLDSA44: sha256.New,
+	jose.MLDSA65: sha512.New384,
+	jose.MLDSA87: sha512.New,
 }
 
 // AccessTokenHash computes the at_hash/c_hash value for the given signing
