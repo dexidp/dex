@@ -653,6 +653,13 @@ func TestUpdateConnector(t *testing.T) {
 	} else if !strings.Contains(err.Error(), "invalid config supplied") {
 		t.Fatalf("Unexpected error: %v", err)
 	}
+
+	// Test update request without an id
+	if _, err := client.UpdateConnector(ctx, &api.UpdateConnectorReq{NewName: newConnectorName}); err == nil {
+		t.Fatal("Expected an error for a missing id in update, but none occurred")
+	} else if !strings.Contains(err.Error(), "no id supplied") {
+		t.Fatalf("Unexpected error: %v", err)
+	}
 }
 
 func TestUpdateConnectorGrantTypes(t *testing.T) {
