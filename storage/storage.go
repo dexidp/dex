@@ -21,6 +21,12 @@ var (
 
 	// ErrAlreadyExists is the error returned by storages if a resource ID is taken during a create.
 	ErrAlreadyExists = errors.New("ID already exists")
+
+	// ErrUserIDInUse is the error returned by storages if a password is
+	// created or updated with a user ID that another password already uses.
+	// The subject of an ID token is derived from the user ID, so two passwords
+	// with the same user ID would log in as the same user.
+	ErrUserIDInUse = errors.New("user ID is already in use")
 )
 
 // Kubernetes only allows lower case letters for names.

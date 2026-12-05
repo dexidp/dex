@@ -70,6 +70,30 @@ func TestInvalidConfiguration(t *testing.T) {
 	}
 }
 
+func TestDuplicateStaticPasswordUserIDs(t *testing.T) {
+	configuration := Config{
+		Issuer:           "http://127.0.0.1:5556/dex",
+		Storage:          Storage{Type: "sqlite3", Config: &sql.SQLite3{File: "examples/dex.db"}},
+		Web:              Web{HTTP: "127.0.0.1:5556"},
+		EnablePasswordDB: true,
+		StaticPasswords: []password{
+			{Email: "a@example.com", UserID: "same"},
+			{Email: "b@example.com", UserID: "same"},
+			{Email: "c@example.com", UserID: "same"},
+			{Email: "d@example.com", UserID: "other"},
+		},
+	}
+	err := configuration.Validate()
+	if err == nil {
+		t.Fatal("static passwords with the same user ID should be invalid")
+	}
+	wanted := `invalid Config:
+	-	static passwords: user ID "same" is used by more than one password`
+	if got := err.Error(); got != wanted {
+		t.Fatalf("Expected error message to be %q, got %q", wanted, got)
+	}
+}
+
 // TestInvalidRefreshTokenLifetime: a misspelled lifetime must not read as the
 // default, leaving tokens the client wanted bound outliving the session.
 func TestInvalidRefreshTokenLifetime(t *testing.T) {

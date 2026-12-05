@@ -658,23 +658,51 @@ func scanClient(s scanner) (cli storage.Client, err error) {
 
 func (c *conn) CreatePassword(ctx context.Context, p storage.Password) error {
 	p.Email = strings.ToLower(p.Email)
-	_, err := c.Exec(`
-		insert into password (
-			email, hash, username, preferred_username, user_id, groups, name, email_verified
-		)
-		values (
-			$1, $2, $3, $4, $5, $6, $7, $8
-		);
-	`,
-		p.Email, p.Hash, p.Username, p.PreferredUsername, p.UserID, encoder(p.Groups), p.Name, p.EmailVerified,
-	)
-	if err != nil {
-		if c.alreadyExistsCheck(err) {
-			return storage.ErrAlreadyExists
+	// The check and the insert share a serializable transaction (Postgres sets
+	// it in executeTx, MySQL in the connection's transaction_isolation, and
+	// SQLite uses a single connection), so concurrent creates cannot both pass.
+	return c.ExecTx(func(tx *trans) error {
+		inUse, err := passwordUserIDInUse(tx, p.UserID, p.Email)
+		if err != nil {
+			return err
 		}
-		return fmt.Errorf("insert password: %v", err)
+		if inUse {
+			return storage.ErrUserIDInUse
+		}
+		_, err = tx.Exec(`
+			insert into password (
+				email, hash, username, preferred_username, user_id, groups, name, email_verified
+			)
+			values (
+				$1, $2, $3, $4, $5, $6, $7, $8
+			);
+		`,
+			p.Email, p.Hash, p.Username, p.PreferredUsername, p.UserID, encoder(p.Groups), p.Name, p.EmailVerified,
+		)
+		if err != nil {
+			if c.alreadyExistsCheck(err) {
+				return storage.ErrAlreadyExists
+			}
+			return fmt.Errorf("insert password: %v", err)
+		}
+		return nil
+	})
+}
+
+// passwordUserIDInUse reports whether a password other than the one with the
+// given email uses userID.
+func passwordUserIDInUse(q querier, userID, email string) (bool, error) {
+	var other string
+	err := q.QueryRow(`
+		select email from password where user_id = $1 and email != $2 limit 1;
+	`, userID, email).Scan(&other)
+	switch {
+	case err == sql.ErrNoRows:
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("select password by user id: %v", err)
 	}
-	return nil
+	return true, nil
 }
 
 func (c *conn) UpdatePassword(ctx context.Context, email string, updater func(p storage.Password) (storage.Password, error)) error {
@@ -687,6 +715,15 @@ func (c *conn) UpdatePassword(ctx context.Context, email string, updater func(p 
 		np, err := updater(p)
 		if err != nil {
 			return err
+		}
+		if np.UserID != p.UserID {
+			inUse, err := passwordUserIDInUse(tx, np.UserID, p.Email)
+			if err != nil {
+				return err
+			}
+			if inUse {
+				return storage.ErrUserIDInUse
+			}
 		}
 		_, err = tx.Exec(`
 			update password
