@@ -1,6 +1,7 @@
 package tokens
 
 import (
+	"encoding/base64"
 	"testing"
 
 	jose "github.com/go-jose/go-jose/v4"
@@ -44,4 +45,17 @@ func TestAccessTokenHash(t *testing.T) {
 	atHash, err := AccessTokenHash(jose.RS256, googleAccessToken)
 	require.NoError(t, err)
 	require.Equal(t, googleAccessTokenHash, atHash)
+}
+
+func TestAccessTokenHashMLDSA(t *testing.T) {
+	// The hash is half of the SHA-2 digest matching each parameter set.
+	for alg, wantBytes := range map[jose.SignatureAlgorithm]int{
+		jose.MLDSA44: 16,
+		jose.MLDSA65: 24,
+		jose.MLDSA87: 32,
+	} {
+		atHash, err := AccessTokenHash(alg, "token")
+		require.NoError(t, err)
+		require.Len(t, atHash, base64.RawURLEncoding.EncodedLen(wantBytes), alg)
+	}
 }
