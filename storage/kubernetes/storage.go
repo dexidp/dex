@@ -300,15 +300,22 @@ func (cli *client) CreatePassword(ctx context.Context, p storage.Password) error
 	return nil
 }
 
+// previousUserIDAnnotation keeps the old user ID of a password reserved while
+// UpdatePassword moves it to a new one, until the new one is confirmed.
+const previousUserIDAnnotation = "dexidp.com/previous-user-id"
+
 // passwordUserIDInUse reports whether a password other than the one with the
-// given (lower case) email uses userID.
+// given (lower case) email uses or reserves userID.
 func (cli *client) passwordUserIDInUse(userID, email string) (bool, error) {
 	var passwordList PasswordList
 	if err := cli.list(resourcePassword, &passwordList); err != nil {
 		return false, fmt.Errorf("failed to list passwords: %v", err)
 	}
 	for _, p := range passwordList.Passwords {
-		if p.UserID == userID && p.Email != email {
+		if p.Email == email {
+			continue
+		}
+		if prev, ok := p.Annotations[previousUserIDAnnotation]; p.UserID == userID || (ok && prev == userID) {
 			return true, nil
 		}
 	}
@@ -590,6 +597,14 @@ func (cli *client) UpdatePassword(ctx context.Context, email string, updater fun
 
 	newPassword := cli.fromStoragePassword(updated)
 	newPassword.ObjectMeta = p.ObjectMeta
+	if userIDChanged {
+		// Reserve the old user ID until the new one is confirmed, so no other
+		// password can take it while this update may still restore it.
+		if newPassword.Annotations == nil {
+			newPassword.Annotations = map[string]string{}
+		}
+		newPassword.Annotations[previousUserIDAnnotation] = p.UserID
+	}
 	if err := cli.put(resourcePassword, p.ObjectMeta.Name, newPassword); err != nil {
 		return err
 	}
@@ -597,21 +612,24 @@ func (cli *client) UpdatePassword(ctx context.Context, email string, updater fun
 		return nil
 	}
 
-	// As in CreatePassword, check again after the write and restore the old
-	// user ID if a concurrent write took the new one.
+	// As in CreatePassword, check again after the write. Restore the old user
+	// ID if a concurrent write took the new one, then drop the reservation.
 	inUse, err := cli.passwordUserIDInUse(updated.UserID, p.Email)
+	current, gerr := cli.getPassword(p.Email)
+	if gerr != nil {
+		return fmt.Errorf("release previous user ID: %v", gerr)
+	}
 	if err != nil || inUse {
-		current, gerr := cli.getPassword(p.Email)
-		if gerr != nil {
-			return fmt.Errorf("restore password with duplicate user ID: %v", gerr)
-		}
 		current.UserID = p.UserID
-		if perr := cli.put(resourcePassword, current.ObjectMeta.Name, current); perr != nil {
-			return fmt.Errorf("restore password with duplicate user ID: %v", perr)
-		}
-		if err != nil {
-			return err
-		}
+	}
+	delete(current.Annotations, previousUserIDAnnotation)
+	if perr := cli.put(resourcePassword, current.ObjectMeta.Name, current); perr != nil {
+		return fmt.Errorf("release previous user ID: %v", perr)
+	}
+	if err != nil {
+		return err
+	}
+	if inUse {
 		return storage.ErrUserIDInUse
 	}
 	return nil

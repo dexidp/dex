@@ -658,8 +658,9 @@ func scanClient(s scanner) (cli storage.Client, err error) {
 
 func (c *conn) CreatePassword(ctx context.Context, p storage.Password) error {
 	p.Email = strings.ToLower(p.Email)
-	// The check and the insert share a transaction, which runs at the
-	// serializable isolation level, so concurrent creates cannot both pass.
+	// The check and the insert share a serializable transaction (Postgres sets
+	// it in executeTx, MySQL in the connection's transaction_isolation, and
+	// SQLite uses a single connection), so concurrent creates cannot both pass.
 	return c.ExecTx(func(tx *trans) error {
 		inUse, err := passwordUserIDInUse(tx, p.UserID, p.Email)
 		if err != nil {

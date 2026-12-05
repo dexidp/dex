@@ -55,6 +55,7 @@ func RunTests(t *testing.T, newStorage func(t *testing.T) storage.Storage) {
 		{"PasswordCRUD", testPasswordCRUD},
 		{"PasswordUniqueUserID", testPasswordUniqueUserID},
 		{"PasswordConcurrentCreateSameUserID", testPasswordConcurrentCreateSameUserID},
+		{"PasswordConcurrentUpdateAndCreate", testPasswordConcurrentUpdateAndCreate},
 		{"KeysCRUD", testKeysCRUD},
 		{"OfflineSessionCRUD", testOfflineSessionCRUD},
 		{"ConnectorCRUD", testConnectorCRUD},
@@ -818,6 +819,58 @@ func testPasswordConcurrentCreateSameUserID(t *testing.T, s storage.Storage) {
 	}
 	if len(stored) != len(succeeded) {
 		t.Fatalf("expected the stored passwords with user ID %q to be %v, got %v", userID, succeeded, stored)
+	}
+}
+
+// testPasswordConcurrentUpdateAndCreate moves a password to a new user ID while
+// other passwords are created with both its old and its new user ID. Whichever
+// writes win, no two passwords may end up with the same user ID.
+func testPasswordConcurrentUpdateAndCreate(t *testing.T, s storage.Storage) {
+	ctx := t.Context()
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for round := range 5 {
+		oldID := fmt.Sprintf("old-id-%d", round)
+		newID := fmt.Sprintf("new-id-%d", round)
+		moving := fmt.Sprintf("moving%d@example.com", round)
+		if err := s.CreatePassword(ctx, storage.Password{Email: moving, Hash: passwordHash, Username: "moving", UserID: oldID}); err != nil {
+			t.Fatalf("create password %s: %v", moving, err)
+		}
+
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			// Errors are expected when a create wins the new user ID.
+			_ = s.UpdatePassword(ctx, moving, func(old storage.Password) (storage.Password, error) {
+				old.UserID = newID
+				return old, nil
+			})
+		})
+		for i := range 4 {
+			wg.Go(func() {
+				userID := oldID
+				if i%2 == 1 {
+					userID = newID
+				}
+				email := fmt.Sprintf("other%d-%d@example.com", round, i)
+				_ = s.CreatePassword(ctx, storage.Password{Email: email, Hash: passwordHash, Username: "other", UserID: userID})
+			})
+		}
+		wg.Wait()
+	}
+
+	passwords, err := s.ListPasswords(ctx)
+	if err != nil {
+		t.Fatalf("list passwords: %v", err)
+	}
+	owners := make(map[string]string)
+	for _, p := range passwords {
+		if other, ok := owners[p.UserID]; ok {
+			t.Fatalf("passwords %s and %s share user ID %q", other, p.Email, p.UserID)
+		}
+		owners[p.UserID] = p.Email
 	}
 }
 
