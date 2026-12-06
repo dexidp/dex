@@ -110,19 +110,12 @@ func validateRedirectURI(client storage.Client, redirectURI string) bool {
 	if u.Scheme != "http" {
 		return false
 	}
-	return isHostLocal(u.Host)
+	return isHostLocal(u.Hostname())
 }
 
+// isHostLocal reports whether host, without a port and without the square
+// brackets of an IPv6 literal, is "localhost" or a loopback IP address.
 func isHostLocal(host string) bool {
-	if host == "localhost" || net.ParseIP(host).IsLoopback() {
-		return true
-	}
-
-	host, _, err := net.SplitHostPort(host)
-	if err != nil {
-		return false
-	}
-
 	return host == "localhost" || net.ParseIP(host).IsLoopback()
 }
 
