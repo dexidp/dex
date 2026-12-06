@@ -487,18 +487,18 @@ func runServe(options serveOptions) error {
 		telemetryRouter.Handle("/healthz", handler)
 
 		// Kubernetes style health checks
-		telemetryRouter.HandleFunc("/healthz/live", func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte("ok"))
-		})
+		// Liveness fails when storage has been stuck for a while, so the pod is restarted.
+		telemetryRouter.HandleFunc("/healthz/live", livenessHandler(healthChecker.Results, now, storageUnhealthyLimit))
 		telemetryRouter.Handle("/healthz/ready", handler)
 	}
 
 	healthChecker.RegisterCheck(
 		&checks.CustomCheck{
-			CheckName: "storage",
-			CheckFunc: storage.NewCustomHealthCheckFunc(serverConfig.Storage, serverConfig.Now),
+			CheckName: storageCheckName,
+			CheckFunc: boundedCheck(storage.NewCustomHealthCheckFunc(serverConfig.Storage, serverConfig.Now)),
 		},
 		gosundheit.ExecutionPeriod(15*time.Second),
+		gosundheit.ExecutionTimeout(storageCheckTimeout),
 		gosundheit.InitiallyPassing(true),
 	)
 
