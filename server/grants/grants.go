@@ -192,19 +192,19 @@ func (h *Handler) handleToken(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method != http.MethodPost {
-		h.writeError(ctx, w, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "method not allowed", Status: http.StatusBadRequest})
+		h.writeError(w, r, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "method not allowed", Status: http.StatusBadRequest})
 		return
 	}
 	if err := r.ParseForm(); err != nil {
 		h.Logger.ErrorContext(ctx, "could not parse request body", "err", err)
-		h.writeError(ctx, w, &oauth2.Error{Type: oauth2.InvalidRequest, Status: http.StatusBadRequest})
+		h.writeError(w, r, &oauth2.Error{Type: oauth2.InvalidRequest, Status: http.StatusBadRequest})
 		return
 	}
 
 	grantType := r.PostFormValue("grant_type")
 	if !h.dispatch(w, r, grantType) {
 		h.Logger.ErrorContext(ctx, "unsupported grant type", "grant_type", grantType)
-		h.writeError(ctx, w, &oauth2.Error{Type: oauth2.UnsupportedGrantType, Status: http.StatusBadRequest})
+		h.writeError(w, r, &oauth2.Error{Type: oauth2.UnsupportedGrantType, Status: http.StatusBadRequest})
 	}
 }
 
@@ -220,14 +220,14 @@ func (h *Handler) dispatch(w http.ResponseWriter, r *http.Request, grantType str
 	ctx := r.Context()
 	req, oerr := parseRequest(r)
 	if oerr != nil {
-		h.writeError(ctx, w, oerr)
+		h.writeError(w, r, oerr)
 		return true
 	}
 
 	// 1. Authenticate the client.
 	client := storage.Client{}
 	if grant.RequiresClientAuth() {
-		client, ok = h.authenticateClient(ctx, w, req)
+		client, ok = h.authenticateClient(w, r, req)
 		if !ok {
 			return true
 		}
@@ -235,7 +235,7 @@ func (h *Handler) dispatch(w http.ResponseWriter, r *http.Request, grantType str
 
 	// 2. Validate the requested scopes.
 	if oerr := h.validateScopes(ctx, client, req, grant.ScopePolicy()); oerr != nil {
-		h.writeError(ctx, w, oerr)
+		h.writeError(w, r, oerr)
 		return true
 	}
 
@@ -243,19 +243,19 @@ func (h *Handler) dispatch(w http.ResponseWriter, r *http.Request, grantType str
 	// invariant. A grant that uses no connector resolves to the zero Connector.
 	connID, oerr := grant.ConnectorID(ctx, req, client)
 	if oerr != nil {
-		h.writeError(ctx, w, oerr)
+		h.writeError(w, r, oerr)
 		return true
 	}
 	conn, oerr := h.resolveConnector(ctx, connID, client, grant.GrantType())
 	if oerr != nil {
-		h.writeError(ctx, w, oerr)
+		h.writeError(w, r, oerr)
 		return true
 	}
 
 	// 4. Let the grant prove the identity and produce the response.
 	resp, err := grant.Authorize(ctx, req, client, conn)
 	if err != nil {
-		h.writeError(ctx, w, err)
+		h.writeError(w, r, err)
 		return true
 	}
 
@@ -339,10 +339,10 @@ func (h *Handler) resolveConnector(ctx context.Context, connID string, client st
 
 // authenticateClient resolves the client from the parsed credentials. On failure
 // it writes the error response and returns ok=false.
-func (h *Handler) authenticateClient(ctx context.Context, w http.ResponseWriter, req *Request) (storage.Client, bool) {
-	client, oerr := AuthenticateClient(ctx, h.Storage, h.Logger, req.ClientID, req.ClientSecret)
+func (h *Handler) authenticateClient(w http.ResponseWriter, r *http.Request, req *Request) (storage.Client, bool) {
+	client, oerr := AuthenticateClient(r.Context(), h.Storage, h.Logger, req.ClientID, req.ClientSecret)
 	if oerr != nil {
-		h.writeError(ctx, w, oerr)
+		h.writeError(w, r, oerr)
 		return storage.Client{}, false
 	}
 	return client, true
@@ -350,12 +350,13 @@ func (h *Handler) authenticateClient(ctx context.Context, w http.ResponseWriter,
 
 // writeError writes err as an OAuth2 error response. An *oauth2.Error carries its
 // own type/description/status; anything else is reported as a server error.
-func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err error) {
+func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	var oerr *oauth2.Error
 	if !errors.As(err, &oerr) || oerr == nil {
-		h.Logger.ErrorContext(ctx, "token request failed", "err", err)
+		h.Logger.ErrorContext(r.Context(), "token request failed", "err", err)
 		oerr = &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
 	}
+	SetClientChallenge(w, r, oerr)
 	if oerr.RetryAfter > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(int(oerr.RetryAfter.Seconds())))
 	}

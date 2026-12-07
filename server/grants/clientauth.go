@@ -53,3 +53,16 @@ func AuthenticateClient(ctx context.Context, s storage.Storage, logger *slog.Log
 
 	return client, nil
 }
+
+// SetClientChallenge sets the WWW-Authenticate header that RFC 6749 §5.2
+// requires on a 401 invalid_client response to a client that authenticated
+// with the Authorization header. The challenge names the Basic scheme, the
+// only one ClientCredentials reads from that header.
+func SetClientChallenge(w http.ResponseWriter, r *http.Request, oerr *oauth2.Error) {
+	if oerr.Type != oauth2.InvalidClient || oerr.Status != http.StatusUnauthorized {
+		return
+	}
+	if _, _, ok := r.BasicAuth(); ok {
+		w.Header().Set("WWW-Authenticate", `Basic realm="dex"`)
+	}
+}

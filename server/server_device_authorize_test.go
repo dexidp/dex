@@ -301,6 +301,15 @@ func TestDeviceCodeClientAuthentication(t *testing.T) {
 			if rr.Code != tc.expectedCode {
 				t.Fatalf("expected status %d, got %d: %s", tc.expectedCode, rr.Code, rr.Body)
 			}
+			// RFC 6749 §5.2: a client that authenticated with the Authorization
+			// header gets a challenge for that scheme on 401.
+			wantChallenge := ""
+			if rr.Code == http.StatusUnauthorized && tc.basicID != "" {
+				wantChallenge = `Basic realm="dex"`
+			}
+			if got := rr.Header().Get("WWW-Authenticate"); got != wantChallenge {
+				t.Errorf("expected WWW-Authenticate %q, got %q", wantChallenge, got)
+			}
 			if tc.expectedID == "" {
 				return
 			}
