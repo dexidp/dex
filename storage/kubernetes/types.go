@@ -287,6 +287,16 @@ type Client struct {
 	LogoURL string `json:"logoURL,omitempty"`
 
 	AllowedConnectors []string `json:"allowedConnectors,omitempty"`
+
+	MFAChain []string `json:"mfaChain,omitempty"`
+
+	PostLogoutRedirectURIs []string `json:"postLogoutRedirectURIs,omitempty"`
+
+	SSOSharedWith []string `json:"ssoSharedWith"`
+
+	BackchannelLogoutURI string `json:"backchannelLogoutURI,omitempty"`
+
+	RefreshTokenLifetime string `json:"refreshTokenLifetime,omitempty"`
 }
 
 // ClientList is a list of Clients.
@@ -306,27 +316,37 @@ func (cli *client) fromStorageClient(c storage.Client) Client {
 			Name:      cli.idToName(c.ID),
 			Namespace: cli.namespace,
 		},
-		ID:                c.ID,
-		Secret:            c.Secret,
-		RedirectURIs:      c.RedirectURIs,
-		TrustedPeers:      c.TrustedPeers,
-		Public:            c.Public,
-		Name:              c.Name,
-		LogoURL:           c.LogoURL,
-		AllowedConnectors: c.AllowedConnectors,
+		ID:                     c.ID,
+		Secret:                 c.Secret,
+		RedirectURIs:           c.RedirectURIs,
+		TrustedPeers:           c.TrustedPeers,
+		Public:                 c.Public,
+		Name:                   c.Name,
+		LogoURL:                c.LogoURL,
+		AllowedConnectors:      c.AllowedConnectors,
+		MFAChain:               c.MFAChain,
+		PostLogoutRedirectURIs: c.PostLogoutRedirectURIs,
+		SSOSharedWith:          c.SSOSharedWith,
+		BackchannelLogoutURI:   c.BackchannelLogoutURI,
+		RefreshTokenLifetime:   c.RefreshTokenLifetime,
 	}
 }
 
 func toStorageClient(c Client) storage.Client {
 	return storage.Client{
-		ID:                c.ID,
-		Secret:            c.Secret,
-		RedirectURIs:      c.RedirectURIs,
-		TrustedPeers:      c.TrustedPeers,
-		Public:            c.Public,
-		Name:              c.Name,
-		LogoURL:           c.LogoURL,
-		AllowedConnectors: c.AllowedConnectors,
+		ID:                     c.ID,
+		Secret:                 c.Secret,
+		RedirectURIs:           c.RedirectURIs,
+		TrustedPeers:           c.TrustedPeers,
+		Public:                 c.Public,
+		Name:                   c.Name,
+		LogoURL:                c.LogoURL,
+		AllowedConnectors:      c.AllowedConnectors,
+		MFAChain:               c.MFAChain,
+		PostLogoutRedirectURIs: c.PostLogoutRedirectURIs,
+		SSOSharedWith:          c.SSOSharedWith,
+		BackchannelLogoutURI:   c.BackchannelLogoutURI,
+		RefreshTokenLifetime:   c.RefreshTokenLifetime,
 	}
 }
 
@@ -396,6 +416,14 @@ type AuthRequest struct {
 	CodeChallengeMethod string `json:"code_challenge_method,omitempty"`
 
 	HMACKey []byte `json:"hmac_key"`
+
+	MFAValidated bool `json:"mfa_validated"`
+
+	WebAuthnSessionData []byte `json:"webauthn_session_data,omitempty"`
+
+	Prompt   string    `json:"prompt,omitempty"`
+	MaxAge   int       `json:"maxAge"`
+	AuthTime time.Time `json:"authTime,omitempty"`
 }
 
 // AuthRequestList is a list of AuthRequests.
@@ -424,7 +452,12 @@ func toStorageAuthRequest(req AuthRequest) storage.AuthRequest {
 			CodeChallenge:       req.CodeChallenge,
 			CodeChallengeMethod: req.CodeChallengeMethod,
 		},
-		HMACKey: req.HMACKey,
+		HMACKey:             req.HMACKey,
+		MFAValidated:        req.MFAValidated,
+		WebAuthnSessionData: req.WebAuthnSessionData,
+		Prompt:              req.Prompt,
+		MaxAge:              req.MaxAge,
+		AuthTime:            req.AuthTime,
 	}
 	return a
 }
@@ -454,6 +487,11 @@ func (cli *client) fromStorageAuthRequest(a storage.AuthRequest) AuthRequest {
 		CodeChallenge:       a.PKCE.CodeChallenge,
 		CodeChallengeMethod: a.PKCE.CodeChallengeMethod,
 		HMACKey:             a.HMACKey,
+		MFAValidated:        a.MFAValidated,
+		WebAuthnSessionData: a.WebAuthnSessionData,
+		Prompt:              a.Prompt,
+		MaxAge:              a.MaxAge,
+		AuthTime:            a.AuthTime,
 	}
 	return req
 }
@@ -542,6 +580,10 @@ type AuthCode struct {
 
 	CodeChallenge       string `json:"code_challenge,omitempty"`
 	CodeChallengeMethod string `json:"code_challenge_method,omitempty"`
+
+	AuthTime time.Time `json:"authTime,omitempty"`
+
+	SessionID string `json:"sessionID,omitempty"`
 }
 
 // AuthCodeList is a list of AuthCodes.
@@ -571,6 +613,8 @@ func (cli *client) fromStorageAuthCode(a storage.AuthCode) AuthCode {
 		Expiry:              a.Expiry,
 		CodeChallenge:       a.PKCE.CodeChallenge,
 		CodeChallengeMethod: a.PKCE.CodeChallengeMethod,
+		AuthTime:            a.AuthTime,
+		SessionID:           a.SessionID,
 	}
 }
 
@@ -589,6 +633,8 @@ func toStorageAuthCode(a AuthCode) storage.AuthCode {
 			CodeChallenge:       a.CodeChallenge,
 			CodeChallengeMethod: a.CodeChallengeMethod,
 		},
+		AuthTime:  a.AuthTime,
+		SessionID: a.SessionID,
 	}
 }
 
@@ -913,13 +959,15 @@ type UserIdentity struct {
 	k8sapi.TypeMeta   `json:",inline"`
 	k8sapi.ObjectMeta `json:"metadata,omitempty"`
 
-	UserID       string              `json:"userID,omitempty"`
-	ConnectorID  string              `json:"connectorID,omitempty"`
-	Claims       Claims              `json:"claims,omitempty"`
-	Consents     map[string][]string `json:"consents,omitempty"`
-	CreatedAt    time.Time           `json:"createdAt,omitempty"`
-	LastLogin    time.Time           `json:"lastLogin,omitempty"`
-	BlockedUntil time.Time           `json:"blockedUntil,omitempty"`
+	UserID              string                                  `json:"userID,omitempty"`
+	ConnectorID         string                                  `json:"connectorID,omitempty"`
+	Claims              Claims                                  `json:"claims,omitempty"`
+	Consents            map[string][]string                     `json:"consents,omitempty"`
+	MFASecrets          map[string]*storage.MFASecret           `json:"mfaSecrets,omitempty"`
+	WebAuthnCredentials map[string][]storage.WebAuthnCredential `json:"webauthnCredentials,omitempty"`
+	CreatedAt           time.Time                               `json:"createdAt,omitempty"`
+	LastLogin           time.Time                               `json:"lastLogin,omitempty"`
+	BlockedUntil        time.Time                               `json:"blockedUntil,omitempty"`
 }
 
 // UserIdentityList is a list of UserIdentities.
@@ -939,25 +987,29 @@ func (cli *client) fromStorageUserIdentity(u storage.UserIdentity) UserIdentity 
 			Name:      cli.offlineTokenName(u.UserID, u.ConnectorID),
 			Namespace: cli.namespace,
 		},
-		UserID:       u.UserID,
-		ConnectorID:  u.ConnectorID,
-		Claims:       fromStorageClaims(u.Claims),
-		Consents:     u.Consents,
-		CreatedAt:    u.CreatedAt,
-		LastLogin:    u.LastLogin,
-		BlockedUntil: u.BlockedUntil,
+		UserID:              u.UserID,
+		ConnectorID:         u.ConnectorID,
+		Claims:              fromStorageClaims(u.Claims),
+		Consents:            u.Consents,
+		MFASecrets:          u.MFASecrets,
+		WebAuthnCredentials: u.WebAuthnCredentials,
+		CreatedAt:           u.CreatedAt,
+		LastLogin:           u.LastLogin,
+		BlockedUntil:        u.BlockedUntil,
 	}
 }
 
 func toStorageUserIdentity(u UserIdentity) storage.UserIdentity {
 	s := storage.UserIdentity{
-		UserID:       u.UserID,
-		ConnectorID:  u.ConnectorID,
-		Claims:       toStorageClaims(u.Claims),
-		Consents:     u.Consents,
-		CreatedAt:    u.CreatedAt,
-		LastLogin:    u.LastLogin,
-		BlockedUntil: u.BlockedUntil,
+		UserID:              u.UserID,
+		ConnectorID:         u.ConnectorID,
+		Claims:              toStorageClaims(u.Claims),
+		Consents:            u.Consents,
+		MFASecrets:          u.MFASecrets,
+		WebAuthnCredentials: u.WebAuthnCredentials,
+		CreatedAt:           u.CreatedAt,
+		LastLogin:           u.LastLogin,
+		BlockedUntil:        u.BlockedUntil,
 	}
 	if s.Consents == nil {
 		// Server code assumes this will be non-nil.
@@ -971,11 +1023,18 @@ type AuthSession struct {
 	k8sapi.TypeMeta   `json:",inline"`
 	k8sapi.ObjectMeta `json:"metadata,omitempty"`
 
-	ClientStates map[string]*storage.ClientAuthState `json:"clientStates,omitempty"`
-	CreatedAt    time.Time                           `json:"createdAt,omitempty"`
-	LastActivity time.Time                           `json:"lastActivity,omitempty"`
-	IPAddress    string                              `json:"ipAddress,omitempty"`
-	UserAgent    string                              `json:"userAgent,omitempty"`
+	UserID         string                              `json:"userID,omitempty"`
+	ConnectorID    string                              `json:"connectorID,omitempty"`
+	Nonce          string                              `json:"nonce,omitempty"`
+	Secret         string                              `json:"secret,omitempty"`
+	ClientStates   map[string]*storage.ClientAuthState `json:"clientStates,omitempty"`
+	CreatedAt      time.Time                           `json:"createdAt,omitempty"`
+	LastActivity   time.Time                           `json:"lastActivity,omitempty"`
+	IPAddress      string                              `json:"ipAddress,omitempty"`
+	UserAgent      string                              `json:"userAgent,omitempty"`
+	AbsoluteExpiry time.Time                           `json:"absoluteExpiry,omitempty"`
+	IdleExpiry     time.Time                           `json:"idleExpiry,omitempty"`
+	LogoutState    *storage.LogoutState                `json:"logoutState,omitempty"`
 }
 
 // AuthSessionList is a list of AuthSessions.
@@ -995,22 +1054,34 @@ func (cli *client) fromStorageAuthSession(s storage.AuthSession) AuthSession {
 			Name:      s.ID,
 			Namespace: cli.namespace,
 		},
-		ClientStates: s.ClientStates,
-		CreatedAt:    s.CreatedAt,
-		LastActivity: s.LastActivity,
-		IPAddress:    s.IPAddress,
-		UserAgent:    s.UserAgent,
+		Secret:         s.Secret,
+		UserID:         s.UserID,
+		ConnectorID:    s.ConnectorID,
+		ClientStates:   s.ClientStates,
+		CreatedAt:      s.CreatedAt,
+		LastActivity:   s.LastActivity,
+		IPAddress:      s.IPAddress,
+		UserAgent:      s.UserAgent,
+		AbsoluteExpiry: s.AbsoluteExpiry,
+		IdleExpiry:     s.IdleExpiry,
+		LogoutState:    s.LogoutState,
 	}
 }
 
 func toStorageAuthSession(s AuthSession) storage.AuthSession {
 	result := storage.AuthSession{
-		ID:           s.ObjectMeta.Name,
-		ClientStates: s.ClientStates,
-		CreatedAt:    s.CreatedAt,
-		LastActivity: s.LastActivity,
-		IPAddress:    s.IPAddress,
-		UserAgent:    s.UserAgent,
+		ID:             s.ObjectMeta.Name,
+		Secret:         s.Secret,
+		UserID:         s.UserID,
+		ConnectorID:    s.ConnectorID,
+		ClientStates:   s.ClientStates,
+		CreatedAt:      s.CreatedAt,
+		LastActivity:   s.LastActivity,
+		IPAddress:      s.IPAddress,
+		UserAgent:      s.UserAgent,
+		AbsoluteExpiry: s.AbsoluteExpiry,
+		IdleExpiry:     s.IdleExpiry,
+		LogoutState:    s.LogoutState,
 	}
 	if result.ClientStates == nil {
 		result.ClientStates = make(map[string]*storage.ClientAuthState)

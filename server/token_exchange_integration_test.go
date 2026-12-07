@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,16 +15,29 @@ import (
 	"testing"
 	"time"
 
-	gosundheit "github.com/AppsFlyer/go-sundheit"
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
 
-	"github.com/dexidp/dex/server/signer"
+	"github.com/dexidp/dex/server/oauth2"
+	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
 	"github.com/dexidp/dex/storage/ent"
 	"github.com/dexidp/dex/storage/memory"
+)
+
+// The clients the SSH token exchange tests register. sshTestClient performs the
+// exchange; trustedPeerClient lists it as a trusted peer and so may be named as
+// an audience; untrustedClient does not.
+const (
+	sshTestClient      = "ssh-test-client"
+	sshTestSecret      = "ssh-test-secret"
+	trustedPeerClient  = "k8s-api"
+	untrustedClient    = "other-app"
+	sshTestUser        = "testuser"
+	sshTestIssuer      = "test-ssh-client"
+	sshTargetAudience  = "ssh-test-client"
+	sshTestConnectorID = "ssh"
 )
 
 // sshSigningMethodTest implements jwt.SigningMethod for creating test SSH-signed JWTs.
@@ -36,12 +48,12 @@ func (m *sshSigningMethodTest) Alg() (algorithm string) {
 	return algorithm
 }
 
-func (m *sshSigningMethodTest) Verify(signingString string, signature []byte, key interface{}) (err error) {
+func (m *sshSigningMethodTest) Verify(signingString string, signature []byte, key any) (err error) {
 	err = fmt.Errorf("verify not used in test signing")
 	return err
 }
 
-func (m *sshSigningMethodTest) Sign(signingString string, key interface{}) (signature []byte, err error) {
+func (m *sshSigningMethodTest) Sign(signingString string, key any) (signature []byte, err error) {
 	signer, ok := key.(ssh.Signer)
 	if !ok {
 		err = fmt.Errorf("expected ssh.Signer, got %T", key)
@@ -54,7 +66,7 @@ func (m *sshSigningMethodTest) Sign(signingString string, key interface{}) (sign
 		return signature, err
 	}
 
-	// Encode just the blob as base64 — the server reconstructs the ssh.Signature
+	// Encode just the blob as base64; the server reconstructs the ssh.Signature.
 	encoded := base64.StdEncoding.EncodeToString(sig.Blob)
 	signature = []byte(encoded)
 	return signature, err
@@ -93,18 +105,18 @@ func generateTestSSHJWT(t *testing.T, signer ssh.Signer, username, issuer, dexIn
 func sshConnectorJSON(t *testing.T, pubKeyStr, serverURL string) (configJSON []byte) {
 	t.Helper()
 
-	config := map[string]interface{}{
-		"users": map[string]interface{}{
-			"testuser": map[string]interface{}{
+	config := map[string]any{
+		"users": map[string]any{
+			sshTestUser: map[string]any{
 				"keys":     []string{strings.TrimSpace(pubKeyStr)},
-				"username": "testuser",
+				"username": sshTestUser,
 				"email":    "testuser@example.com",
 				"groups":   []string{"developers", "ssh-users"},
 			},
 		},
-		"allowed_issuers":          []string{"test-ssh-client"},
+		"allowed_issuers":          []string{sshTestIssuer},
 		"dex_instance_id":          serverURL,
-		"allowed_target_audiences": []string{"ssh-test-client", "kubectl"},
+		"allowed_target_audiences": []string{sshTargetAudience, "kubectl"},
 		"default_groups":           []string{"authenticated"},
 		"token_ttl":                3600,
 		"challenge_ttl":            300,
@@ -116,73 +128,61 @@ func sshConnectorJSON(t *testing.T, pubKeyStr, serverURL string) (configJSON []b
 	return configJSON
 }
 
-// newTestServerWithStorage creates a test server using the provided storage backend.
-// It registers an SSH connector and an OAuth2 client for token exchange testing.
-func newTestServerWithStorage(
-	t *testing.T,
-	s storage.Storage,
-	pubKeyStr string,
-) (httpServer *httptest.Server, server *Server) {
+// sshConnector is the storage record for the SSH connector under test.
+func sshConnector(t *testing.T, pubKeyStr, serverURL string) (conn storage.Connector) {
 	t.Helper()
-
-	var srv *Server
-	httpServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		srv.ServeHTTP(w, r)
-	}))
-
-	logger := slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelDebug}))
-	ctx := t.Context()
-
-	config := Config{
-		Issuer:  httpServer.URL,
-		Storage: s,
-		Web: WebConfig{
-			Dir: "../web",
-		},
-		Logger:             logger,
-		PrometheusRegistry: prometheus.NewRegistry(),
-		HealthChecker:      gosundheit.New(),
-		SkipApprovalScreen: true,
-		AllowedGrantTypes: []string{
-			grantTypeAuthorizationCode,
-			grantTypeRefreshToken,
-			grantTypeTokenExchange,
-		},
-	}
-
-	// Create SSH connector in storage
-	connectorConfig := sshConnectorJSON(t, pubKeyStr, httpServer.URL)
-	sshConn := storage.Connector{
-		ID:              "ssh",
+	conn = storage.Connector{
+		ID:              sshTestConnectorID,
 		Type:            "ssh",
 		Name:            "SSH",
 		ResourceVersion: "1",
-		Config:          connectorConfig,
+		Config:          sshConnectorJSON(t, pubKeyStr, serverURL),
 	}
-	err := s.CreateConnector(ctx, sshConn)
-	require.NoError(t, err, "failed to create SSH connector in storage")
+	return conn
+}
 
-	sig, err := signer.NewMockSigner(testKey)
-	require.NoError(t, err, "failed to create mock signer")
-	config.Signer = sig
-
-	// Create OAuth2 client for token exchange
-	err = s.CreateClient(ctx, storage.Client{
-		ID:      "ssh-test-client",
-		Secret:  "ssh-test-secret",
+// createTestClients registers the exchanging client, a peer that trusts it and
+// a client that does not.
+func createTestClients(t *testing.T, s storage.Storage) {
+	t.Helper()
+	ctx := t.Context()
+	require.NoError(t, s.CreateClient(ctx, storage.Client{
+		ID:      sshTestClient,
+		Secret:  sshTestSecret,
 		Name:    "SSH Test Client",
 		LogoURL: "https://example.com/logo.png",
+	}), "failed to create test client")
+	require.NoError(t, s.CreateClient(ctx, storage.Client{
+		ID:           trustedPeerClient,
+		Secret:       "k8s-api-secret",
+		Name:         "Trusted Peer",
+		LogoURL:      "https://example.com/logo.png",
+		TrustedPeers: []string{sshTestClient},
+	}), "failed to create trusted peer client")
+	require.NoError(t, s.CreateClient(ctx, storage.Client{
+		ID:      untrustedClient,
+		Secret:  "other-app-secret",
+		Name:    "Untrusted Client",
+		LogoURL: "https://example.com/logo.png",
+	}), "failed to create untrusted client")
+}
+
+// newSSHTestServer builds a server over s with the SSH connector and the test
+// clients registered. The connector's dex_instance_id is the issuer URL, which
+// the harness has assigned by the time the config hook runs.
+func newSSHTestServer(t *testing.T, s storage.Storage, pubKeyStr string, extra ...storage.Connector) (httpServer *httptest.Server, server *Server) {
+	t.Helper()
+
+	httpServer, server = newTestServerWith(t, extra, func(c *Config) {
+		c.Storage = s
+		c.AllowedGrantTypes = []string{
+			oauth2.GrantTypeAuthorizationCode,
+			oauth2.GrantTypeRefreshToken,
+			oauth2.GrantTypeTokenExchange,
+		}
+		createTestClients(t, c.Storage)
+		require.NoError(t, c.Storage.CreateConnector(t.Context(), sshConnector(t, pubKeyStr, c.Issuer)), "failed to create SSH connector")
 	})
-	require.NoError(t, err, "failed to create test client")
-
-	srv, err = newServer(ctx, config)
-	require.NoError(t, err, "failed to create server")
-
-	srv.refreshTokenPolicy, err = NewRefreshTokenPolicy(logger, false, "", "", "")
-	require.NoError(t, err, "failed to create refresh token policy")
-	srv.refreshTokenPolicy.now = time.Now
-
-	server = srv
 	return httpServer, server
 }
 
@@ -203,7 +203,7 @@ func doTokenExchange(
 	t.Helper()
 
 	vals := make(url.Values)
-	vals.Set("grant_type", grantTypeTokenExchange)
+	vals.Set("grant_type", oauth2.GrantTypeTokenExchange)
 	setNonEmpty(vals, "connector_id", connectorID)
 	setNonEmpty(vals, "scope", scope)
 	setNonEmpty(vals, "requested_token_type", requestedTokenType)
@@ -217,7 +217,7 @@ func doTokenExchange(
 	req := httptest.NewRequest(http.MethodPost, serverURL+"/token", strings.NewReader(vals.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	server.handleToken(rr, req)
+	server.ServeHTTP(rr, req)
 	return rr
 }
 
@@ -238,6 +238,18 @@ func generateTestSSHKeyPair(t *testing.T) (pubKeyStr string, signer ssh.Signer) 
 	return pubKeyStr, signer
 }
 
+// issuedClaims decodes the payload of a token Dex issued, without verifying it;
+// the tests only inspect claims.
+func issuedClaims(t *testing.T, token string) (claims map[string]any) {
+	t.Helper()
+	parts := strings.Split(token, ".")
+	require.Len(t, parts, 3, "issued token is not a JWS")
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	require.NoError(t, err, "decoding token payload")
+	require.NoError(t, json.Unmarshal(payload, &claims), "parsing token claims")
+	return claims
+}
+
 // tokenExchangeSubtest defines a table-driven subtest for token exchange.
 type tokenExchangeSubtest struct {
 	name               string
@@ -251,6 +263,11 @@ type tokenExchangeSubtest struct {
 	omitSubjectToken   bool
 	expectedCode       int
 	expectedTokenType  string
+	expectedError      string
+	// expectedAud is the aud claim of the issued token: a string when it holds
+	// one entry, a list otherwise. expectedAzp is the azp claim, "" when absent.
+	expectedAud any
+	expectedAzp string
 }
 
 // standardTokenExchangeSubtests returns the common set of subtests run against each storage backend.
@@ -258,58 +275,97 @@ func standardTokenExchangeSubtests() (subtests []tokenExchangeSubtest) {
 	subtests = []tokenExchangeSubtest{
 		{
 			name:               "access-token-exchange",
-			subjectTokenType:   tokenTypeAccess,
-			requestedTokenType: tokenTypeAccess,
+			subjectTokenType:   oauth2.TokenTypeAccess,
+			requestedTokenType: oauth2.TokenTypeAccess,
 			scope:              "openid",
-			connectorID:        "ssh",
+			connectorID:        sshTestConnectorID,
 			useValidToken:      true,
 			expectedCode:       http.StatusOK,
-			expectedTokenType:  tokenTypeAccess,
+			expectedTokenType:  oauth2.TokenTypeAccess,
+			expectedAud:        sshTestClient,
 		},
 		{
 			name:               "id-token-exchange",
-			subjectTokenType:   tokenTypeID,
-			requestedTokenType: tokenTypeID,
+			subjectTokenType:   oauth2.TokenTypeID,
+			requestedTokenType: oauth2.TokenTypeID,
 			scope:              "openid",
-			connectorID:        "ssh",
+			connectorID:        sshTestConnectorID,
 			useValidToken:      true,
 			expectedCode:       http.StatusOK,
-			expectedTokenType:  tokenTypeID,
+			expectedTokenType:  oauth2.TokenTypeID,
+			expectedAud:        sshTestClient,
 		},
 		{
 			name:               "default-token-type",
-			subjectTokenType:   tokenTypeAccess,
+			subjectTokenType:   oauth2.TokenTypeAccess,
 			requestedTokenType: "",
 			scope:              "openid",
-			connectorID:        "ssh",
+			connectorID:        sshTestConnectorID,
 			useValidToken:      true,
 			expectedCode:       http.StatusOK,
-			expectedTokenType:  tokenTypeAccess,
+			expectedTokenType:  oauth2.TokenTypeAccess,
+			expectedAud:        sshTestClient,
 		},
 		{
-			name:               "with-audience",
-			subjectTokenType:   tokenTypeAccess,
-			requestedTokenType: tokenTypeAccess,
+			name:               "audience-is-the-client",
+			subjectTokenType:   oauth2.TokenTypeAccess,
+			requestedTokenType: oauth2.TokenTypeAccess,
 			scope:              "openid",
-			audience:           "kubectl",
-			connectorID:        "ssh",
+			audience:           sshTestClient,
+			connectorID:        sshTestConnectorID,
 			useValidToken:      true,
 			expectedCode:       http.StatusOK,
-			expectedTokenType:  tokenTypeAccess,
+			expectedTokenType:  oauth2.TokenTypeAccess,
+			expectedAud:        sshTestClient,
+		},
+		{
+			name:               "audience-is-a-trusted-peer",
+			subjectTokenType:   oauth2.TokenTypeAccess,
+			requestedTokenType: oauth2.TokenTypeID,
+			scope:              "openid",
+			audience:           trustedPeerClient,
+			connectorID:        sshTestConnectorID,
+			useValidToken:      true,
+			expectedCode:       http.StatusOK,
+			expectedTokenType:  oauth2.TokenTypeID,
+			expectedAud:        []any{trustedPeerClient, sshTestClient},
+			expectedAzp:        sshTestClient,
+		},
+		{
+			name:               "audience-does-not-trust-the-client",
+			subjectTokenType:   oauth2.TokenTypeAccess,
+			requestedTokenType: oauth2.TokenTypeAccess,
+			scope:              "openid",
+			audience:           untrustedClient,
+			connectorID:        sshTestConnectorID,
+			useValidToken:      true,
+			expectedCode:       http.StatusBadRequest,
+			expectedError:      oauth2.InvalidTarget,
+		},
+		{
+			name:               "audience-is-not-a-client",
+			subjectTokenType:   oauth2.TokenTypeAccess,
+			requestedTokenType: oauth2.TokenTypeAccess,
+			scope:              "openid",
+			audience:           "nonexistent",
+			connectorID:        sshTestConnectorID,
+			useValidToken:      true,
+			expectedCode:       http.StatusBadRequest,
+			expectedError:      oauth2.InvalidTarget,
 		},
 		{
 			name:               "missing-subject-token",
-			subjectTokenType:   tokenTypeAccess,
-			requestedTokenType: tokenTypeAccess,
+			subjectTokenType:   oauth2.TokenTypeAccess,
+			requestedTokenType: oauth2.TokenTypeAccess,
 			scope:              "openid",
-			connectorID:        "ssh",
+			connectorID:        sshTestConnectorID,
 			omitSubjectToken:   true,
 			expectedCode:       http.StatusBadRequest,
 		},
 		{
 			name:               "invalid-connector",
-			subjectTokenType:   tokenTypeAccess,
-			requestedTokenType: tokenTypeAccess,
+			subjectTokenType:   oauth2.TokenTypeAccess,
+			requestedTokenType: oauth2.TokenTypeAccess,
 			scope:              "openid",
 			connectorID:        "nonexistent",
 			useValidToken:      true,
@@ -317,10 +373,10 @@ func standardTokenExchangeSubtests() (subtests []tokenExchangeSubtest) {
 		},
 		{
 			name:               "invalid-signature",
-			subjectTokenType:   tokenTypeAccess,
-			requestedTokenType: tokenTypeAccess,
+			subjectTokenType:   oauth2.TokenTypeAccess,
+			requestedTokenType: oauth2.TokenTypeAccess,
 			scope:              "openid",
-			connectorID:        "ssh",
+			connectorID:        sshTestConnectorID,
 			useBadSignature:    true,
 			expectedCode:       http.StatusUnauthorized,
 		},
@@ -339,7 +395,7 @@ func runTokenExchangeSubtests(
 ) {
 	t.Helper()
 
-	httpServer, server := newTestServerWithStorage(t, s, pubKeyStr)
+	httpServer, server := newSSHTestServer(t, s, pubKeyStr)
 	defer httpServer.Close()
 
 	for _, tc := range standardTokenExchangeSubtests() {
@@ -349,15 +405,15 @@ func runTokenExchangeSubtests(
 			case tc.omitSubjectToken:
 				subjectToken = ""
 			case tc.useBadSignature:
-				subjectToken = generateTestSSHJWT(t, badSigner, "testuser", "test-ssh-client", httpServer.URL, "ssh-test-client")
+				subjectToken = generateTestSSHJWT(t, badSigner, sshTestUser, sshTestIssuer, httpServer.URL, sshTargetAudience)
 			case tc.useValidToken:
-				subjectToken = generateTestSSHJWT(t, validSigner, "testuser", "test-ssh-client", httpServer.URL, "ssh-test-client")
+				subjectToken = generateTestSSHJWT(t, validSigner, sshTestUser, sshTestIssuer, httpServer.URL, sshTargetAudience)
 			}
 
 			rr := doTokenExchange(
 				t, server, httpServer.URL,
 				subjectToken, tc.connectorID,
-				"ssh-test-client", "ssh-test-secret",
+				sshTestClient, sshTestSecret,
 				tc.subjectTokenType, tc.requestedTokenType,
 				tc.scope, tc.audience,
 			)
@@ -365,14 +421,31 @@ func runTokenExchangeSubtests(
 			require.Equal(t, tc.expectedCode, rr.Code, "unexpected status code: %s", rr.Body.String())
 			require.Equal(t, "application/json", rr.Result().Header.Get("Content-Type"))
 
+			if tc.expectedError != "" {
+				var oerr struct {
+					Error string `json:"error"`
+				}
+				require.NoError(t, json.NewDecoder(rr.Result().Body).Decode(&oerr), "failed to decode error")
+				require.Equal(t, tc.expectedError, oerr.Error)
+			}
+
 			if tc.expectedCode == http.StatusOK {
-				var res accessTokenResponse
+				var res tokens.Response
 				err := json.NewDecoder(rr.Result().Body).Decode(&res)
 				require.NoError(t, err, "failed to decode response")
 				require.Equal(t, tc.expectedTokenType, res.IssuedTokenType)
 				require.NotEmpty(t, res.AccessToken, "access_token should not be empty")
 				require.Equal(t, "bearer", res.TokenType)
 				require.Greater(t, res.ExpiresIn, 0, "expires_in should be positive")
+
+				claims := issuedClaims(t, res.AccessToken)
+				require.Equal(t, tc.expectedAud, claims["aud"], "aud claim")
+				if tc.expectedAzp == "" {
+					require.NotContains(t, claims, "azp", "azp is only set for a multi-valued aud")
+				} else {
+					require.Equal(t, tc.expectedAzp, claims["azp"], "azp claim")
+				}
+				require.Equal(t, httpServer.URL, claims["iss"], "iss claim")
 			}
 		})
 	}
@@ -384,9 +457,8 @@ func TestTokenExchangeSSH_SQLite(t *testing.T) {
 	pubKeyStr, validSigner := generateTestSSHKeyPair(t)
 	_, badSigner := generateTestSSHKeyPair(t)
 
-	logger := slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelDebug}))
 	cfg := ent.SQLite3{File: ":memory:"}
-	s, err := cfg.Open(logger)
+	s, err := cfg.Open(newLogger(t))
 	require.NoError(t, err, "failed to open SQLite storage")
 
 	runTokenExchangeSubtests(t, s, pubKeyStr, validSigner, badSigner)
@@ -407,7 +479,6 @@ func TestTokenExchangeSSH_Postgres(t *testing.T) {
 		require.NoError(t, parseErr, "invalid postgres port %q", rawPort)
 	}
 
-	logger := slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelDebug}))
 	cfg := ent.Postgres{
 		NetworkDB: ent.NetworkDB{
 			Database: envOrDefault("DEX_POSTGRES_ENT_DATABASE", "postgres"),
@@ -418,7 +489,7 @@ func TestTokenExchangeSSH_Postgres(t *testing.T) {
 		},
 		SSL: ent.SSL{Mode: "disable"},
 	}
-	s, err := cfg.Open(logger)
+	s, err := cfg.Open(newLogger(t))
 	require.NoError(t, err, "failed to open Postgres storage")
 
 	pubKeyStr, validSigner := generateTestSSHKeyPair(t)
@@ -442,7 +513,6 @@ func TestTokenExchangeSSH_MySQL(t *testing.T) {
 		require.NoError(t, parseErr, "invalid mysql port %q", rawPort)
 	}
 
-	logger := slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelDebug}))
 	cfg := ent.MySQL{
 		NetworkDB: ent.NetworkDB{
 			Database: envOrDefault("DEX_MYSQL_ENT_DATABASE", "mysql"),
@@ -453,7 +523,7 @@ func TestTokenExchangeSSH_MySQL(t *testing.T) {
 		},
 		SSL: ent.SSL{Mode: "false"},
 	}
-	s, err := cfg.Open(logger)
+	s, err := cfg.Open(newLogger(t))
 	require.NoError(t, err, "failed to open MySQL storage")
 
 	pubKeyStr, validSigner := generateTestSSHKeyPair(t)
@@ -468,10 +538,7 @@ func TestTokenExchangeSSH_InMemory(t *testing.T) {
 	pubKeyStr, validSigner := generateTestSSHKeyPair(t)
 	_, badSigner := generateTestSSHKeyPair(t)
 
-	logger := slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelDebug}))
-	s := memory.New(logger)
-
-	runTokenExchangeSubtests(t, s, pubKeyStr, validSigner, badSigner)
+	runTokenExchangeSubtests(t, memory.New(newLogger(t)), pubKeyStr, validSigner, badSigner)
 }
 
 // TestTokenExchangeSSH_LDAPCoexistence tests that the SSH connector works correctly
@@ -480,52 +547,13 @@ func TestTokenExchangeSSH_InMemory(t *testing.T) {
 func TestTokenExchangeSSH_LDAPCoexistence(t *testing.T) {
 	pubKeyStr, validSigner := generateTestSSHKeyPair(t)
 
-	logger := slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelDebug}))
-	s := memory.New(logger)
-
-	var srv *Server
-	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		srv.ServeHTTP(w, r)
-	}))
-	defer httpServer.Close()
-
-	ctx := t.Context()
-
-	config := Config{
-		Issuer:  httpServer.URL,
-		Storage: s,
-		Web: WebConfig{
-			Dir: "../web",
-		},
-		Logger:             logger,
-		PrometheusRegistry: prometheus.NewRegistry(),
-		HealthChecker:      gosundheit.New(),
-		SkipApprovalScreen: true,
-		AllowedGrantTypes: []string{
-			grantTypeAuthorizationCode,
-			grantTypeRefreshToken,
-			grantTypeTokenExchange,
-		},
-	}
-
-	// Register SSH connector
-	sshConfig := sshConnectorJSON(t, pubKeyStr, httpServer.URL)
-	err := s.CreateConnector(ctx, storage.Connector{
-		ID:              "ssh",
-		Type:            "ssh",
-		Name:            "SSH",
-		ResourceVersion: "1",
-		Config:          sshConfig,
-	})
-	require.NoError(t, err, "failed to create SSH connector")
-
-	// Register LDAP connector (minimal config — just needs to exist in storage for routing tests)
-	ldapConfig, err := json.Marshal(map[string]interface{}{
+	// A minimal LDAP connector; it only needs to exist in storage for routing.
+	ldapConfig, err := json.Marshal(map[string]any{
 		"host":          "ldap.example.com:389",
 		"insecureNoSSL": true,
 		"bindDN":        "cn=admin,dc=example,dc=org",
 		"bindPW":        "admin",
-		"userSearch": map[string]interface{}{
+		"userSearch": map[string]any{
 			"baseDN":    "ou=People,dc=example,dc=org",
 			"username":  "cn",
 			"idAttr":    "DN",
@@ -534,75 +562,48 @@ func TestTokenExchangeSSH_LDAPCoexistence(t *testing.T) {
 		},
 	})
 	require.NoError(t, err, "failed to marshal LDAP config")
-
-	err = s.CreateConnector(ctx, storage.Connector{
+	ldap := storage.Connector{
 		ID:              "ldap",
 		Type:            "ldap",
 		Name:            "LDAP",
 		ResourceVersion: "1",
 		Config:          ldapConfig,
-	})
-	require.NoError(t, err, "failed to create LDAP connector")
+	}
 
-	sig, sigErr := signer.NewMockSigner(testKey)
-	require.NoError(t, sigErr, "failed to create mock signer")
-	config.Signer = sig
+	httpServer, srv := newSSHTestServer(t, memory.New(newLogger(t)), pubKeyStr, ldap)
+	defer httpServer.Close()
 
-	// Create OAuth2 client
-	err = s.CreateClient(ctx, storage.Client{
-		ID:     "ssh-test-client",
-		Secret: "ssh-test-secret",
-		Name:   "SSH Test Client",
-	})
-	require.NoError(t, err, "failed to create test client")
-
-	srv, err = newServer(ctx, config)
-	require.NoError(t, err, "failed to create server")
-
-	srv.refreshTokenPolicy, err = NewRefreshTokenPolicy(logger, false, "", "", "")
-	require.NoError(t, err, "failed to create refresh token policy")
-	srv.refreshTokenPolicy.now = time.Now
-
-	t.Run("ssh-connector-routes-correctly", func(t *testing.T) {
-		subjectToken := generateTestSSHJWT(t, validSigner, "testuser", "test-ssh-client", httpServer.URL, "ssh-test-client")
-		rr := doTokenExchange(
+	exchange := func(t *testing.T, connectorID string) (rr *httptest.ResponseRecorder) {
+		t.Helper()
+		subjectToken := generateTestSSHJWT(t, validSigner, sshTestUser, sshTestIssuer, httpServer.URL, sshTargetAudience)
+		rr = doTokenExchange(
 			t, srv, httpServer.URL,
-			subjectToken, "ssh",
-			"ssh-test-client", "ssh-test-secret",
-			tokenTypeAccess, tokenTypeAccess,
+			subjectToken, connectorID,
+			sshTestClient, sshTestSecret,
+			oauth2.TokenTypeAccess, oauth2.TokenTypeAccess,
 			"openid", "",
 		)
+		return rr
+	}
+
+	t.Run("ssh-connector-routes-correctly", func(t *testing.T) {
+		rr := exchange(t, sshTestConnectorID)
 		require.Equal(t, http.StatusOK, rr.Code, "SSH token exchange should succeed: %s", rr.Body.String())
 
-		var res accessTokenResponse
-		err := json.NewDecoder(rr.Result().Body).Decode(&res)
-		require.NoError(t, err)
+		var res tokens.Response
+		require.NoError(t, json.NewDecoder(rr.Result().Body).Decode(&res))
 		require.NotEmpty(t, res.AccessToken)
-		require.Equal(t, tokenTypeAccess, res.IssuedTokenType)
+		require.Equal(t, oauth2.TokenTypeAccess, res.IssuedTokenType)
 	})
 
 	t.Run("ldap-connector-rejects-token-exchange", func(t *testing.T) {
-		// LDAP connector does not implement TokenIdentityConnector, so token exchange should fail
-		subjectToken := generateTestSSHJWT(t, validSigner, "testuser", "test-ssh-client", httpServer.URL, "ssh-test-client")
-		rr := doTokenExchange(
-			t, srv, httpServer.URL,
-			subjectToken, "ldap",
-			"ssh-test-client", "ssh-test-secret",
-			tokenTypeAccess, tokenTypeAccess,
-			"openid", "",
-		)
+		// LDAP connector does not implement TokenIdentityConnector, so token exchange should fail.
+		rr := exchange(t, "ldap")
 		require.Equal(t, http.StatusBadRequest, rr.Code, "LDAP connector should reject token exchange")
 	})
 
 	t.Run("nonexistent-connector-returns-error", func(t *testing.T) {
-		subjectToken := generateTestSSHJWT(t, validSigner, "testuser", "test-ssh-client", httpServer.URL, "ssh-test-client")
-		rr := doTokenExchange(
-			t, srv, httpServer.URL,
-			subjectToken, "nonexistent",
-			"ssh-test-client", "ssh-test-secret",
-			tokenTypeAccess, tokenTypeAccess,
-			"openid", "",
-		)
+		rr := exchange(t, "nonexistent")
 		require.Equal(t, http.StatusBadRequest, rr.Code, "nonexistent connector should return error")
 	})
 }

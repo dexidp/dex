@@ -108,6 +108,23 @@ func (c *conn) GarbageCollect(ctx context.Context, now time.Time) (result storag
 			result.DeviceTokens++
 		}
 	}
+
+	authSessions, err := c.listAuthSessionsInternal(ctx)
+	if err != nil {
+		return result, err
+	}
+
+	for _, authSession := range authSessions {
+		if now.After(authSession.AbsoluteExpiry) || now.After(authSession.IdleExpiry) {
+			if err := c.deleteKey(ctx, keyAuthSession(authSession.ID)); err != nil {
+				c.logger.Error("failed to delete auth session", "err", err)
+				delErr = fmt.Errorf("failed to delete auth session: %v", err)
+			} else {
+				result.AuthSessions++
+			}
+		}
+	}
+
 	return result, delErr
 }
 
@@ -427,20 +444,20 @@ func (c *conn) CreateAuthSession(ctx context.Context, s storage.AuthSession) err
 	return c.txnCreate(ctx, keyAuthSession(s.ID), fromStorageAuthSession(s))
 }
 
-func (c *conn) GetAuthSession(ctx context.Context, sessionID string) (storage.AuthSession, error) {
+func (c *conn) GetAuthSession(ctx context.Context, id string) (storage.AuthSession, error) {
 	ctx, cancel := context.WithTimeout(ctx, defaultStorageTimeout)
 	defer cancel()
 	var s AuthSession
-	if err := c.getKey(ctx, keyAuthSession(sessionID), &s); err != nil {
+	if err := c.getKey(ctx, keyAuthSession(id), &s); err != nil {
 		return storage.AuthSession{}, err
 	}
 	return toStorageAuthSession(s), nil
 }
 
-func (c *conn) UpdateAuthSession(ctx context.Context, sessionID string, updater func(s storage.AuthSession) (storage.AuthSession, error)) error {
+func (c *conn) UpdateAuthSession(ctx context.Context, id string, updater func(s storage.AuthSession) (storage.AuthSession, error)) error {
 	ctx, cancel := context.WithTimeout(ctx, defaultStorageTimeout)
 	defer cancel()
-	return c.txnUpdate(ctx, keyAuthSession(sessionID), func(currentValue []byte) ([]byte, error) {
+	return c.txnUpdate(ctx, keyAuthSession(id), func(currentValue []byte) ([]byte, error) {
 		var current AuthSession
 		if len(currentValue) > 0 {
 			if err := json.Unmarshal(currentValue, &current); err != nil {
@@ -458,24 +475,21 @@ func (c *conn) UpdateAuthSession(ctx context.Context, sessionID string, updater 
 func (c *conn) ListAuthSessions(ctx context.Context) (sessions []storage.AuthSession, err error) {
 	ctx, cancel := context.WithTimeout(ctx, defaultStorageTimeout)
 	defer cancel()
-	res, err := c.db.Get(ctx, authSessionPrefix, clientv3.WithPrefix())
+
+	res, err := c.listAuthSessionsInternal(ctx)
 	if err != nil {
 		return sessions, err
 	}
-	for _, v := range res.Kvs {
-		var s AuthSession
-		if err = json.Unmarshal(v.Value, &s); err != nil {
-			return sessions, err
-		}
-		sessions = append(sessions, toStorageAuthSession(s))
+	for _, v := range res {
+		sessions = append(sessions, toStorageAuthSession(v))
 	}
 	return sessions, nil
 }
 
-func (c *conn) DeleteAuthSession(ctx context.Context, sessionID string) error {
+func (c *conn) DeleteAuthSession(ctx context.Context, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, defaultStorageTimeout)
 	defer cancel()
-	return c.deleteKey(ctx, keyAuthSession(sessionID))
+	return c.deleteKey(ctx, keyAuthSession(id))
 }
 
 func (c *conn) CreateConnector(ctx context.Context, connector storage.Connector) error {
@@ -613,6 +627,21 @@ func (c *conn) listAuthCodes(ctx context.Context) (codes []AuthCode, err error) 
 	return codes, nil
 }
 
+func (c *conn) listAuthSessionsInternal(ctx context.Context) (sessions []AuthSession, err error) {
+	res, err := c.db.Get(ctx, authSessionPrefix, clientv3.WithPrefix())
+	if err != nil {
+		return sessions, err
+	}
+	for _, v := range res.Kvs {
+		var s AuthSession
+		if err = json.Unmarshal(v.Value, &s); err != nil {
+			return sessions, err
+		}
+		sessions = append(sessions, s)
+	}
+	return sessions, nil
+}
+
 func (c *conn) txnCreate(ctx context.Context, key string, value interface{}) error {
 	b, err := json.Marshal(value)
 	if err != nil {
@@ -673,8 +702,8 @@ func keyUserIdentity(userID, connectorID string) string {
 	return userIdentityPrefix + strings.ToLower(userID+"|"+connectorID)
 }
 
-func keyAuthSession(sessionID string) string {
-	return strings.ToLower(authSessionPrefix + sessionID)
+func keyAuthSession(id string) string {
+	return authSessionPrefix + id
 }
 
 func (c *conn) CreateDeviceRequest(ctx context.Context, d storage.DeviceRequest) error {

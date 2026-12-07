@@ -17,6 +17,15 @@ func (AuthSession) Fields() []ent.Field {
 			SchemaType(textSchema).
 			NotEmpty().
 			Unique(),
+		field.Text("user_id").
+			SchemaType(textSchema).
+			NotEmpty(),
+		field.Text("connector_id").
+			SchemaType(textSchema).
+			NotEmpty(),
+		field.Text("secret").
+			SchemaType(textSchema).
+			NotEmpty(),
 		field.Bytes("client_states"),
 		field.Time("created_at").
 			SchemaType(timeSchema),
@@ -28,6 +37,12 @@ func (AuthSession) Fields() []ent.Field {
 		field.Text("user_agent").
 			SchemaType(textSchema).
 			Default(""),
+		field.Time("absolute_expiry").
+			SchemaType(timeSchema),
+		field.Time("idle_expiry").
+			SchemaType(timeSchema),
+		field.Bytes("logout_state").
+			Optional(),
 	}
 }
 

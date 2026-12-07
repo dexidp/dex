@@ -11,6 +11,12 @@ const (
 	Label = "auth_session"
 	// FieldID holds the string denoting the id field in the database.
 	FieldID = "id"
+	// FieldUserID holds the string denoting the user_id field in the database.
+	FieldUserID = "user_id"
+	// FieldConnectorID holds the string denoting the connector_id field in the database.
+	FieldConnectorID = "connector_id"
+	// FieldSecret holds the string denoting the secret field in the database.
+	FieldSecret = "secret"
 	// FieldClientStates holds the string denoting the client_states field in the database.
 	FieldClientStates = "client_states"
 	// FieldCreatedAt holds the string denoting the created_at field in the database.
@@ -21,6 +27,12 @@ const (
 	FieldIPAddress = "ip_address"
 	// FieldUserAgent holds the string denoting the user_agent field in the database.
 	FieldUserAgent = "user_agent"
+	// FieldAbsoluteExpiry holds the string denoting the absolute_expiry field in the database.
+	FieldAbsoluteExpiry = "absolute_expiry"
+	// FieldIdleExpiry holds the string denoting the idle_expiry field in the database.
+	FieldIdleExpiry = "idle_expiry"
+	// FieldLogoutState holds the string denoting the logout_state field in the database.
+	FieldLogoutState = "logout_state"
 	// Table holds the table name of the authsession in the database.
 	Table = "auth_sessions"
 )
@@ -28,11 +40,17 @@ const (
 // Columns holds all SQL columns for authsession fields.
 var Columns = []string{
 	FieldID,
+	FieldUserID,
+	FieldConnectorID,
+	FieldSecret,
 	FieldClientStates,
 	FieldCreatedAt,
 	FieldLastActivity,
 	FieldIPAddress,
 	FieldUserAgent,
+	FieldAbsoluteExpiry,
+	FieldIdleExpiry,
+	FieldLogoutState,
 }
 
 // ValidColumn reports if the column name is valid (part of the table columns).
@@ -46,6 +64,12 @@ func ValidColumn(column string) bool {
 }
 
 var (
+	// UserIDValidator is a validator for the "user_id" field. It is called by the builders before save.
+	UserIDValidator func(string) error
+	// ConnectorIDValidator is a validator for the "connector_id" field. It is called by the builders before save.
+	ConnectorIDValidator func(string) error
+	// SecretValidator is a validator for the "secret" field. It is called by the builders before save.
+	SecretValidator func(string) error
 	// DefaultIPAddress holds the default value on creation for the "ip_address" field.
 	DefaultIPAddress string
 	// DefaultUserAgent holds the default value on creation for the "user_agent" field.
@@ -60,6 +84,21 @@ type OrderOption func(*sql.Selector)
 // ByID orders the results by the id field.
 func ByID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldID, opts...).ToFunc()
+}
+
+// ByUserID orders the results by the user_id field.
+func ByUserID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldUserID, opts...).ToFunc()
+}
+
+// ByConnectorID orders the results by the connector_id field.
+func ByConnectorID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldConnectorID, opts...).ToFunc()
+}
+
+// BySecret orders the results by the secret field.
+func BySecret(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSecret, opts...).ToFunc()
 }
 
 // ByCreatedAt orders the results by the created_at field.
@@ -80,4 +119,14 @@ func ByIPAddress(opts ...sql.OrderTermOption) OrderOption {
 // ByUserAgent orders the results by the user_agent field.
 func ByUserAgent(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldUserAgent, opts...).ToFunc()
+}
+
+// ByAbsoluteExpiry orders the results by the absolute_expiry field.
+func ByAbsoluteExpiry(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldAbsoluteExpiry, opts...).ToFunc()
+}
+
+// ByIdleExpiry orders the results by the idle_expiry field.
+func ByIdleExpiry(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldIdleExpiry, opts...).ToFunc()
 }

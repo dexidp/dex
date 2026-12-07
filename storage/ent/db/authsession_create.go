@@ -20,6 +20,24 @@ type AuthSessionCreate struct {
 	hooks    []Hook
 }
 
+// SetUserID sets the "user_id" field.
+func (_c *AuthSessionCreate) SetUserID(v string) *AuthSessionCreate {
+	_c.mutation.SetUserID(v)
+	return _c
+}
+
+// SetConnectorID sets the "connector_id" field.
+func (_c *AuthSessionCreate) SetConnectorID(v string) *AuthSessionCreate {
+	_c.mutation.SetConnectorID(v)
+	return _c
+}
+
+// SetSecret sets the "secret" field.
+func (_c *AuthSessionCreate) SetSecret(v string) *AuthSessionCreate {
+	_c.mutation.SetSecret(v)
+	return _c
+}
+
 // SetClientStates sets the "client_states" field.
 func (_c *AuthSessionCreate) SetClientStates(v []byte) *AuthSessionCreate {
 	_c.mutation.SetClientStates(v)
@@ -63,6 +81,24 @@ func (_c *AuthSessionCreate) SetNillableUserAgent(v *string) *AuthSessionCreate 
 	if v != nil {
 		_c.SetUserAgent(*v)
 	}
+	return _c
+}
+
+// SetAbsoluteExpiry sets the "absolute_expiry" field.
+func (_c *AuthSessionCreate) SetAbsoluteExpiry(v time.Time) *AuthSessionCreate {
+	_c.mutation.SetAbsoluteExpiry(v)
+	return _c
+}
+
+// SetIdleExpiry sets the "idle_expiry" field.
+func (_c *AuthSessionCreate) SetIdleExpiry(v time.Time) *AuthSessionCreate {
+	_c.mutation.SetIdleExpiry(v)
+	return _c
+}
+
+// SetLogoutState sets the "logout_state" field.
+func (_c *AuthSessionCreate) SetLogoutState(v []byte) *AuthSessionCreate {
+	_c.mutation.SetLogoutState(v)
 	return _c
 }
 
@@ -119,6 +155,30 @@ func (_c *AuthSessionCreate) defaults() {
 
 // check runs all checks and user-defined validators on the builder.
 func (_c *AuthSessionCreate) check() error {
+	if _, ok := _c.mutation.UserID(); !ok {
+		return &ValidationError{Name: "user_id", err: errors.New(`db: missing required field "AuthSession.user_id"`)}
+	}
+	if v, ok := _c.mutation.UserID(); ok {
+		if err := authsession.UserIDValidator(v); err != nil {
+			return &ValidationError{Name: "user_id", err: fmt.Errorf(`db: validator failed for field "AuthSession.user_id": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.ConnectorID(); !ok {
+		return &ValidationError{Name: "connector_id", err: errors.New(`db: missing required field "AuthSession.connector_id"`)}
+	}
+	if v, ok := _c.mutation.ConnectorID(); ok {
+		if err := authsession.ConnectorIDValidator(v); err != nil {
+			return &ValidationError{Name: "connector_id", err: fmt.Errorf(`db: validator failed for field "AuthSession.connector_id": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.Secret(); !ok {
+		return &ValidationError{Name: "secret", err: errors.New(`db: missing required field "AuthSession.secret"`)}
+	}
+	if v, ok := _c.mutation.Secret(); ok {
+		if err := authsession.SecretValidator(v); err != nil {
+			return &ValidationError{Name: "secret", err: fmt.Errorf(`db: validator failed for field "AuthSession.secret": %w`, err)}
+		}
+	}
 	if _, ok := _c.mutation.ClientStates(); !ok {
 		return &ValidationError{Name: "client_states", err: errors.New(`db: missing required field "AuthSession.client_states"`)}
 	}
@@ -133,6 +193,12 @@ func (_c *AuthSessionCreate) check() error {
 	}
 	if _, ok := _c.mutation.UserAgent(); !ok {
 		return &ValidationError{Name: "user_agent", err: errors.New(`db: missing required field "AuthSession.user_agent"`)}
+	}
+	if _, ok := _c.mutation.AbsoluteExpiry(); !ok {
+		return &ValidationError{Name: "absolute_expiry", err: errors.New(`db: missing required field "AuthSession.absolute_expiry"`)}
+	}
+	if _, ok := _c.mutation.IdleExpiry(); !ok {
+		return &ValidationError{Name: "idle_expiry", err: errors.New(`db: missing required field "AuthSession.idle_expiry"`)}
 	}
 	if v, ok := _c.mutation.ID(); ok {
 		if err := authsession.IDValidator(v); err != nil {
@@ -174,6 +240,18 @@ func (_c *AuthSessionCreate) createSpec() (*AuthSession, *sqlgraph.CreateSpec) {
 		_node.ID = id
 		_spec.ID.Value = id
 	}
+	if value, ok := _c.mutation.UserID(); ok {
+		_spec.SetField(authsession.FieldUserID, field.TypeString, value)
+		_node.UserID = value
+	}
+	if value, ok := _c.mutation.ConnectorID(); ok {
+		_spec.SetField(authsession.FieldConnectorID, field.TypeString, value)
+		_node.ConnectorID = value
+	}
+	if value, ok := _c.mutation.Secret(); ok {
+		_spec.SetField(authsession.FieldSecret, field.TypeString, value)
+		_node.Secret = value
+	}
 	if value, ok := _c.mutation.ClientStates(); ok {
 		_spec.SetField(authsession.FieldClientStates, field.TypeBytes, value)
 		_node.ClientStates = value
@@ -193,6 +271,18 @@ func (_c *AuthSessionCreate) createSpec() (*AuthSession, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.UserAgent(); ok {
 		_spec.SetField(authsession.FieldUserAgent, field.TypeString, value)
 		_node.UserAgent = value
+	}
+	if value, ok := _c.mutation.AbsoluteExpiry(); ok {
+		_spec.SetField(authsession.FieldAbsoluteExpiry, field.TypeTime, value)
+		_node.AbsoluteExpiry = value
+	}
+	if value, ok := _c.mutation.IdleExpiry(); ok {
+		_spec.SetField(authsession.FieldIdleExpiry, field.TypeTime, value)
+		_node.IdleExpiry = value
+	}
+	if value, ok := _c.mutation.LogoutState(); ok {
+		_spec.SetField(authsession.FieldLogoutState, field.TypeBytes, value)
+		_node.LogoutState = value
 	}
 	return _node, _spec
 }

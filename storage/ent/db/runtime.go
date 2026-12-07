@@ -66,6 +66,10 @@ func init() {
 	authcodeDescCodeChallengeMethod := authcodeFields[15].Descriptor()
 	// authcode.DefaultCodeChallengeMethod holds the default value on creation for the code_challenge_method field.
 	authcode.DefaultCodeChallengeMethod = authcodeDescCodeChallengeMethod.Default.(string)
+	// authcodeDescSessionID is the schema descriptor for session_id field.
+	authcodeDescSessionID := authcodeFields[17].Descriptor()
+	// authcode.DefaultSessionID holds the default value on creation for the session_id field.
+	authcode.DefaultSessionID = authcodeDescSessionID.Default.(string)
 	// authcodeDescID is the schema descriptor for id field.
 	authcodeDescID := authcodeFields[0].Descriptor()
 	// authcode.IDValidator is a validator for the "id" field. It is called by the builders before save.
@@ -84,18 +88,42 @@ func init() {
 	authrequestDescCodeChallengeMethod := authrequestFields[19].Descriptor()
 	// authrequest.DefaultCodeChallengeMethod holds the default value on creation for the code_challenge_method field.
 	authrequest.DefaultCodeChallengeMethod = authrequestDescCodeChallengeMethod.Default.(string)
+	// authrequestDescMfaValidated is the schema descriptor for mfa_validated field.
+	authrequestDescMfaValidated := authrequestFields[21].Descriptor()
+	// authrequest.DefaultMfaValidated holds the default value on creation for the mfa_validated field.
+	authrequest.DefaultMfaValidated = authrequestDescMfaValidated.Default.(bool)
+	// authrequestDescPrompt is the schema descriptor for prompt field.
+	authrequestDescPrompt := authrequestFields[23].Descriptor()
+	// authrequest.DefaultPrompt holds the default value on creation for the prompt field.
+	authrequest.DefaultPrompt = authrequestDescPrompt.Default.(string)
+	// authrequestDescMaxAge is the schema descriptor for max_age field.
+	authrequestDescMaxAge := authrequestFields[24].Descriptor()
+	// authrequest.DefaultMaxAge holds the default value on creation for the max_age field.
+	authrequest.DefaultMaxAge = authrequestDescMaxAge.Default.(int)
 	// authrequestDescID is the schema descriptor for id field.
 	authrequestDescID := authrequestFields[0].Descriptor()
 	// authrequest.IDValidator is a validator for the "id" field. It is called by the builders before save.
 	authrequest.IDValidator = authrequestDescID.Validators[0].(func(string) error)
 	authsessionFields := schema.AuthSession{}.Fields()
 	_ = authsessionFields
+	// authsessionDescUserID is the schema descriptor for user_id field.
+	authsessionDescUserID := authsessionFields[1].Descriptor()
+	// authsession.UserIDValidator is a validator for the "user_id" field. It is called by the builders before save.
+	authsession.UserIDValidator = authsessionDescUserID.Validators[0].(func(string) error)
+	// authsessionDescConnectorID is the schema descriptor for connector_id field.
+	authsessionDescConnectorID := authsessionFields[2].Descriptor()
+	// authsession.ConnectorIDValidator is a validator for the "connector_id" field. It is called by the builders before save.
+	authsession.ConnectorIDValidator = authsessionDescConnectorID.Validators[0].(func(string) error)
+	// authsessionDescSecret is the schema descriptor for secret field.
+	authsessionDescSecret := authsessionFields[3].Descriptor()
+	// authsession.SecretValidator is a validator for the "secret" field. It is called by the builders before save.
+	authsession.SecretValidator = authsessionDescSecret.Validators[0].(func(string) error)
 	// authsessionDescIPAddress is the schema descriptor for ip_address field.
-	authsessionDescIPAddress := authsessionFields[4].Descriptor()
+	authsessionDescIPAddress := authsessionFields[7].Descriptor()
 	// authsession.DefaultIPAddress holds the default value on creation for the ip_address field.
 	authsession.DefaultIPAddress = authsessionDescIPAddress.Default.(string)
 	// authsessionDescUserAgent is the schema descriptor for user_agent field.
-	authsessionDescUserAgent := authsessionFields[5].Descriptor()
+	authsessionDescUserAgent := authsessionFields[8].Descriptor()
 	// authsession.DefaultUserAgent holds the default value on creation for the user_agent field.
 	authsession.DefaultUserAgent = authsessionDescUserAgent.Default.(string)
 	// authsessionDescID is the schema descriptor for id field.
@@ -186,6 +214,14 @@ func init() {
 	oauth2clientDescLogoURL := oauth2clientFields[6].Descriptor()
 	// oauth2client.LogoURLValidator is a validator for the "logo_url" field. It is called by the builders before save.
 	oauth2client.LogoURLValidator = oauth2clientDescLogoURL.Validators[0].(func(string) error)
+	// oauth2clientDescBackchannelLogoutURI is the schema descriptor for backchannel_logout_uri field.
+	oauth2clientDescBackchannelLogoutURI := oauth2clientFields[11].Descriptor()
+	// oauth2client.DefaultBackchannelLogoutURI holds the default value on creation for the backchannel_logout_uri field.
+	oauth2client.DefaultBackchannelLogoutURI = oauth2clientDescBackchannelLogoutURI.Default.(string)
+	// oauth2clientDescRefreshTokenLifetime is the schema descriptor for refresh_token_lifetime field.
+	oauth2clientDescRefreshTokenLifetime := oauth2clientFields[12].Descriptor()
+	// oauth2client.DefaultRefreshTokenLifetime holds the default value on creation for the refresh_token_lifetime field.
+	oauth2client.DefaultRefreshTokenLifetime = oauth2clientDescRefreshTokenLifetime.Default.(string)
 	// oauth2clientDescID is the schema descriptor for id field.
 	oauth2clientDescID := oauth2clientFields[0].Descriptor()
 	// oauth2client.IDValidator is a validator for the "id" field. It is called by the builders before save.

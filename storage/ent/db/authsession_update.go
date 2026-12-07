@@ -28,6 +28,48 @@ func (_u *AuthSessionUpdate) Where(ps ...predicate.AuthSession) *AuthSessionUpda
 	return _u
 }
 
+// SetUserID sets the "user_id" field.
+func (_u *AuthSessionUpdate) SetUserID(v string) *AuthSessionUpdate {
+	_u.mutation.SetUserID(v)
+	return _u
+}
+
+// SetNillableUserID sets the "user_id" field if the given value is not nil.
+func (_u *AuthSessionUpdate) SetNillableUserID(v *string) *AuthSessionUpdate {
+	if v != nil {
+		_u.SetUserID(*v)
+	}
+	return _u
+}
+
+// SetConnectorID sets the "connector_id" field.
+func (_u *AuthSessionUpdate) SetConnectorID(v string) *AuthSessionUpdate {
+	_u.mutation.SetConnectorID(v)
+	return _u
+}
+
+// SetNillableConnectorID sets the "connector_id" field if the given value is not nil.
+func (_u *AuthSessionUpdate) SetNillableConnectorID(v *string) *AuthSessionUpdate {
+	if v != nil {
+		_u.SetConnectorID(*v)
+	}
+	return _u
+}
+
+// SetSecret sets the "secret" field.
+func (_u *AuthSessionUpdate) SetSecret(v string) *AuthSessionUpdate {
+	_u.mutation.SetSecret(v)
+	return _u
+}
+
+// SetNillableSecret sets the "secret" field if the given value is not nil.
+func (_u *AuthSessionUpdate) SetNillableSecret(v *string) *AuthSessionUpdate {
+	if v != nil {
+		_u.SetSecret(*v)
+	}
+	return _u
+}
+
 // SetClientStates sets the "client_states" field.
 func (_u *AuthSessionUpdate) SetClientStates(v []byte) *AuthSessionUpdate {
 	_u.mutation.SetClientStates(v)
@@ -90,6 +132,46 @@ func (_u *AuthSessionUpdate) SetNillableUserAgent(v *string) *AuthSessionUpdate 
 	return _u
 }
 
+// SetAbsoluteExpiry sets the "absolute_expiry" field.
+func (_u *AuthSessionUpdate) SetAbsoluteExpiry(v time.Time) *AuthSessionUpdate {
+	_u.mutation.SetAbsoluteExpiry(v)
+	return _u
+}
+
+// SetNillableAbsoluteExpiry sets the "absolute_expiry" field if the given value is not nil.
+func (_u *AuthSessionUpdate) SetNillableAbsoluteExpiry(v *time.Time) *AuthSessionUpdate {
+	if v != nil {
+		_u.SetAbsoluteExpiry(*v)
+	}
+	return _u
+}
+
+// SetIdleExpiry sets the "idle_expiry" field.
+func (_u *AuthSessionUpdate) SetIdleExpiry(v time.Time) *AuthSessionUpdate {
+	_u.mutation.SetIdleExpiry(v)
+	return _u
+}
+
+// SetNillableIdleExpiry sets the "idle_expiry" field if the given value is not nil.
+func (_u *AuthSessionUpdate) SetNillableIdleExpiry(v *time.Time) *AuthSessionUpdate {
+	if v != nil {
+		_u.SetIdleExpiry(*v)
+	}
+	return _u
+}
+
+// SetLogoutState sets the "logout_state" field.
+func (_u *AuthSessionUpdate) SetLogoutState(v []byte) *AuthSessionUpdate {
+	_u.mutation.SetLogoutState(v)
+	return _u
+}
+
+// ClearLogoutState clears the value of the "logout_state" field.
+func (_u *AuthSessionUpdate) ClearLogoutState() *AuthSessionUpdate {
+	_u.mutation.ClearLogoutState()
+	return _u
+}
+
 // Mutation returns the AuthSessionMutation object of the builder.
 func (_u *AuthSessionUpdate) Mutation() *AuthSessionMutation {
 	return _u.mutation
@@ -122,7 +204,30 @@ func (_u *AuthSessionUpdate) ExecX(ctx context.Context) {
 	}
 }
 
+// check runs all checks and user-defined validators on the builder.
+func (_u *AuthSessionUpdate) check() error {
+	if v, ok := _u.mutation.UserID(); ok {
+		if err := authsession.UserIDValidator(v); err != nil {
+			return &ValidationError{Name: "user_id", err: fmt.Errorf(`db: validator failed for field "AuthSession.user_id": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.ConnectorID(); ok {
+		if err := authsession.ConnectorIDValidator(v); err != nil {
+			return &ValidationError{Name: "connector_id", err: fmt.Errorf(`db: validator failed for field "AuthSession.connector_id": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.Secret(); ok {
+		if err := authsession.SecretValidator(v); err != nil {
+			return &ValidationError{Name: "secret", err: fmt.Errorf(`db: validator failed for field "AuthSession.secret": %w`, err)}
+		}
+	}
+	return nil
+}
+
 func (_u *AuthSessionUpdate) sqlSave(ctx context.Context) (_node int, err error) {
+	if err := _u.check(); err != nil {
+		return _node, err
+	}
 	_spec := sqlgraph.NewUpdateSpec(authsession.Table, authsession.Columns, sqlgraph.NewFieldSpec(authsession.FieldID, field.TypeString))
 	if ps := _u.mutation.predicates; len(ps) > 0 {
 		_spec.Predicate = func(selector *sql.Selector) {
@@ -130,6 +235,15 @@ func (_u *AuthSessionUpdate) sqlSave(ctx context.Context) (_node int, err error)
 				ps[i](selector)
 			}
 		}
+	}
+	if value, ok := _u.mutation.UserID(); ok {
+		_spec.SetField(authsession.FieldUserID, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.ConnectorID(); ok {
+		_spec.SetField(authsession.FieldConnectorID, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.Secret(); ok {
+		_spec.SetField(authsession.FieldSecret, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.ClientStates(); ok {
 		_spec.SetField(authsession.FieldClientStates, field.TypeBytes, value)
@@ -145,6 +259,18 @@ func (_u *AuthSessionUpdate) sqlSave(ctx context.Context) (_node int, err error)
 	}
 	if value, ok := _u.mutation.UserAgent(); ok {
 		_spec.SetField(authsession.FieldUserAgent, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.AbsoluteExpiry(); ok {
+		_spec.SetField(authsession.FieldAbsoluteExpiry, field.TypeTime, value)
+	}
+	if value, ok := _u.mutation.IdleExpiry(); ok {
+		_spec.SetField(authsession.FieldIdleExpiry, field.TypeTime, value)
+	}
+	if value, ok := _u.mutation.LogoutState(); ok {
+		_spec.SetField(authsession.FieldLogoutState, field.TypeBytes, value)
+	}
+	if _u.mutation.LogoutStateCleared() {
+		_spec.ClearField(authsession.FieldLogoutState, field.TypeBytes)
 	}
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
@@ -164,6 +290,48 @@ type AuthSessionUpdateOne struct {
 	fields   []string
 	hooks    []Hook
 	mutation *AuthSessionMutation
+}
+
+// SetUserID sets the "user_id" field.
+func (_u *AuthSessionUpdateOne) SetUserID(v string) *AuthSessionUpdateOne {
+	_u.mutation.SetUserID(v)
+	return _u
+}
+
+// SetNillableUserID sets the "user_id" field if the given value is not nil.
+func (_u *AuthSessionUpdateOne) SetNillableUserID(v *string) *AuthSessionUpdateOne {
+	if v != nil {
+		_u.SetUserID(*v)
+	}
+	return _u
+}
+
+// SetConnectorID sets the "connector_id" field.
+func (_u *AuthSessionUpdateOne) SetConnectorID(v string) *AuthSessionUpdateOne {
+	_u.mutation.SetConnectorID(v)
+	return _u
+}
+
+// SetNillableConnectorID sets the "connector_id" field if the given value is not nil.
+func (_u *AuthSessionUpdateOne) SetNillableConnectorID(v *string) *AuthSessionUpdateOne {
+	if v != nil {
+		_u.SetConnectorID(*v)
+	}
+	return _u
+}
+
+// SetSecret sets the "secret" field.
+func (_u *AuthSessionUpdateOne) SetSecret(v string) *AuthSessionUpdateOne {
+	_u.mutation.SetSecret(v)
+	return _u
+}
+
+// SetNillableSecret sets the "secret" field if the given value is not nil.
+func (_u *AuthSessionUpdateOne) SetNillableSecret(v *string) *AuthSessionUpdateOne {
+	if v != nil {
+		_u.SetSecret(*v)
+	}
+	return _u
 }
 
 // SetClientStates sets the "client_states" field.
@@ -228,6 +396,46 @@ func (_u *AuthSessionUpdateOne) SetNillableUserAgent(v *string) *AuthSessionUpda
 	return _u
 }
 
+// SetAbsoluteExpiry sets the "absolute_expiry" field.
+func (_u *AuthSessionUpdateOne) SetAbsoluteExpiry(v time.Time) *AuthSessionUpdateOne {
+	_u.mutation.SetAbsoluteExpiry(v)
+	return _u
+}
+
+// SetNillableAbsoluteExpiry sets the "absolute_expiry" field if the given value is not nil.
+func (_u *AuthSessionUpdateOne) SetNillableAbsoluteExpiry(v *time.Time) *AuthSessionUpdateOne {
+	if v != nil {
+		_u.SetAbsoluteExpiry(*v)
+	}
+	return _u
+}
+
+// SetIdleExpiry sets the "idle_expiry" field.
+func (_u *AuthSessionUpdateOne) SetIdleExpiry(v time.Time) *AuthSessionUpdateOne {
+	_u.mutation.SetIdleExpiry(v)
+	return _u
+}
+
+// SetNillableIdleExpiry sets the "idle_expiry" field if the given value is not nil.
+func (_u *AuthSessionUpdateOne) SetNillableIdleExpiry(v *time.Time) *AuthSessionUpdateOne {
+	if v != nil {
+		_u.SetIdleExpiry(*v)
+	}
+	return _u
+}
+
+// SetLogoutState sets the "logout_state" field.
+func (_u *AuthSessionUpdateOne) SetLogoutState(v []byte) *AuthSessionUpdateOne {
+	_u.mutation.SetLogoutState(v)
+	return _u
+}
+
+// ClearLogoutState clears the value of the "logout_state" field.
+func (_u *AuthSessionUpdateOne) ClearLogoutState() *AuthSessionUpdateOne {
+	_u.mutation.ClearLogoutState()
+	return _u
+}
+
 // Mutation returns the AuthSessionMutation object of the builder.
 func (_u *AuthSessionUpdateOne) Mutation() *AuthSessionMutation {
 	return _u.mutation
@@ -273,7 +481,30 @@ func (_u *AuthSessionUpdateOne) ExecX(ctx context.Context) {
 	}
 }
 
+// check runs all checks and user-defined validators on the builder.
+func (_u *AuthSessionUpdateOne) check() error {
+	if v, ok := _u.mutation.UserID(); ok {
+		if err := authsession.UserIDValidator(v); err != nil {
+			return &ValidationError{Name: "user_id", err: fmt.Errorf(`db: validator failed for field "AuthSession.user_id": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.ConnectorID(); ok {
+		if err := authsession.ConnectorIDValidator(v); err != nil {
+			return &ValidationError{Name: "connector_id", err: fmt.Errorf(`db: validator failed for field "AuthSession.connector_id": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.Secret(); ok {
+		if err := authsession.SecretValidator(v); err != nil {
+			return &ValidationError{Name: "secret", err: fmt.Errorf(`db: validator failed for field "AuthSession.secret": %w`, err)}
+		}
+	}
+	return nil
+}
+
 func (_u *AuthSessionUpdateOne) sqlSave(ctx context.Context) (_node *AuthSession, err error) {
+	if err := _u.check(); err != nil {
+		return _node, err
+	}
 	_spec := sqlgraph.NewUpdateSpec(authsession.Table, authsession.Columns, sqlgraph.NewFieldSpec(authsession.FieldID, field.TypeString))
 	id, ok := _u.mutation.ID()
 	if !ok {
@@ -299,6 +530,15 @@ func (_u *AuthSessionUpdateOne) sqlSave(ctx context.Context) (_node *AuthSession
 			}
 		}
 	}
+	if value, ok := _u.mutation.UserID(); ok {
+		_spec.SetField(authsession.FieldUserID, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.ConnectorID(); ok {
+		_spec.SetField(authsession.FieldConnectorID, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.Secret(); ok {
+		_spec.SetField(authsession.FieldSecret, field.TypeString, value)
+	}
 	if value, ok := _u.mutation.ClientStates(); ok {
 		_spec.SetField(authsession.FieldClientStates, field.TypeBytes, value)
 	}
@@ -313,6 +553,18 @@ func (_u *AuthSessionUpdateOne) sqlSave(ctx context.Context) (_node *AuthSession
 	}
 	if value, ok := _u.mutation.UserAgent(); ok {
 		_spec.SetField(authsession.FieldUserAgent, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.AbsoluteExpiry(); ok {
+		_spec.SetField(authsession.FieldAbsoluteExpiry, field.TypeTime, value)
+	}
+	if value, ok := _u.mutation.IdleExpiry(); ok {
+		_spec.SetField(authsession.FieldIdleExpiry, field.TypeTime, value)
+	}
+	if value, ok := _u.mutation.LogoutState(); ok {
+		_spec.SetField(authsession.FieldLogoutState, field.TypeBytes, value)
+	}
+	if _u.mutation.LogoutStateCleared() {
+		_spec.ClearField(authsession.FieldLogoutState, field.TypeBytes)
 	}
 	_node = &AuthSession{config: _u.config}
 	_spec.Assign = _node.assignValues

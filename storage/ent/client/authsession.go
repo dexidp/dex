@@ -18,13 +18,24 @@ func (d *Database) CreateAuthSession(ctx context.Context, session storage.AuthSe
 		return fmt.Errorf("encode client states auth session: %w", err)
 	}
 
+	encodedLogoutState, err := json.Marshal(session.LogoutState)
+	if err != nil {
+		return fmt.Errorf("encode logout state auth session: %w", err)
+	}
+
 	_, err = d.client.AuthSession.Create().
 		SetID(session.ID).
+		SetUserID(session.UserID).
+		SetConnectorID(session.ConnectorID).
+		SetSecret(session.Secret).
 		SetClientStates(encodedStates).
 		SetCreatedAt(session.CreatedAt).
 		SetLastActivity(session.LastActivity).
 		SetIPAddress(session.IPAddress).
 		SetUserAgent(session.UserAgent).
+		SetAbsoluteExpiry(session.AbsoluteExpiry.UTC()).
+		SetIdleExpiry(session.IdleExpiry.UTC()).
+		SetLogoutState(encodedLogoutState).
 		Save(ctx)
 	if err != nil {
 		return convertDBError("create auth session: %w", err)
@@ -32,9 +43,9 @@ func (d *Database) CreateAuthSession(ctx context.Context, session storage.AuthSe
 	return nil
 }
 
-// GetAuthSession extracts an auth session from the database by session ID.
-func (d *Database) GetAuthSession(ctx context.Context, sessionID string) (storage.AuthSession, error) {
-	authSession, err := d.client.AuthSession.Get(ctx, sessionID)
+// GetAuthSession extracts an auth session from the database by its ID.
+func (d *Database) GetAuthSession(ctx context.Context, id string) (storage.AuthSession, error) {
+	authSession, err := d.client.AuthSession.Get(ctx, id)
 	if err != nil {
 		return storage.AuthSession{}, convertDBError("get auth session: %w", err)
 	}
@@ -55,9 +66,9 @@ func (d *Database) ListAuthSessions(ctx context.Context) ([]storage.AuthSession,
 	return storageAuthSessions, nil
 }
 
-// DeleteAuthSession deletes an auth session from the database by session ID.
-func (d *Database) DeleteAuthSession(ctx context.Context, sessionID string) error {
-	err := d.client.AuthSession.DeleteOneID(sessionID).Exec(ctx)
+// DeleteAuthSession deletes an auth session from the database by its ID.
+func (d *Database) DeleteAuthSession(ctx context.Context, id string) error {
+	err := d.client.AuthSession.DeleteOneID(id).Exec(ctx)
 	if err != nil {
 		return convertDBError("delete auth session: %w", err)
 	}
@@ -65,13 +76,13 @@ func (d *Database) DeleteAuthSession(ctx context.Context, sessionID string) erro
 }
 
 // UpdateAuthSession changes an auth session using an updater function.
-func (d *Database) UpdateAuthSession(ctx context.Context, sessionID string, updater func(s storage.AuthSession) (storage.AuthSession, error)) error {
+func (d *Database) UpdateAuthSession(ctx context.Context, id string, updater func(s storage.AuthSession) (storage.AuthSession, error)) error {
 	tx, err := d.BeginTx(ctx)
 	if err != nil {
 		return convertDBError("update auth session tx: %w", err)
 	}
 
-	authSession, err := tx.AuthSession.Get(ctx, sessionID)
+	authSession, err := tx.AuthSession.Get(ctx, id)
 	if err != nil {
 		return rollback(tx, "update auth session database: %w", err)
 	}
@@ -90,11 +101,19 @@ func (d *Database) UpdateAuthSession(ctx context.Context, sessionID string, upda
 		return rollback(tx, "encode client states auth session: %w", err)
 	}
 
-	_, err = tx.AuthSession.UpdateOneID(sessionID).
+	encodedLogoutState, err := json.Marshal(newSession.LogoutState)
+	if err != nil {
+		return rollback(tx, "encode logout state auth session: %w", err)
+	}
+
+	_, err = tx.AuthSession.UpdateOneID(id).
 		SetClientStates(encodedStates).
 		SetLastActivity(newSession.LastActivity).
 		SetIPAddress(newSession.IPAddress).
 		SetUserAgent(newSession.UserAgent).
+		SetAbsoluteExpiry(newSession.AbsoluteExpiry.UTC()).
+		SetIdleExpiry(newSession.IdleExpiry.UTC()).
+		SetLogoutState(encodedLogoutState).
 		Save(ctx)
 	if err != nil {
 		return rollback(tx, "update auth session updating: %w", err)

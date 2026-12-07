@@ -6,3 +6,15 @@
 /docker-compose.override.yaml
 /var/
 /vendor/
+*.db
+
+# Devenv
+.devenv*
+devenv.local.nix
+devenv.local.yaml
+
+# direnv
+.direnv
+
+# pre-commit
+.pre-commit-config.yaml
