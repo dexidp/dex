@@ -172,6 +172,10 @@ func (p *conn) Login(ctx context.Context, scopes connector.Scopes, username, pas
 	if err != nil {
 		return identity, false, err
 	}
+	// getUser returns no user and no error when Keystone does not answer 200.
+	if user == nil {
+		return identity, false, fmt.Errorf("keystone: failed to get user %q", tokenResp.Token.User.ID)
+	}
 	if user.User.Email != "" {
 		identity.Email = user.User.Email
 		identity.EmailVerified = true
