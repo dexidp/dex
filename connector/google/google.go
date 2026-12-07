@@ -456,8 +456,7 @@ func (c *googleConnector) identityFromClaims(ctx context.Context, identity conne
 
 	var groups []string
 	if len(c.adminSrv) > 0 && (s.Groups || len(c.groups) > 0) {
-		checkedGroups := make(map[string]struct{})
-		groups, err = c.getGroups(ctx, claims.Email, c.fetchTransitiveGroupMembership, checkedGroups)
+		groups, err = c.getGroupsUsingAdmin(ctx, claims.Email, c.fetchTransitiveGroupMembership)
 		if err != nil {
 			return identity, fmt.Errorf("google: could not retrieve groups: %v", err)
 		}
@@ -485,61 +484,58 @@ func (c *googleConnector) identityFromClaims(ctx context.Context, identity conne
 	return identity, nil
 }
 
-// getGroups creates a connection to the admin directory service and lists
-// all groups the user is a member of.
-func (c *googleConnector) getGroups(ctx context.Context, email string, fetchTransitiveGroupMembership bool, checkedGroups map[string]struct{}) ([]string, error) {
+// getGroupsUsingAdmin lists memberships through the Admin SDK.
+func (c *googleConnector) getGroupsUsingAdmin(ctx context.Context, email string, fetchTransitiveGroupMembership bool) ([]string, error) {
 	var userGroups []string
-	var err error
-	groupsList := &admin.Groups{}
-	domain := c.extractDomainFromEmail(email)
-	adminSrv, adminEmail, err := c.findAdminService(domain)
-	if err != nil {
-		return nil, err
-	}
+	checkedGroups := make(map[string]struct{})
+	stack := []string{email}
+	for len(stack) > 0 {
+		n := len(stack) - 1
+		curEmail := stack[n]
+		stack = stack[:n]
 
-	// Without an impersonated admin the Directory API cannot infer the
-	// domain from the caller, so it has to be passed explicitly. This also
-	// limits the result to groups of that domain.
-	restrictToDomain := adminEmail == "" && domain != wildcardDomainToAdminEmail
-	if restrictToDomain {
-		c.logger.Debug("no admin to impersonate, listing groups of the member's domain only; groups from other domains are skipped",
-			"member", email, "domain", domain)
-	}
-
-	for {
-		call := adminSrv.Groups.List().Context(ctx).UserKey(email).PageToken(groupsList.NextPageToken)
-		if restrictToDomain {
-			call = call.Domain(domain)
-		}
-		groupsList, err = call.Do()
+		domain := c.extractDomainFromEmail(curEmail)
+		adminSrv, adminEmail, err := c.findAdminService(domain)
 		if err != nil {
-			return nil, fmt.Errorf("could not list groups: %v", err)
+			return nil, err
 		}
 
-		for _, group := range groupsList.Groups {
-			if _, exists := checkedGroups[group.Email]; exists {
-				continue
+		// Without an impersonated admin the Directory API needs the
+		// member's domain explicitly and limits the result to that domain.
+		restrictToDomain := adminEmail == "" && domain != wildcardDomainToAdminEmail
+		if restrictToDomain {
+			c.logger.Debug("no admin to impersonate, listing groups of the member's domain only; groups from other domains are skipped",
+				"member", curEmail, "domain", domain)
+		}
+
+		resp := &admin.Groups{}
+		for {
+			call := adminSrv.Groups.List().Context(ctx).UserKey(curEmail).PageToken(resp.NextPageToken)
+			if restrictToDomain {
+				call = call.Domain(domain)
 			}
-
-			checkedGroups[group.Email] = struct{}{}
-			// TODO (joelspeed): Make desired group key configurable
-			userGroups = append(userGroups, group.Email)
-
-			if !fetchTransitiveGroupMembership {
-				continue
-			}
-
-			// getGroups takes a user's email/alias as well as a group's email/alias
-			transitiveGroups, err := c.getGroups(ctx, group.Email, fetchTransitiveGroupMembership, checkedGroups)
+			resp, err = call.Do()
 			if err != nil {
-				return nil, fmt.Errorf("could not list transitive groups: %v", err)
+				return nil, fmt.Errorf("could not list groups: %v", err)
 			}
 
-			userGroups = append(userGroups, transitiveGroups...)
-		}
+			for _, g := range resp.Groups {
+				group := g.Email
+				if _, exists := checkedGroups[group]; exists {
+					continue
+				}
+				checkedGroups[group] = struct{}{}
+				// TODO (joelspeed): Make desired group key configurable
+				userGroups = append(userGroups, group)
+				if !fetchTransitiveGroupMembership {
+					continue
+				}
+				stack = append(stack, group)
+			}
 
-		if groupsList.NextPageToken == "" {
-			break
+			if resp.NextPageToken == "" {
+				break
+			}
 		}
 	}
 
