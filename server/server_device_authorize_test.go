@@ -189,6 +189,20 @@ func TestVerifyCodeResponse(t *testing.T) {
 			expectedAuthPath:     "/auth",
 			shouldRedirectToAuth: true,
 		},
+		{
+			testName: "User code typed without the dash, in lower case and with spaces",
+			testDeviceRequest: storage.DeviceRequest{
+				UserCode:   "ABCD-WXYZ",
+				DeviceCode: "f00bar",
+				ClientID:   "testclient",
+				Scopes:     []string{"openid", "profile", "offline_access"},
+				Expiry:     now().Add(5 * time.Minute),
+			},
+			userCode:             " abcd wxyz ",
+			expectedResponseCode: http.StatusFound,
+			expectedAuthPath:     "/auth",
+			shouldRedirectToAuth: true,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.testName, func(t *testing.T) {
