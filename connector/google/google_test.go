@@ -1,7 +1,6 @@
 package google
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -27,26 +26,31 @@ var (
 	//  groups_2 groups_1
 	//		│		├────────┐
 	//		└──	 user_1	  user_2
-	testGroups = map[string][]*admin.Group{
+	adminTestGroups = map[string][]*admin.Group{
 		"user_1@dexidp.com":   {{Email: "groups_2@dexidp.com"}, {Email: "groups_1@dexidp.com"}},
 		"user_2@dexidp.com":   {{Email: "groups_1@dexidp.com"}},
 		"groups_1@dexidp.com": {{Email: "groups_0@dexidp.com"}},
 		"groups_2@dexidp.com": {{Email: "groups_0@dexidp.com"}},
 		"groups_0@dexidp.com": {},
 	}
-	callCounter = make(map[string]int)
+	adminCallCounter = make(map[string]int)
 )
 
 func testSetup() *httptest.Server {
 	mux := http.NewServeMux()
 
+	// https://developers.google.com/workspace/admin/directory/reference/rest
 	mux.HandleFunc("/admin/directory/v1/groups/", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Add("Content-Type", "application/json")
+		resp := admin.Groups{}
+
 		userKey := r.URL.Query().Get("userKey")
-		if groups, ok := testGroups[userKey]; ok {
-			json.NewEncoder(w).Encode(admin.Groups{Groups: groups})
-			callCounter[userKey]++
+		adminCallCounter[userKey]++
+		if groups, ok := adminTestGroups[userKey]; ok {
+			resp.Groups = groups
 		}
+
+		w.Header().Add("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(resp)
 	})
 
 	return httptest.NewServer(mux)
@@ -173,7 +177,7 @@ func TestOpen(t *testing.T) {
 	}
 }
 
-func TestGetGroups(t *testing.T) {
+func TestGetGroupsUsingAdmin(t *testing.T) {
 	ts := testSetup()
 	defer ts.Close()
 
@@ -190,12 +194,11 @@ func TestGetGroups(t *testing.T) {
 	})
 	assert.Nil(t, err)
 
-	conn.adminSrv[wildcardDomainToAdminEmail], err = admin.NewService(context.Background(), option.WithoutAuthentication(), option.WithEndpoint(ts.URL))
+	conn.adminSrv[wildcardDomainToAdminEmail], err = admin.NewService(t.Context(), option.WithoutAuthentication(), option.WithEndpoint(ts.URL))
 	assert.Nil(t, err)
 	type testCase struct {
 		userKey                        string
 		fetchTransitiveGroupMembership bool
-		shouldErr                      bool
 		expectedGroups                 []string
 	}
 
@@ -203,44 +206,72 @@ func TestGetGroups(t *testing.T) {
 		"user1_non_transitive_lookup": {
 			userKey:                        "user_1@dexidp.com",
 			fetchTransitiveGroupMembership: false,
-			shouldErr:                      false,
 			expectedGroups:                 []string{"groups_1@dexidp.com", "groups_2@dexidp.com"},
 		},
 		"user1_transitive_lookup": {
 			userKey:                        "user_1@dexidp.com",
 			fetchTransitiveGroupMembership: true,
-			shouldErr:                      false,
 			expectedGroups:                 []string{"groups_0@dexidp.com", "groups_1@dexidp.com", "groups_2@dexidp.com"},
 		},
 		"user2_non_transitive_lookup": {
 			userKey:                        "user_2@dexidp.com",
 			fetchTransitiveGroupMembership: false,
-			shouldErr:                      false,
 			expectedGroups:                 []string{"groups_1@dexidp.com"},
 		},
 		"user2_transitive_lookup": {
 			userKey:                        "user_2@dexidp.com",
 			fetchTransitiveGroupMembership: true,
-			shouldErr:                      false,
 			expectedGroups:                 []string{"groups_0@dexidp.com", "groups_1@dexidp.com"},
 		},
 	} {
 		testCase := testCase
-		callCounter = map[string]int{}
+		adminCallCounter = map[string]int{}
 		t.Run(name, func(t *testing.T) {
 			assert := assert.New(t)
-			lookup := make(map[string]struct{})
 
-			groups, err := conn.getGroups(t.Context(), testCase.userKey, testCase.fetchTransitiveGroupMembership, lookup)
-			if testCase.shouldErr {
-				assert.NotNil(err)
-			} else {
-				assert.Nil(err)
-			}
+			groups, err := conn.getGroupsUsingAdmin(t.Context(), testCase.userKey, testCase.fetchTransitiveGroupMembership)
+			assert.Nil(err)
 			assert.ElementsMatch(testCase.expectedGroups, groups)
-			t.Logf("[%s] Amount of API calls per userKey: %+v\n", t.Name(), callCounter)
+			t.Logf("[%s] Amount of API calls per userKey: %+v\n", t.Name(), adminCallCounter)
 		})
 	}
+}
+
+func TestGetGroupsUsingAdminAcrossDomains(t *testing.T) {
+	const (
+		user   = "user@example.com"
+		child  = "child@example.org"
+		parent = "parent@example.org"
+	)
+	newAdminService := func(memberships map[string][]*admin.Group) *admin.Service {
+		t.Helper()
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			groups, ok := memberships[r.URL.Query().Get("userKey")]
+			if !ok {
+				http.Error(w, "member is outside the domain", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(admin.Groups{Groups: groups})
+		}))
+		t.Cleanup(ts.Close)
+		svc, err := admin.NewService(t.Context(), option.WithoutAuthentication(), option.WithEndpoint(ts.URL))
+		require.NoError(t, err)
+		return svc
+	}
+	conn := &googleConnector{
+		adminSrv: map[string]*admin.Service{
+			"example.com": newAdminService(map[string][]*admin.Group{user: {{Email: child}}}),
+			"example.org": newAdminService(map[string][]*admin.Group{
+				child:  {{Email: parent}},
+				parent: nil,
+			}),
+		},
+	}
+
+	groups, err := conn.getGroupsUsingAdmin(t.Context(), user, true)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{child, parent}, groups)
 }
 
 func TestDomainToAdminEmailConfig(t *testing.T) {
@@ -260,7 +291,7 @@ func TestDomainToAdminEmailConfig(t *testing.T) {
 	})
 	assert.Nil(t, err)
 
-	conn.adminSrv["dexidp.com"], err = admin.NewService(context.Background(), option.WithoutAuthentication(), option.WithEndpoint(ts.URL))
+	conn.adminSrv["dexidp.com"], err = admin.NewService(t.Context(), option.WithoutAuthentication(), option.WithEndpoint(ts.URL))
 	assert.Nil(t, err)
 	type testCase struct {
 		userKey     string
@@ -282,18 +313,17 @@ func TestDomainToAdminEmailConfig(t *testing.T) {
 		},
 	} {
 		testCase := testCase
-		callCounter = map[string]int{}
+		adminCallCounter = map[string]int{}
 		t.Run(name, func(t *testing.T) {
 			assert := assert.New(t)
-			lookup := make(map[string]struct{})
 
-			_, err := conn.getGroups(t.Context(), testCase.userKey, true, lookup)
+			_, err := conn.getGroupsUsingAdmin(t.Context(), testCase.userKey, true)
 			if testCase.expectedErr != "" {
 				assert.ErrorContains(err, testCase.expectedErr)
 			} else {
 				assert.Nil(err)
 			}
-			t.Logf("[%s] Amount of API calls per userKey: %+v\n", t.Name(), callCounter)
+			t.Logf("[%s] Amount of API calls per userKey: %+v\n", t.Name(), adminCallCounter)
 		})
 	}
 }
@@ -360,7 +390,7 @@ func TestGCEWorkloadIdentity(t *testing.T) {
 	})
 	assert.Nil(t, err)
 
-	conn.adminSrv["dexidp.com"], err = admin.NewService(context.Background(), option.WithoutAuthentication(), option.WithEndpoint(ts.URL))
+	conn.adminSrv["dexidp.com"], err = admin.NewService(t.Context(), option.WithoutAuthentication(), option.WithEndpoint(ts.URL))
 	assert.Nil(t, err)
 	type testCase struct {
 		userKey     string
@@ -383,9 +413,8 @@ func TestGCEWorkloadIdentity(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			assert := assert.New(t)
-			lookup := make(map[string]struct{})
 
-			_, err := conn.getGroups(t.Context(), testCase.userKey, true, lookup)
+			_, err := conn.getGroupsUsingAdmin(t.Context(), testCase.userKey, true)
 			if testCase.expectedErr != "" {
 				assert.ErrorContains(err, testCase.expectedErr)
 			} else {
