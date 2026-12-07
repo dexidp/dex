@@ -1,11 +1,14 @@
 package server
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
@@ -479,18 +483,21 @@ func TestTokenExchangeSSH_Postgres(t *testing.T) {
 		require.NoError(t, parseErr, "invalid postgres port %q", rawPort)
 	}
 
-	cfg := ent.Postgres{
-		NetworkDB: ent.NetworkDB{
-			Database: envOrDefault("DEX_POSTGRES_ENT_DATABASE", "postgres"),
-			User:     envOrDefault("DEX_POSTGRES_ENT_USER", "postgres"),
-			Password: envOrDefault("DEX_POSTGRES_ENT_PASSWORD", "postgres"),
-			Host:     host,
-			Port:     uint16(port),
-		},
-		SSL: ent.SSL{Mode: "disable"},
+	db := ent.NetworkDB{
+		Database: envOrDefault("DEX_POSTGRES_ENT_DATABASE", "postgres"),
+		User:     envOrDefault("DEX_POSTGRES_ENT_USER", "postgres"),
+		Password: envOrDefault("DEX_POSTGRES_ENT_PASSWORD", "postgres"),
+		Host:     host,
+		Port:     uint16(port),
 	}
+	adminDSN := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=disable",
+		db.Host, db.Port, db.User, db.Password, db.Database)
+	db.Database = createTestDatabase(t, "postgres", adminDSN)
+
+	cfg := ent.Postgres{NetworkDB: db, SSL: ent.SSL{Mode: "disable"}}
 	s, err := cfg.Open(newLogger(t))
 	require.NoError(t, err, "failed to open Postgres storage")
+	t.Cleanup(func() { require.NoError(t, s.Close(), "failed to close Postgres storage") })
 
 	pubKeyStr, validSigner := generateTestSSHKeyPair(t)
 	_, badSigner := generateTestSSHKeyPair(t)
@@ -513,18 +520,27 @@ func TestTokenExchangeSSH_MySQL(t *testing.T) {
 		require.NoError(t, parseErr, "invalid mysql port %q", rawPort)
 	}
 
-	cfg := ent.MySQL{
-		NetworkDB: ent.NetworkDB{
-			Database: envOrDefault("DEX_MYSQL_ENT_DATABASE", "mysql"),
-			User:     envOrDefault("DEX_MYSQL_ENT_USER", "mysql"),
-			Password: envOrDefault("DEX_MYSQL_ENT_PASSWORD", "mysql"),
-			Host:     host,
-			Port:     uint16(port),
-		},
-		SSL: ent.SSL{Mode: "false"},
+	db := ent.NetworkDB{
+		Database: envOrDefault("DEX_MYSQL_ENT_DATABASE", "mysql"),
+		User:     envOrDefault("DEX_MYSQL_ENT_USER", "mysql"),
+		Password: envOrDefault("DEX_MYSQL_ENT_PASSWORD", "mysql"),
+		Host:     host,
+		Port:     uint16(port),
 	}
+	adminCfg := mysql.Config{
+		User:                 db.User,
+		Passwd:               db.Password,
+		Net:                  "tcp",
+		Addr:                 net.JoinHostPort(db.Host, strconv.Itoa(int(db.Port))),
+		DBName:               db.Database,
+		AllowNativePasswords: true,
+	}
+	db.Database = createTestDatabase(t, "mysql", adminCfg.FormatDSN())
+
+	cfg := ent.MySQL{NetworkDB: db, SSL: ent.SSL{Mode: "false"}}
 	s, err := cfg.Open(newLogger(t))
 	require.NoError(t, err, "failed to open MySQL storage")
+	t.Cleanup(func() { require.NoError(t, s.Close(), "failed to close MySQL storage") })
 
 	pubKeyStr, validSigner := generateTestSSHKeyPair(t)
 	_, badSigner := generateTestSSHKeyPair(t)
@@ -606,6 +622,39 @@ func TestTokenExchangeSSH_LDAPCoexistence(t *testing.T) {
 		rr := exchange(t, "nonexistent")
 		require.Equal(t, http.StatusBadRequest, rr.Code, "nonexistent connector should return error")
 	})
+}
+
+// createTestDatabase creates a uniquely named database on the server adminDSN
+// points at and drops it when the test finishes. The storage conformance tests
+// in other packages use the database named in the environment, and go test runs
+// packages concurrently, so the token exchange tests keep their rows out of it.
+// Cleanups run last-in-first-out, so callers must open their storage after this
+// call and close it in their own cleanup for the drop to succeed.
+func createTestDatabase(t *testing.T, driver, adminDSN string) (name string) {
+	t.Helper()
+
+	suffix := make([]byte, 4)
+	_, err := rand.Read(suffix)
+	require.NoError(t, err, "failed to generate database name")
+	name = fmt.Sprintf("dex_ssh_%x", suffix)
+
+	admin, err := sql.Open(driver, adminDSN)
+	require.NoError(t, err, "failed to open admin connection")
+
+	_, err = admin.ExecContext(t.Context(), "CREATE DATABASE "+name)
+	require.NoError(t, err, "failed to create database %s", name)
+
+	t.Cleanup(func() {
+		// t.Context is canceled before cleanups run, so the drop needs its own context.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		_, dropErr := admin.ExecContext(ctx, "DROP DATABASE "+name)
+		require.NoError(t, dropErr, "failed to drop database %s", name)
+		require.NoError(t, admin.Close(), "failed to close admin connection")
+	})
+
+	return name
 }
 
 // envOrDefault returns the environment variable value or a default.
