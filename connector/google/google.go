@@ -455,19 +455,23 @@ func (c *googleConnector) identityFromClaims(identity connector.Identity, s conn
 	}
 
 	var groups []string
-	if s.Groups && len(c.adminSrv) > 0 {
+	if len(c.adminSrv) > 0 && (s.Groups || len(c.groups) > 0) {
 		checkedGroups := make(map[string]struct{})
 		groups, err = c.getGroups(claims.Email, c.fetchTransitiveGroupMembership, checkedGroups)
 		if err != nil {
 			return identity, fmt.Errorf("google: could not retrieve groups: %v", err)
 		}
+	}
 
-		if len(c.groups) > 0 {
-			groups = pkg_groups.Filter(groups, c.groups)
-			if len(groups) == 0 {
-				return identity, fmt.Errorf("google: %w", &connector.UserNotInRequiredGroupsError{UserID: claims.Email, Groups: c.groups})
-			}
+	if len(c.groups) > 0 {
+		groups = pkg_groups.Filter(groups, c.groups)
+		if len(groups) == 0 {
+			return identity, fmt.Errorf("google: %w", &connector.UserNotInRequiredGroupsError{UserID: claims.Email, Groups: c.groups})
 		}
+	}
+	if !s.Groups {
+		// Keep allowlist-only memberships out of downstream claims.
+		groups = nil
 	}
 
 	identity = connector.Identity{
