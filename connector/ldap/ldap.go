@@ -92,7 +92,7 @@ type UserMatcher struct {
 // Config holds configuration options for LDAP logins.
 type Config struct {
 	// The host and optional port of the LDAP server. If port isn't supplied, it will be
-	// guessed based on the TLS configuration. 389 or 636.
+	// guessed based on the TLS configuration: 389 for insecureNoSSL or startTLS, 636 otherwise.
 	Host string `json:"host"`
 
 	// Required if LDAP host does not use TLS.
@@ -332,7 +332,7 @@ func (c *Config) openConnector(logger *slog.Logger) (*ldapConnector, error) {
 	)
 	if host, _, err = net.SplitHostPort(c.Host); err != nil {
 		host = c.Host
-		if c.InsecureNoSSL {
+		if c.InsecureNoSSL || c.StartTLS {
 			c.Host += ":389"
 		} else {
 			c.Host += ":636"
@@ -693,7 +693,7 @@ func (c *ldapConnector) Refresh(ctx context.Context, s connector.Scopes, ident c
 			return err
 		}
 		if !found {
-			return fmt.Errorf("ldap: user not found %q", data.Username)
+			return fmt.Errorf("ldap: user not found %q: %w", data.Username, connector.ErrUserRevoked)
 		}
 		user = entry
 		return nil
@@ -702,7 +702,7 @@ func (c *ldapConnector) Refresh(ctx context.Context, s connector.Scopes, ident c
 		return ident, err
 	}
 	if user.DN != data.Entry.DN {
-		return ident, fmt.Errorf("ldap: refresh for username %q expected DN %q got %q", data.Username, data.Entry.DN, user.DN)
+		return ident, fmt.Errorf("ldap: refresh for username %q expected DN %q got %q: %w", data.Username, data.Entry.DN, user.DN, connector.ErrUserRevoked)
 	}
 
 	newIdent, err := c.identityFromEntry(user)

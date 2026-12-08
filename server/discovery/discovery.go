@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
@@ -31,10 +31,15 @@ type Handler struct {
 	GrantTypes      []string
 	PKCEMethods     []string
 	SessionsEnabled bool
+	IDJAGEnabled    bool
 
-	docOnce sync.Once
-	docData []byte
-	docErr  error
+	// Now is the clock, for tests. Defaults to time.Now.
+	Now func() time.Time
+
+	// doc caches the marshaled discovery document. It is only filled once the
+	// signing algorithm has been resolved, so a failed lookup is retried by the
+	// next request instead of being served for the life of the process.
+	doc atomic.Pointer[[]byte]
 }
 
 // renderError renders a user-facing HTML error page.
@@ -71,11 +76,18 @@ type Document struct {
 	Scopes                   []string `json:"scopes_supported"`
 	AuthMethods              []string `json:"token_endpoint_auth_methods_supported"`
 	Claims                   []string `json:"claims_supported"`
+	// IdentityChainingTokenTypes advertises ID-JAG issuance
+	// (draft-ietf-oauth-identity-assertion-authz-grant §7.1).
+	IdentityChainingTokenTypes []string `json:"identity_chaining_requested_token_types_supported,omitempty"`
 }
 
 // Keys serves the JSON Web Key Set.
 func (h *Handler) Keys(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	// Read the rotation time before the keys. A rotation in between then
+	// shortens the cache time instead of extending it for the old keys.
+	maxAge := h.keysMaxAge(ctx)
+
 	// TODO(ericchiang): Cache this.
 	keys, err := h.Signer.ValidationKeys(ctx)
 	if err != nil {
@@ -104,34 +116,93 @@ func (h *Handler) Keys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// We don't have NextRotation info from Signer interface easily,
-	// so we'll just set a reasonable default cache time.
-	maxAge := time.Minute * 10
-
 	w.Header().Set("Cache-Control", fmt.Sprintf("max-age=%d, must-revalidate", int(maxAge.Seconds())))
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.Write(data)
 }
 
-// serveDocument serves the discovery document, marshaling it once on first use.
+// keysMaxAge returns how long clients may cache the key set: until the next
+// key rotation, between two and ten minutes. Signers that cannot tell when
+// their keys rotate, such as Vault, get ten minutes.
+func (h *Handler) keysMaxAge(ctx context.Context) time.Duration {
+	const maxKeysMaxAge = time.Minute * 10
+
+	rs, ok := h.Signer.(signer.RotationScheduler)
+	if !ok {
+		return maxKeysMaxAge
+	}
+	nextRotation, err := rs.NextRotation(ctx)
+	if err != nil {
+		h.Logger.ErrorContext(ctx, "failed to get next key rotation", "err", err)
+		return maxKeysMaxAge
+	}
+
+	now := time.Now()
+	if h.Now != nil {
+		now = h.Now()
+	}
+	maxAge := nextRotation.Sub(now)
+	if maxAge < (time.Minute * 2) {
+		maxAge = time.Minute * 2
+	}
+	// The local signer can also rotate out of schedule, when its configured
+	// algorithm changes on restart, so never cache longer than for signers
+	// that cannot report a rotation time.
+	if maxAge > maxKeysMaxAge {
+		maxAge = maxKeysMaxAge
+	}
+	return maxAge
+}
+
+// serveDocument serves the discovery document.
 func (h *Handler) serveDocument(w http.ResponseWriter, r *http.Request) {
-	h.docOnce.Do(func() {
-		h.docData, h.docErr = json.MarshalIndent(h.Construct(r.Context()), "", "  ")
-	})
-	if h.docErr != nil {
-		h.Logger.ErrorContext(r.Context(), "failed to marshal discovery data", "err", h.docErr)
+	data, err := h.document(r.Context())
+	if err != nil {
+		h.Logger.ErrorContext(r.Context(), "failed to build discovery document", "err", err)
 		h.renderError(r, w, http.StatusInternalServerError, "Internal server error.")
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Content-Length", strconv.Itoa(len(h.docData)))
-	w.Write(h.docData)
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.Write(data)
 }
 
-// Construct builds the discovery document from the current configuration.
+// document returns the marshaled discovery document, from the cache when it
+// has been built successfully before. It fails rather than advertise the RS256
+// fallback when the signing algorithm cannot be determined, so clients do not
+// cache a wrong algorithm on their side.
+func (h *Handler) document(ctx context.Context) ([]byte, error) {
+	if data := h.doc.Load(); data != nil {
+		return *data, nil
+	}
+
+	doc, err := h.construct(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("get signing algorithm: %v", err)
+	}
+	data, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("marshal discovery document: %v", err)
+	}
+	h.doc.Store(&data)
+	return data, nil
+}
+
+// Construct builds the discovery document from the current configuration. If
+// the signing algorithm cannot be determined, the document advertises RS256.
 func (h *Handler) Construct(ctx context.Context) Document {
+	d, err := h.construct(ctx)
+	if err != nil {
+		h.Logger.ErrorContext(ctx, "failed to get signing algorithm", "err", err)
+	}
+	return d
+}
+
+// construct builds the discovery document. The returned error reports a failed
+// signing algorithm lookup, in which case the document advertises RS256.
+func (h *Handler) construct(ctx context.Context) (Document, error) {
 	d := Document{
 		Issuer:            h.IssuerURL.String(),
 		Auth:              h.IssuerURL.AbsURL("/auth"),
@@ -154,9 +225,7 @@ func (h *Handler) Construct(ctx context.Context) Document {
 
 	// Determine signing algorithm from signer.
 	signingAlg, err := h.Signer.Algorithm(ctx)
-	if err != nil {
-		h.Logger.Error("failed to get signing algorithm", "err", err)
-	} else {
+	if err == nil {
 		d.IDTokenAlgs = []string{string(signingAlg)}
 	}
 
@@ -176,5 +245,9 @@ func (h *Handler) Construct(ctx context.Context) Document {
 		d.Claims = append(d.Claims, "sid")
 	}
 
-	return d
+	if h.IDJAGEnabled {
+		d.IdentityChainingTokenTypes = []string{oauth2.TokenTypeIDJAG}
+	}
+
+	return d, err
 }

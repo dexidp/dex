@@ -202,7 +202,7 @@ func doTokenExchange(
 	subjectTokenType string,
 	requestedTokenType string,
 	scope string,
-	audience string,
+	audience []string,
 ) (rr *httptest.ResponseRecorder) {
 	t.Helper()
 
@@ -215,7 +215,9 @@ func doTokenExchange(
 	setNonEmpty(vals, "subject_token", subjectToken)
 	setNonEmpty(vals, "client_id", clientID)
 	setNonEmpty(vals, "client_secret", clientSecret)
-	setNonEmpty(vals, "audience", audience)
+	if audience != nil {
+		vals["audience"] = audience
+	}
 
 	rr = httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, serverURL+"/token", strings.NewReader(vals.Encode()))
@@ -260,7 +262,7 @@ type tokenExchangeSubtest struct {
 	subjectTokenType   string
 	requestedTokenType string
 	scope              string
-	audience           string
+	audience           []string
 	connectorID        string
 	useValidToken      bool
 	useBadSignature    bool
@@ -315,7 +317,7 @@ func standardTokenExchangeSubtests() (subtests []tokenExchangeSubtest) {
 			subjectTokenType:   oauth2.TokenTypeAccess,
 			requestedTokenType: oauth2.TokenTypeAccess,
 			scope:              "openid",
-			audience:           sshTestClient,
+			audience:           []string{sshTestClient},
 			connectorID:        sshTestConnectorID,
 			useValidToken:      true,
 			expectedCode:       http.StatusOK,
@@ -327,7 +329,33 @@ func standardTokenExchangeSubtests() (subtests []tokenExchangeSubtest) {
 			subjectTokenType:   oauth2.TokenTypeAccess,
 			requestedTokenType: oauth2.TokenTypeID,
 			scope:              "openid",
-			audience:           trustedPeerClient,
+			audience:           []string{trustedPeerClient},
+			connectorID:        sshTestConnectorID,
+			useValidToken:      true,
+			expectedCode:       http.StatusOK,
+			expectedTokenType:  oauth2.TokenTypeID,
+			expectedAud:        []any{trustedPeerClient, sshTestClient},
+			expectedAzp:        sshTestClient,
+		},
+		{
+			name:               "audience-lists-the-client-and-a-trusted-peer",
+			subjectTokenType:   oauth2.TokenTypeAccess,
+			requestedTokenType: oauth2.TokenTypeID,
+			scope:              "openid",
+			audience:           []string{sshTestClient, trustedPeerClient},
+			connectorID:        sshTestConnectorID,
+			useValidToken:      true,
+			expectedCode:       http.StatusOK,
+			expectedTokenType:  oauth2.TokenTypeID,
+			expectedAud:        []any{trustedPeerClient, sshTestClient},
+			expectedAzp:        sshTestClient,
+		},
+		{
+			name:               "audience-repeats-a-trusted-peer",
+			subjectTokenType:   oauth2.TokenTypeAccess,
+			requestedTokenType: oauth2.TokenTypeID,
+			scope:              "openid",
+			audience:           []string{trustedPeerClient, trustedPeerClient},
 			connectorID:        sshTestConnectorID,
 			useValidToken:      true,
 			expectedCode:       http.StatusOK,
@@ -340,18 +368,40 @@ func standardTokenExchangeSubtests() (subtests []tokenExchangeSubtest) {
 			subjectTokenType:   oauth2.TokenTypeAccess,
 			requestedTokenType: oauth2.TokenTypeAccess,
 			scope:              "openid",
-			audience:           untrustedClient,
+			audience:           []string{untrustedClient},
 			connectorID:        sshTestConnectorID,
 			useValidToken:      true,
 			expectedCode:       http.StatusBadRequest,
 			expectedError:      oauth2.InvalidTarget,
 		},
 		{
+			name:               "audience-lists-a-trusted-peer-and-an-untrusted-client",
+			subjectTokenType:   oauth2.TokenTypeAccess,
+			requestedTokenType: oauth2.TokenTypeAccess,
+			scope:              "openid",
+			audience:           []string{trustedPeerClient, untrustedClient},
+			connectorID:        sshTestConnectorID,
+			useValidToken:      true,
+			expectedCode:       http.StatusBadRequest,
+			expectedError:      oauth2.InvalidTarget,
+		},
+		{
+			name:               "audience-is-empty",
+			subjectTokenType:   oauth2.TokenTypeAccess,
+			requestedTokenType: oauth2.TokenTypeAccess,
+			scope:              "openid",
+			audience:           []string{""},
+			connectorID:        sshTestConnectorID,
+			useValidToken:      true,
+			expectedCode:       http.StatusBadRequest,
+			expectedError:      oauth2.InvalidRequest,
+		},
+		{
 			name:               "audience-is-not-a-client",
 			subjectTokenType:   oauth2.TokenTypeAccess,
 			requestedTokenType: oauth2.TokenTypeAccess,
 			scope:              "openid",
-			audience:           "nonexistent",
+			audience:           []string{"nonexistent"},
 			connectorID:        sshTestConnectorID,
 			useValidToken:      true,
 			expectedCode:       http.StatusBadRequest,
@@ -597,7 +647,7 @@ func TestTokenExchangeSSH_LDAPCoexistence(t *testing.T) {
 			subjectToken, connectorID,
 			sshTestClient, sshTestSecret,
 			oauth2.TokenTypeAccess, oauth2.TokenTypeAccess,
-			"openid", "",
+			"openid", nil,
 		)
 		return rr
 	}

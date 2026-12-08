@@ -2,6 +2,7 @@ package grants
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
@@ -22,6 +23,7 @@ type tokenExchange struct {
 	issuer  *tokens.Issuer
 	storage storage.Storage
 	logger  *slog.Logger
+	idJAG   *idJAG // nil when ID-JAG issuance is disabled
 }
 
 func (g *tokenExchange) GrantType() string {
@@ -44,13 +46,27 @@ func (g *tokenExchange) ConnectorID(ctx context.Context, req *Request, client st
 }
 
 func (g *tokenExchange) Authorize(ctx context.Context, req *Request, client storage.Client, conn connectors.Connector) (Responder, error) {
+	if g.idJAG != nil && req.RequestedTokenType == oauth2.TokenTypeIDJAG {
+		return g.idJAG.Authorize(ctx, req, client)
+	}
+
 	switch req.SubjectTokenType {
 	case oauth2.TokenTypeID, oauth2.TokenTypeAccess: // ok, continue
 	default:
-		return nil, &oauth2.Error{Type: oauth2.RequestNotSupported, Description: "Invalid subject_token_type.", Status: http.StatusBadRequest}
+		return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Invalid subject_token_type.", Status: http.StatusBadRequest}
 	}
 	if req.SubjectToken == "" {
 		return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Missing subject_token", Status: http.StatusBadRequest}
+	}
+	reqType := requestedTokenType(req)
+	switch reqType {
+	case oauth2.TokenTypeID, oauth2.TokenTypeAccess: // ok, continue
+	default:
+		return nil, &oauth2.Error{Type: oauth2.RequestNotSupported, Description: "Invalid requested_token_type.", Status: http.StatusBadRequest}
+	}
+	scopes, oerr := g.audienceScopes(ctx, client, req.Audience, req.Scopes)
+	if oerr != nil {
+		return nil, oerr
 	}
 
 	teConn, ok := conn.Connector.(connector.TokenIdentityConnector)
@@ -59,6 +75,11 @@ func (g *tokenExchange) Authorize(ctx context.Context, req *Request, client stor
 		return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Requested connector does not exist.", Status: http.StatusBadRequest}
 	}
 	identity, err := teConn.TokenIdentity(ctx, req.SubjectTokenType, req.SubjectToken)
+	var unavailableErr *connector.UpstreamUnavailableError
+	if errors.As(err, &unavailableErr) {
+		g.logger.ErrorContext(ctx, "failed to verify subject token: upstream unavailable", "connector_id", req.ConnectorID, "err", err)
+		return nil, &oauth2.Error{Type: oauth2.ServerError, Description: "The connector's upstream identity provider is unavailable.", Status: http.StatusServiceUnavailable, RetryAfter: 30 * time.Second}
+	}
 	if err != nil {
 		g.logger.ErrorContext(ctx, "failed to verify subject token", "err", err)
 		return nil, &oauth2.Error{Type: oauth2.AccessDenied, Status: http.StatusUnauthorized}
@@ -68,7 +89,6 @@ func (g *tokenExchange) Authorize(ctx context.Context, req *Request, client stor
 	if !identity.EmailVerified {
 		email += " (unverified)"
 	}
-	reqType := requestedTokenType(req)
 	g.logger.InfoContext(ctx, "token exchange successful",
 		"connector_id", req.ConnectorID, "client_id", client.ID,
 		"user_id", identity.UserID,
@@ -79,26 +99,8 @@ func (g *tokenExchange) Authorize(ctx context.Context, req *Request, client stor
 	auth := tokens.Authorization{
 		Client:      client,
 		Claims:      tokens.ClaimsFromIdentity(identity),
-		Scopes:      req.Scopes,
+		Scopes:      scopes,
 		ConnectorID: req.ConnectorID,
-	}
-
-	// RFC 8693 Section 2.1: an audience names the target service for the issued
-	// token. A foreign audience is expressed as a cross-client scope, so the token
-	// carries azp as it does for any cross-client grant, and the same trusted-peer
-	// policy applies: the audience must be a client that lists this client as a
-	// trusted peer. Section 2.2.2 names the refusal invalid_target.
-	if req.Audience != "" && req.Audience != client.ID {
-		trusted, err := tokens.CrossClientTrusted(ctx, g.storage, client.ID, req.Audience)
-		if err != nil {
-			g.logger.ErrorContext(ctx, "error validating audience trust", "client_id", client.ID, "audience", req.Audience, "err", err)
-			return nil, &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
-		}
-		if !trusted {
-			g.logger.WarnContext(ctx, "audience does not trust client", "client_id", client.ID, "audience", req.Audience)
-			return nil, &oauth2.Error{Type: oauth2.InvalidTarget, Description: "Client can't request this audience.", Status: http.StatusBadRequest}
-		}
-		auth.Scopes = tokens.WithCrossClientScope(req.Scopes, req.Audience)
 	}
 
 	// RFC 8693 returns a single requested token plus issued_token_type, not the
@@ -112,8 +114,6 @@ func (g *tokenExchange) Authorize(ctx context.Context, req *Request, client stor
 		token, expiry, err = g.issuer.SignIDToken(ctx, auth, "", "")
 	case oauth2.TokenTypeAccess:
 		token, expiry, err = g.issuer.SignAccessToken(ctx, auth)
-	default:
-		return nil, &oauth2.Error{Type: oauth2.RequestNotSupported, Description: "Invalid requested_token_type.", Status: http.StatusBadRequest}
 	}
 	if err != nil {
 		g.logger.ErrorContext(ctx, "token exchange failed to create new token", "requested_token_type", reqType, "err", err)
@@ -135,4 +135,32 @@ func requestedTokenType(req *Request) string {
 		return req.RequestedTokenType
 	}
 	return oauth2.TokenTypeAccess
+}
+
+// audienceScopes applies the RFC 8693 Section 2.1 audience parameter, which may
+// be repeated. Each value names a target service for the issued token: either
+// the requesting client itself or a client that lists it as a trusted peer. A
+// foreign audience is expressed as a cross-client scope, so the token carries
+// azp as it does for any cross-client grant, and the same trusted-peer policy
+// applies. Section 2.2.2 names the refusal invalid_target.
+func (g *tokenExchange) audienceScopes(ctx context.Context, client storage.Client, audiences, scopes []string) ([]string, *oauth2.Error) {
+	for _, audience := range audiences {
+		if audience == "" {
+			return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "audience must not be empty.", Status: http.StatusBadRequest}
+		}
+		if audience == client.ID {
+			continue
+		}
+		trusted, err := tokens.CrossClientTrusted(ctx, g.storage, client.ID, audience)
+		if err != nil {
+			g.logger.ErrorContext(ctx, "error validating audience trust", "client_id", client.ID, "audience", audience, "err", err)
+			return nil, &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
+		}
+		if !trusted {
+			g.logger.WarnContext(ctx, "audience does not trust client", "client_id", client.ID, "audience", audience)
+			return nil, &oauth2.Error{Type: oauth2.InvalidTarget, Description: "Client can't request this audience.", Status: http.StatusBadRequest}
+		}
+		scopes = tokens.WithCrossClientScope(scopes, audience)
+	}
+	return scopes, nil
 }
