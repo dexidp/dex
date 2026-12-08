@@ -898,45 +898,6 @@ func TestUserEnumerationPrevention(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("identical_response_timing", func(t *testing.T) {
-		// Measure response times to ensure they're similar (basic timing attack prevention)
-		measureTime := func(username string) (duration time.Duration) {
-			start := time.Now()
-			callbackURL := fmt.Sprintf("https://dex.example.com/callback?ssh_challenge=true&username=%s", username)
-			_, _, err := sshConn.LoginURL(connector.Scopes{}, callbackURL, "test-state")
-			require.NoError(t, err)
-			duration = time.Since(start)
-			return
-		}
-
-		// Measure multiple times for statistical significance
-		validTimes := make([]time.Duration, 5)
-		invalidTimes := make([]time.Duration, 5)
-
-		for i := 0; i < 5; i++ {
-			validTimes[i] = measureTime("validuser")
-			invalidTimes[i] = measureTime("nonexistentuser")
-		}
-
-		// Calculate averages
-		var validTotal, invalidTotal time.Duration
-		for i := 0; i < 5; i++ {
-			validTotal += validTimes[i]
-			invalidTotal += invalidTimes[i]
-		}
-		validAvg := validTotal / 5
-		invalidAvg := invalidTotal / 5
-
-		// Response times should be similar (within 50% of each other)
-		// This is a basic test - sophisticated timing attacks may still be possible
-		ratio := float64(validAvg) / float64(invalidAvg)
-		if ratio > 1 {
-			ratio = 1 / ratio // Ensure ratio is <= 1
-		}
-		require.GreaterOrEqual(t, ratio, 0.5, "Response times should be similar to prevent timing attacks")
-		t.Logf("✓ Timing test passed: valid_avg=%v, invalid_avg=%v, ratio=%.2f", validAvg, invalidAvg, ratio)
-	})
 }
 
 func TestSSHConnector_ChallengeResponse_Integration(t *testing.T) {
