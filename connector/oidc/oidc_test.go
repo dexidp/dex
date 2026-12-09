@@ -627,6 +627,8 @@ func TestHandleCallbackAllowedGroups(t *testing.T) {
 		return tok
 	}
 
+	const notAllowed = `user "subvalue" is not in any of the required groups [admins]`
+
 	tests := []struct {
 		name                 string
 		insecureEnableGroups bool
@@ -645,19 +647,19 @@ func TestHandleCallbackAllowedGroups(t *testing.T) {
 			name:          "list set and flag unset denies a non-member",
 			allowedGroups: []string{"admins"},
 			token:         baseToken([]string{"developers"}),
-			expectError:   "user not a member of allowed groups",
+			expectError:   notAllowed,
 		},
 		{
 			name:          "list set and flag unset denies a missing claim",
 			allowedGroups: []string{"admins"},
 			token:         baseToken(nil),
-			expectError:   "user not a member of allowed groups",
+			expectError:   notAllowed,
 		},
 		{
 			name:          "list set and flag unset denies an empty claim",
 			allowedGroups: []string{"admins"},
 			token:         baseToken([]string{}),
-			expectError:   "user not a member of allowed groups",
+			expectError:   notAllowed,
 		},
 		{
 			name:                 "list set and flag set filters groups as before",
@@ -671,7 +673,7 @@ func TestHandleCallbackAllowedGroups(t *testing.T) {
 			insecureEnableGroups: true,
 			allowedGroups:        []string{"admins"},
 			token:                baseToken([]string{"developers"}),
-			expectError:          "user not a member of allowed groups",
+			expectError:          notAllowed,
 		},
 		{
 			name:         "list unset and flag unset passes no groups",
@@ -713,7 +715,10 @@ func TestHandleCallbackAllowedGroups(t *testing.T) {
 
 			identity, err := conn.HandleCallback(connector.Scopes{Groups: true}, nil, req)
 			if tc.expectError != "" {
-				require.ErrorContains(t, err, tc.expectError)
+				// The callback handler answers this error type with 403.
+				var groupsErr *connector.UserNotInRequiredGroupsError
+				require.ErrorAs(t, err, &groupsErr)
+				require.EqualError(t, err, tc.expectError)
 				return
 			}
 			require.NoError(t, err)
