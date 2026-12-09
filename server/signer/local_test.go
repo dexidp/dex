@@ -6,6 +6,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/json"
 	"log/slog"
 	"testing"
 	"time"
@@ -154,6 +155,28 @@ func TestLocalSignerSignAndValidate(t *testing.T) {
 			assert.Equal(t, payload, verified)
 		})
 	}
+}
+
+func TestLocalSignerMLDSAPublishedKey(t *testing.T) {
+	ls := newTestLocalSigner(t, LocalConfig{Algorithm: jose.MLDSA65}, nil, nil)
+	ctx := context.Background()
+	require.NoError(t, ls.rotator.rotate(false))
+
+	keys, err := ls.ValidationKeys(ctx)
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+
+	data, err := json.Marshal(keys[0])
+	require.NoError(t, err)
+	var jwk map[string]any
+	require.NoError(t, json.Unmarshal(data, &jwk))
+
+	// RFC 9964: alg and pub are REQUIRED for AKP keys and priv MUST NOT be
+	// present in public keys.
+	assert.Equal(t, "AKP", jwk["kty"])
+	assert.Equal(t, string(jose.MLDSA65), jwk["alg"])
+	assert.NotEmpty(t, jwk["pub"])
+	assert.NotContains(t, jwk, "priv")
 }
 
 func TestLocalSignerKeySizes(t *testing.T) {
