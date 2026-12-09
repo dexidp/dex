@@ -160,11 +160,26 @@ func (s *memStorage) CreatePassword(ctx context.Context, p storage.Password) (er
 	s.tx(func() {
 		if _, ok := s.passwords[lowerEmail]; ok {
 			err = storage.ErrAlreadyExists
-		} else {
-			s.passwords[lowerEmail] = p
+			return
 		}
+		if s.passwordUserIDInUse(p.UserID, lowerEmail) {
+			err = storage.ErrUserIDInUse
+			return
+		}
+		s.passwords[lowerEmail] = p
 	})
 	return
+}
+
+// passwordUserIDInUse reports whether a password other than the one stored
+// under email uses userID. It must be called inside s.tx.
+func (s *memStorage) passwordUserIDInUse(userID, email string) bool {
+	for key, p := range s.passwords {
+		if key != email && p.UserID == userID {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *memStorage) CreateOfflineSessions(ctx context.Context, o storage.OfflineSessions) (err error) {
@@ -569,9 +584,16 @@ func (s *memStorage) UpdatePassword(ctx context.Context, email string, updater f
 			err = storage.ErrNotFound
 			return
 		}
-		if req, err = updater(req); err == nil {
-			s.passwords[email] = req
+		updated, uerr := updater(req)
+		if uerr != nil {
+			err = uerr
+			return
 		}
+		if updated.UserID != req.UserID && s.passwordUserIDInUse(updated.UserID, email) {
+			err = storage.ErrUserIDInUse
+			return
+		}
+		s.passwords[email] = updated
 	})
 	return
 }
