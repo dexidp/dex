@@ -168,7 +168,11 @@ func (c *oauthConnector) HandleCallback(s connector.Scopes, _ []byte, r *http.Re
 	}
 
 	var userInfoResult map[string]interface{}
-	err = json.NewDecoder(userInfoResp.Body).Decode(&userInfoResult)
+	dec := json.NewDecoder(userInfoResp.Body)
+	// Keep numbers as written: as float64, an ID of 1000000 or more would
+	// come out in exponent form, and one above 2^53 would lose digits.
+	dec.UseNumber()
+	err = dec.Decode(&userInfoResult)
 	if err != nil {
 		return identity, fmt.Errorf("OAuth Connector: failed to parse userinfo: %v", err)
 	}
@@ -178,9 +182,11 @@ func (c *oauthConnector) HandleCallback(s connector.Scopes, _ []byte, r *http.Re
 		return identity, fmt.Errorf("OAuth Connector: not found %v claim", c.userIDKey)
 	}
 
-	switch userID.(type) {
-	case float64, int64, string:
-		identity.UserID = fmt.Sprintf("%v", userID)
+	switch userID := userID.(type) {
+	case string:
+		identity.UserID = userID
+	case json.Number:
+		identity.UserID = userID.String()
 	default:
 		return identity, fmt.Errorf("OAuth Connector: %v claim should be string or number, got %T", c.userIDKey, userID)
 	}

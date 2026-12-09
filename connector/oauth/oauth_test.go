@@ -169,31 +169,43 @@ func TestHandleCallBackForGroupsInToken(t *testing.T) {
 }
 
 func TestHandleCallbackForNumericUserID(t *testing.T) {
-	tokenClaims := map[string]interface{}{}
-
-	userInfoClaims := map[string]interface{}{
-		"name":               "test-name",
-		"user_id_key":        1000,
-		"user_name_key":      "test-username",
-		"preferred_username": "test-preferred-username",
-		"mail":               "mod_mail",
-		"has_verified_email": false,
+	tests := []struct {
+		userID     interface{}
+		expectedID string
+	}{
+		{userID: 1000, expectedID: "1000"},
+		{userID: 12345678, expectedID: "12345678"},
+		{userID: int64(9007199254740993), expectedID: "9007199254740993"},
 	}
+	for _, tc := range tests {
+		t.Run(tc.expectedID, func(t *testing.T) {
+			tokenClaims := map[string]interface{}{}
 
-	testServer := testSetup(t, tokenClaims, userInfoClaims)
-	defer testServer.Close()
+			userInfoClaims := map[string]interface{}{
+				"name":               "test-name",
+				"user_id_key":        tc.userID,
+				"user_name_key":      "test-username",
+				"preferred_username": "test-preferred-username",
+				"mail":               "mod_mail",
+				"has_verified_email": false,
+			}
 
-	conn := newConnector(t, testServer.URL)
-	req := newRequestWithAuthCode(t, testServer.URL, "TestHandleCallbackForNumericUserID")
+			testServer := testSetup(t, tokenClaims, userInfoClaims)
+			defer testServer.Close()
 
-	identity, err := conn.HandleCallback(connector.Scopes{Groups: true}, nil, req)
-	assert.Equal(t, err, nil)
+			conn := newConnector(t, testServer.URL)
+			req := newRequestWithAuthCode(t, testServer.URL, "TestHandleCallbackForNumericUserID")
 
-	assert.Equal(t, identity.UserID, "1000")
-	assert.Equal(t, identity.Username, "test-username")
-	assert.Equal(t, identity.PreferredUsername, "test-preferred-username")
-	assert.Equal(t, identity.Email, "mod_mail")
-	assert.Equal(t, identity.EmailVerified, false)
+			identity, err := conn.HandleCallback(connector.Scopes{Groups: true}, nil, req)
+			assert.Equal(t, err, nil)
+
+			assert.Equal(t, identity.UserID, tc.expectedID)
+			assert.Equal(t, identity.Username, "test-username")
+			assert.Equal(t, identity.PreferredUsername, "test-preferred-username")
+			assert.Equal(t, identity.Email, "mod_mail")
+			assert.Equal(t, identity.EmailVerified, false)
+		})
+	}
 }
 
 func testSetup(t *testing.T, tokenClaims map[string]interface{}, userInfoClaims map[string]interface{}) *httptest.Server {
