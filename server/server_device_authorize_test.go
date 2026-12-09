@@ -259,6 +259,26 @@ func TestVerifyCodeResponse(t *testing.T) {
 	}
 }
 
+// A Basic Authorization header that does not decode still marks a Basic auth
+// attempt, so the 401 carries the Basic challenge (RFC 6749 §5.2).
+func TestDeviceCodeMalformedBasicAuth(t *testing.T) {
+	httpServer, s := newTestServer(t, nil)
+	defer httpServer.Close()
+
+	req := httptest.NewRequest(http.MethodPost, s.issuerURL.AbsPath("/device/code"), strings.NewReader(""))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Authorization", "Basic not-valid-base64")
+	rr := httptest.NewRecorder()
+	s.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("expected status %d, got %d: %s", http.StatusUnauthorized, rr.Code, rr.Body)
+	}
+	if got, want := rr.Header().Get("WWW-Authenticate"), `Basic realm="dex"`; got != want {
+		t.Errorf("expected WWW-Authenticate %q, got %q", want, got)
+	}
+}
+
 func TestDeviceCodeClientAuthentication(t *testing.T) {
 	tests := []struct {
 		name         string
