@@ -420,13 +420,13 @@ func TestRefreshUpstreamRejection(t *testing.T) {
 			name:       "upstream rejects the client",
 			err:        fmt.Errorf("oidc: failed to get refresh token: %w", &xoauth2.RetrieveError{ErrorCode: "invalid_client"}),
 			wantStatus: http.StatusInternalServerError,
-			wantError:  "invalid_request",
+			wantError:  "server_error",
 		},
 		{
 			name:        "storage fails during rotation",
 			failStorage: true,
 			wantStatus:  http.StatusInternalServerError,
-			wantError:   "invalid_request",
+			wantError:   "server_error",
 		},
 	}
 
