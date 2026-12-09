@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/dexidp/dex/server/connectors"
 	"github.com/dexidp/dex/server/grants"
@@ -255,6 +256,23 @@ func writeDeviceCodeResponse(w http.ResponseWriter, resp *DeviceCodeResponse) {
 	json.NewEncoder(w).Encode(resp)
 }
 
+// normalizeUserCode turns what the user typed into the stored "XXXX-XXXX" form.
+// User codes are case-insensitive, and RFC 8628 §6.1 asks the server to ignore
+// the separator and whitespace, so "bcdf ghjk" and "BCDFGHJK" both match
+// "BCDF-GHJK".
+func normalizeUserCode(userCode string) string {
+	code := []rune(strings.Map(func(r rune) rune {
+		if r == '-' || unicode.IsSpace(r) {
+			return -1
+		}
+		return unicode.ToUpper(r)
+	}, userCode))
+	if len(code) != 8 {
+		return strings.ToUpper(userCode)
+	}
+	return string(code[:4]) + "-" + string(code[4:])
+}
+
 func (h *Handler) verifyUserCode(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		h.renderError(r, w, http.StatusBadRequest, "Requested resource does not exist.")
@@ -273,7 +291,7 @@ func (h *Handler) verifyUserCode(w http.ResponseWriter, r *http.Request) {
 		h.renderError(r, w, http.StatusBadRequest, "No user code received")
 		return
 	}
-	userCode = strings.ToUpper(userCode)
+	userCode = normalizeUserCode(userCode)
 
 	// Find the user code among the outstanding requests.
 	deviceRequest, err := h.Storage.GetDeviceRequest(ctx, userCode)
