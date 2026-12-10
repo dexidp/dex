@@ -299,6 +299,8 @@ type OAuth2 struct {
 	PKCE PKCE `json:"pkce"`
 	// TokenExchange configuration
 	TokenExchange TokenExchange `json:"tokenExchange"`
+	// List of additional scope prefixes to allow
+	AllowedScopePrefixes []string `json:"allowedScopePrefixes"`
 }
 
 // TokenExchange holds the token exchange (RFC 8693) configuration.
