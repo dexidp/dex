@@ -596,7 +596,7 @@ func runServe(options serveOptions) error {
 			return fmt.Errorf("invalid config: %v", err)
 		}
 
-		tlsConfig, err := newTLSReloader(logger, c.Web.TLSCert, c.Web.TLSKey, "", baseTLSConfig)
+		tlsConfig, err := newTLSReloader(logger, c.Web.TLSCert, c.Web.TLSKey, c.Web.TLSClientCA, baseTLSConfig)
 		if err != nil {
 			return fmt.Errorf("invalid config: get HTTP TLS: %v", err)
 		}
