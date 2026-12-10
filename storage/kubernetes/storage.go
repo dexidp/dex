@@ -116,7 +116,7 @@ func (c *Config) open(logger *slog.Logger, waitForResources bool) (*client, erro
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	logger.Info("creating custom Kubernetes resources")
+	logger.Info("initializing Kubernetes storage", "crdHandling", cli.crdHandling)
 	if !cli.registerCustomResources() {
 		if waitForResources {
 			cancel()
