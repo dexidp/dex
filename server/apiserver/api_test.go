@@ -640,6 +640,17 @@ func TestUpdateClientClearFields(t *testing.T) {
 		t.Errorf("expected logo URL cleared, got %q", got.Client.LogoUrl)
 	}
 
+	// The wire cannot tell a nil list from an empty one, so check storage:
+	// sso_shared_with must be an explicit empty slice (share with no one),
+	// not nil (fall back to the configured default).
+	stored, err := s.GetClient(ctx, clientID)
+	if err != nil {
+		t.Fatalf("failed to read the stored client: %v", err)
+	}
+	if stored.SSOSharedWith == nil {
+		t.Error("expected stored sso_shared_with to be an explicit empty list, got nil")
+	}
+
 	// A populated new_* field replaces the stored list and takes precedence
 	// over the plain field sent in the same request.
 	if _, err := client.UpdateClient(ctx, &api.UpdateClientReq{

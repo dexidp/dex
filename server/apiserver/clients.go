@@ -113,6 +113,13 @@ func (d dexAPI) UpdateClient(ctx context.Context, req *api.UpdateClientReq) (*ap
 		}
 		if req.NewSsoSharedWith != nil {
 			old.SSOSharedWith = req.NewSsoSharedWith.Values
+			// ssoSharedWith distinguishes nil (use the configured default)
+			// from an empty slice (share with no one), and proto3 never
+			// encodes an empty list: a present-but-empty new_sso_shared_with
+			// must store the latter.
+			if old.SSOSharedWith == nil {
+				old.SSOSharedWith = []string{}
+			}
 		} else if req.SsoSharedWith != nil {
 			old.SSOSharedWith = req.SsoSharedWith
 		}
