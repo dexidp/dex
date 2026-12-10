@@ -14,6 +14,7 @@ import (
 	"hash/fnv"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -217,7 +218,11 @@ func (cli *client) get(resource, name string, v interface{}) error {
 }
 
 func (cli *client) getURL(url string, v interface{}) error {
-	resp, err := cli.client.Get(url)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return fmt.Errorf("create get request: %v", err)
+	}
+	resp, err := cli.do(req)
 	if err != nil {
 		return err
 	}
@@ -268,7 +273,12 @@ func (cli *client) postResource(apiVersion, namespace, resource string, v interf
 	if err != nil {
 		return err
 	}
-	resp, err := cli.client.Post(url, "application/json", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("create post request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := cli.do(req)
 	if err != nil {
 		return err
 	}
@@ -319,7 +329,7 @@ func (cli *client) delete(resource, name string) error {
 	if err != nil {
 		return fmt.Errorf("create delete request: %v", err)
 	}
-	resp, err := cli.client.Do(req)
+	resp, err := cli.do(req)
 	if err != nil {
 		return fmt.Errorf("delete request: %v", err)
 	}
@@ -365,13 +375,75 @@ func (cli *client) put(resource, name string, v interface{}) error {
 
 	req.Header.Set("Content-Length", strconv.Itoa(len(body)))
 
-	resp, err := cli.client.Do(req)
+	resp, err := cli.do(req)
 	if err != nil {
 		return fmt.Errorf("patch request: %v", err)
 	}
 	defer closeResp(resp)
 
 	return checkHTTPErr(resp, http.StatusOK)
+}
+
+// throttleRetryBudget bounds the total pause before the retries of a request
+// that the API server throttled. It is a variable for tests.
+var throttleRetryBudget = 10 * time.Second
+
+// minThrottlePause is the first pause without Retry-After, and the least
+// budget worth another retry.
+const minThrottlePause = 100 * time.Millisecond
+
+// do sends the request and sends it again while the API server answers
+// 429 Too Many Requests, within throttleRetryBudget.
+//
+// The API server answers 429 before a handler runs: API Priority and Fairness,
+// the limit of requests in flight and a server shutting down refuse requests
+// this way, so a refused create or update has not been applied and can be sent
+// again. Each pause is the Retry-After of the answer, or 100ms doubling up to
+// 1.6s without one, plus up to half of it again at random, so replicas throttled
+// together do not come back together. A longer pause is cut to between half
+// and all of what is left of the budget: under a lasting overload, API
+// Priority and Fairness raises Retry-After up to 32s, and following it would
+// mean no retry at all. Once less than minThrottlePause of the budget is left,
+// the 429 is returned.
+func (cli *client) do(req *http.Request) (*http.Response, error) {
+	var paused time.Duration
+	for attempt := 0; ; attempt++ {
+		resp, err := cli.client.Do(req)
+		if err != nil || resp.StatusCode != http.StatusTooManyRequests {
+			return resp, err
+		}
+
+		left := throttleRetryBudget - paused
+		if left < minThrottlePause || (req.Body != nil && req.GetBody == nil) {
+			return resp, nil
+		}
+		pause := throttlePause(resp.Header.Get("Retry-After"), attempt)
+		if pause > left {
+			// Spread the cut pause too, between half and all of what is left.
+			pause = left/2 + time.Duration(rand.Int64N(int64(left/2)+1))
+		}
+		closeResp(resp)
+		time.Sleep(pause)
+		paused += pause
+
+		if req.GetBody != nil {
+			body, err := req.GetBody()
+			if err != nil {
+				return nil, fmt.Errorf("rewind request body: %v", err)
+			}
+			req.Body = body
+		}
+	}
+}
+
+// throttlePause returns the pause before retry number attempt of a throttled
+// request.
+func throttlePause(retryAfter string, attempt int) time.Duration {
+	base := minThrottlePause << min(attempt, 4) // 100ms to 1.6s
+	if seconds, err := strconv.Atoi(retryAfter); err == nil && seconds > 0 {
+		base = time.Duration(seconds) * time.Second
+	}
+	return base + time.Duration(rand.Int64N(int64(base/2)+1))
 }
 
 // Copied from https://github.com/gtank/cryptopasta
