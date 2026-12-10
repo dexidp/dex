@@ -811,18 +811,3 @@ enablePasswordDB: true
 		})
 	}
 }
-
-func TestUnmarshalConnectorRejectsInvalidConfig(t *testing.T) {
-	// An option that the connector can check without opening it is checked
-	// when the configuration is read, so that Dex does not start with the
-	// connector left closed.
-	raw := []byte(`{"type": "oidc", "id": "upstream", "name": "Upstream", "config": {"issuer": "https://issuer.example", "discoveryTimeout": "abc"}}`)
-	var conn Connector
-	err := json.Unmarshal(raw, &conn)
-	require.Error(t, err)
-	require.Contains(t, err.Error(), `invalid discoveryTimeout "abc"`)
-
-	raw = []byte(`{"type": "oidc", "id": "upstream", "name": "Upstream", "config": {"issuer": "https://issuer.example", "discoveryTimeout": "3s"}}`)
-	require.NoError(t, json.Unmarshal(raw, &conn))
-	require.Equal(t, "3s", conn.Config.(*oidc.Config).DiscoveryTimeout)
-}

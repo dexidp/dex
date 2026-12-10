@@ -51,10 +51,6 @@ type Config struct {
 	// the providers' discovery URL (.well-known/openid-configuration).
 	ProviderDiscoveryOverrides ProviderDiscoveryOverrides `json:"providerDiscoveryOverrides"`
 
-	// DiscoveryTimeout bounds the discovery request that the connector makes
-	// when it is opened, as a Go duration. Defaults to 10s.
-	DiscoveryTimeout string `json:"discoveryTimeout"`
-
 	// Causes client_secret to be passed as POST parameters instead of basic
 	// auth. This is specifically "NOT RECOMMENDED" by the OAuth2 RFC, but some
 	// providers require it.
@@ -162,31 +158,20 @@ func (o *ProviderDiscoveryOverrides) Empty() bool {
 // jwksFetchTimeout bounds a fetch of the issuer's signing keys.
 var jwksFetchTimeout = 5 * time.Second
 
-// defaultDiscoveryTimeout bounds the discovery request when the connector does
-// not set discoveryTimeout.
-const defaultDiscoveryTimeout = 10 * time.Second
-
-func (c *Config) discoveryTimeout() (time.Duration, error) {
-	if c.DiscoveryTimeout == "" {
-		return defaultDiscoveryTimeout, nil
-	}
-	d, err := time.ParseDuration(c.DiscoveryTimeout)
-	if err != nil || d <= 0 {
-		return 0, fmt.Errorf("invalid discoveryTimeout %q: expected a positive duration such as 10s", c.DiscoveryTimeout)
-	}
-	return d, nil
-}
-
-// Validate checks the options that do not need the provider. Dex calls it
-// when it reads the configuration.
-func (c *Config) Validate() error {
-	_, err := c.discoveryTimeout()
-	return err
-}
+// discoveryTimeout bounds provider discovery when the connector opens.
+const discoveryTimeout = 10 * time.Second
 
 func getProvider(ctx context.Context, issuer string, overrides ProviderDiscoveryOverrides) (*oidc.Provider, error) {
-	provider, err := oidc.NewProvider(ctx, issuer)
+	// The server opens connectors before serving requests. Bound the discovery
+	// request so an unresponsive issuer cannot hold up startup.
+	discoveryCtx, cancel := context.WithTimeout(ctx, discoveryTimeout)
+	defer cancel()
+
+	provider, err := oidc.NewProvider(discoveryCtx, issuer)
 	if err != nil {
+		if errors.Is(discoveryCtx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("provider discovery at %s did not complete within %s: %w", issuer, discoveryTimeout, err)
+		}
 		return nil, fmt.Errorf("failed to get provider: %w", err)
 	}
 
@@ -323,11 +308,6 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 		logger.Warn("allowedGroups is set without insecureEnableGroups: group membership will be checked, but groups will not be included in the identity", "connector_id", id)
 	}
 
-	discoveryTimeout, err := c.discoveryTimeout()
-	if err != nil {
-		return nil, err
-	}
-
 	httpClient, err := httpclient.NewHTTPClient(c.RootCAs, c.InsecureSkipVerify)
 	if err != nil {
 		return nil, err
@@ -338,19 +318,9 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 	if c.IssuerAlias != "" {
 		ctx = oidc.InsecureIssuerURLContext(ctx, c.IssuerAlias)
 	}
-	// The server opens the connectors one by one before it starts serving, so an
-	// issuer that accepts the connection and never answers would block the
-	// startup. The provider keeps only the HTTP client from the context, so the
-	// deadline bounds the discovery request and nothing the connector does later.
-	discoveryCtx, cancelDiscovery := context.WithTimeout(ctx, discoveryTimeout)
-	provider, err := getProvider(discoveryCtx, c.Issuer, c.ProviderDiscoveryOverrides)
-	timedOut := errors.Is(discoveryCtx.Err(), context.DeadlineExceeded)
-	cancelDiscovery()
+	provider, err := getProvider(ctx, c.Issuer, c.ProviderDiscoveryOverrides)
 	if err != nil {
 		cancel()
-		if timedOut {
-			return nil, fmt.Errorf("provider discovery at %s did not complete within %s: %w", c.Issuer, discoveryTimeout, err)
-		}
 		return nil, err
 	}
 	if !c.ProviderDiscoveryOverrides.Empty() {

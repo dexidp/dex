@@ -12,16 +12,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
 	"reflect"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
@@ -1664,78 +1663,28 @@ func TestTokenIdentityCanceled(t *testing.T) {
 	require.False(t, errors.As(err, &unavailableErr), "a canceled request is not an upstream outage: %v", err)
 }
 
-// silentIssuer accepts TCP connections and never answers them.
-func silentIssuer(t *testing.T) string {
-	t.Helper()
+type discoveryWaitTransport struct{}
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
+func (discoveryWaitTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	ctx := r.Context()
+	if _, ok := ctx.Deadline(); !ok {
+		return nil, errors.New("discovery request has no deadline")
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
 
-	var mu sync.Mutex
-	var conns []net.Conn
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			mu.Lock()
-			conns = append(conns, conn)
-			mu.Unlock()
-		}
-	}()
-	t.Cleanup(func() {
-		ln.Close()
-		mu.Lock()
-		defer mu.Unlock()
-		for _, conn := range conns {
-			conn.Close()
-		}
+func TestProviderDiscoveryTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const issuer = "https://issuer.example"
+		client := &http.Client{Transport: discoveryWaitTransport{}}
+		ctx := context.WithValue(t.Context(), oauth2.HTTPClient, client)
+		start := time.Now()
+
+		_, err := getProvider(ctx, issuer, ProviderDiscoveryOverrides{})
+
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorContains(t, err, "provider discovery at "+issuer+" did not complete within 10s")
+		require.Equal(t, 10*time.Second, time.Since(start))
 	})
-	return "http://" + ln.Addr().String()
-}
-
-func TestOpenBoundsProviderDiscovery(t *testing.T) {
-	issuer := silentIssuer(t)
-	c := Config{Issuer: issuer, DiscoveryTimeout: "200ms"}
-
-	start := time.Now()
-	_, err := c.Open("silent", slog.New(slog.DiscardHandler))
-	elapsed := time.Since(start)
-
-	require.ErrorContains(t, err, "provider discovery at "+issuer+" did not complete within 200ms")
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-	require.Less(t, elapsed, 5*time.Second, "Open must return once the discovery deadline passes")
-}
-
-func TestDiscoveryTimeout(t *testing.T) {
-	tests := []struct {
-		name    string
-		value   string
-		want    time.Duration
-		wantErr bool
-	}{
-		{name: "default", value: "", want: 10 * time.Second},
-		{name: "seconds", value: "3s", want: 3 * time.Second},
-		{name: "minutes and seconds", value: "1m30s", want: 90 * time.Second},
-		{name: "zero", value: "0s", wantErr: true},
-		{name: "negative", value: "-1s", wantErr: true},
-		{name: "no unit", value: "10", wantErr: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := (&Config{DiscoveryTimeout: tt.value}).discoveryTimeout()
-			if tt.wantErr {
-				require.ErrorContains(t, err, "invalid discoveryTimeout")
-				return
-			}
-			require.NoError(t, err)
-			require.Equal(t, tt.want, got)
-		})
-	}
-}
-
-func TestOpenRejectsInvalidDiscoveryTimeout(t *testing.T) {
-	_, err := (&Config{Issuer: "http://127.0.0.1:1", DiscoveryTimeout: "soon"}).Open("bad", slog.New(slog.DiscardHandler))
-	require.ErrorContains(t, err, `invalid discoveryTimeout "soon"`)
 }
