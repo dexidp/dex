@@ -118,5 +118,5 @@ func ExchangeAuthCode(ctx context.Context, s storage.Storage, conns *connectors.
 		return tokens.Authorization{}, false, &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
 	}
 
-	return auth, shouldIssueRefreshToken(conn, authCode.Scopes), nil
+	return auth, shouldIssueRefreshToken(conn, client, authCode.Scopes), nil
 }

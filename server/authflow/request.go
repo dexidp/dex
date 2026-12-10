@@ -323,6 +323,12 @@ func (h *Handler) parseAuthorizationRequest(r *http.Request) (*storage.AuthReque
 	if len(responseTypes) == 0 {
 		return nil, "", newredirectedAuthErr(oauth2.InvalidRequest, "No response_type provided")
 	}
+	if !oauth2.GrantTypesAllowed(client.GrantTypes, oauth2.AuthorizationGrantTypes(h.IssuerURL.IsDeviceCallback(redirectURI), responseTypes)) {
+		return nil, "", newredirectedAuthErr(oauth2.UnauthorizedClient, "Grant type is not allowed for this client.")
+	}
+	if !client.AllowsGrantType(oauth2.GrantTypeRefreshToken) {
+		scopes = slices.DeleteFunc(scopes, func(scope string) bool { return scope == tokens.ScopeOfflineAccess })
+	}
 
 	if rt.token && !rt.code && !rt.idToken {
 		// "token" can't be provided on its own.

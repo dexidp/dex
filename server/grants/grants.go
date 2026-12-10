@@ -231,6 +231,10 @@ func (h *Handler) dispatch(w http.ResponseWriter, r *http.Request, grantType str
 		if !ok {
 			return true
 		}
+		if !client.AllowsGrantType(grantType) {
+			h.writeError(ctx, w, &oauth2.Error{Type: oauth2.UnauthorizedClient, Description: "Grant type is not allowed for this client.", Status: http.StatusBadRequest})
+			return true
+		}
 	}
 
 	// 2. Validate the requested scopes.
@@ -375,13 +379,17 @@ func issueTokens(ctx context.Context, logger *slog.Logger, issuer *tokens.Issuer
 }
 
 // shouldIssueRefreshToken reports whether a refresh token should be issued: the
-// connector supports refresh, the connector permits the refresh_token grant, and
-// offline_access was requested. A refresh token is never mandatory (RFC 6749 §1.5).
-func shouldIssueRefreshToken(conn connectors.Connector, scopes []string) bool {
+// connector supports refresh, the connector and the client both permit the
+// refresh_token grant, and offline_access was requested. A refresh token is never
+// mandatory (RFC 6749 §1.5).
+func shouldIssueRefreshToken(conn connectors.Connector, client storage.Client, scopes []string) bool {
 	if _, ok := conn.Connector.(connector.RefreshConnector); !ok {
 		return false
 	}
 	if !connectors.GrantTypeAllowed(conn.GrantTypes, oauth2.GrantTypeRefreshToken) {
+		return false
+	}
+	if !client.AllowsGrantType(oauth2.GrantTypeRefreshToken) {
 		return false
 	}
 	return slices.Contains(scopes, tokens.ScopeOfflineAccess)
