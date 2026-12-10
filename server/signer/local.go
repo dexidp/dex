@@ -19,15 +19,18 @@ type LocalConfig struct {
 	// Algorithm defines the signing algorithm used for newly generated local keys.
 	// If the stored signing key uses a different algorithm when Dex starts, it is
 	// rotated right away so that the new algorithm takes effect on restart.
-	// Supported values are RS256 and ES256.
+	// Supported values are RS256 (default), RS384, RS512, ES256, ES384, ES512,
+	// ML-DSA-44, ML-DSA-65 and ML-DSA-87.
 	Algorithm jose.SignatureAlgorithm `json:"algorithm"`
 }
 
-func (c *LocalConfig) signingAlgorithm() (jose.SignatureAlgorithm, error) {
+// SigningAlgorithm returns the configured signing algorithm, RS256 if none is
+// set, or an error if the algorithm is not supported for local keys.
+func (c *LocalConfig) SigningAlgorithm() (jose.SignatureAlgorithm, error) {
 	if c.Algorithm == "" {
 		return jose.RS256, nil
 	}
-	if c.Algorithm == jose.RS256 || c.Algorithm == jose.ES256 {
+	if _, ok := localKeyGenerators[c.Algorithm]; ok {
 		return c.Algorithm, nil
 	}
 	return "", fmt.Errorf("unsupported local signer algorithm %q", c.Algorithm)
@@ -40,7 +43,7 @@ func (c *LocalConfig) Open(_ context.Context, s storage.Storage, idTokenValidFor
 		return nil, fmt.Errorf("invalid config value %q for local signer rotation period: %v", c.KeysRotationPeriod, err)
 	}
 
-	alg, err := c.signingAlgorithm()
+	alg, err := c.SigningAlgorithm()
 	if err != nil {
 		return nil, fmt.Errorf("invalid config value %q for local signer algorithm: %v", c.Algorithm, err)
 	}

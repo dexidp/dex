@@ -6,6 +6,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/json"
 	"log/slog"
 	"testing"
 	"time"
@@ -97,6 +98,11 @@ func TestLocalSignerAlgorithm(t *testing.T) {
 			cfg:  LocalConfig{KeysRotationPeriod: time.Hour.String(), Algorithm: jose.ES256},
 			want: jose.ES256,
 		},
+		{
+			name: "ML-DSA-65 before first rotation",
+			cfg:  LocalConfig{KeysRotationPeriod: time.Hour.String(), Algorithm: jose.MLDSA65},
+			want: jose.MLDSA65,
+		},
 	}
 
 	for _, tt := range tests {
@@ -111,26 +117,19 @@ func TestLocalSignerAlgorithm(t *testing.T) {
 }
 
 func TestLocalSignerSignAndValidate(t *testing.T) {
-	tests := []struct {
-		name string
-		cfg  LocalConfig
-		want jose.SignatureAlgorithm
-	}{
-		{
-			name: "RS256",
-			cfg:  LocalConfig{KeysRotationPeriod: time.Hour.String()},
-			want: jose.RS256,
-		},
-		{
-			name: "ES256",
-			cfg:  LocalConfig{KeysRotationPeriod: time.Hour.String(), Algorithm: jose.ES256},
-			want: jose.ES256,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ls := newTestLocalSigner(t, tt.cfg, nil, nil)
+	// An empty algorithm selects the RS256 default.
+	for _, alg := range []jose.SignatureAlgorithm{
+		"",
+		jose.RS256, jose.RS384, jose.RS512,
+		jose.ES256, jose.ES384, jose.ES512,
+		jose.MLDSA44, jose.MLDSA65, jose.MLDSA87,
+	} {
+		want := alg
+		if want == "" {
+			want = jose.RS256
+		}
+		t.Run("algorithm="+string(alg), func(t *testing.T) {
+			ls := newTestLocalSigner(t, LocalConfig{Algorithm: alg}, nil, nil)
 			ctx := context.Background()
 
 			require.NoError(t, ls.rotator.rotate(false))
@@ -143,15 +142,77 @@ func TestLocalSignerSignAndValidate(t *testing.T) {
 			keys, err := ls.ValidationKeys(ctx)
 			require.NoError(t, err)
 			require.Len(t, keys, 1)
-			assert.Equal(t, string(tt.want), keys[0].Algorithm)
+			assert.Equal(t, string(want), keys[0].Algorithm)
 
-			alg, err := ls.Algorithm(ctx)
+			got, err := ls.Algorithm(ctx)
 			require.NoError(t, err)
-			assert.Equal(t, tt.want, alg)
+			assert.Equal(t, want, got)
 
-			requireVerifiedByAnyKey(t, signed, tt.want, keys, payload)
+			requireVerifiedByAnyKey(t, signed, want, keys, payload)
+
+			verified, err := (&KeySet{Signer: ls}).VerifySignature(ctx, signed)
+			require.NoError(t, err)
+			assert.Equal(t, payload, verified)
 		})
 	}
+}
+
+func TestLocalSignerMLDSAPublishedKey(t *testing.T) {
+	ls := newTestLocalSigner(t, LocalConfig{Algorithm: jose.MLDSA65}, nil, nil)
+	ctx := context.Background()
+	require.NoError(t, ls.rotator.rotate(false))
+
+	keys, err := ls.ValidationKeys(ctx)
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+
+	data, err := json.Marshal(keys[0])
+	require.NoError(t, err)
+	var jwk map[string]any
+	require.NoError(t, json.Unmarshal(data, &jwk))
+
+	// RFC 9964: alg and pub are REQUIRED for AKP keys and priv MUST NOT be
+	// present in public keys.
+	assert.Equal(t, "AKP", jwk["kty"])
+	assert.Equal(t, string(jose.MLDSA65), jwk["alg"])
+	assert.NotEmpty(t, jwk["pub"])
+	assert.NotContains(t, jwk, "priv")
+}
+
+func TestLocalSignerKeySizes(t *testing.T) {
+	tests := []struct {
+		alg  jose.SignatureAlgorithm
+		want int
+	}{
+		{jose.RS256, 2048},
+		{jose.RS384, 3072},
+		{jose.RS512, 4096},
+		{jose.ES256, 256},
+		{jose.ES384, 384},
+		{jose.ES512, 521},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.alg), func(t *testing.T) {
+			ls := newTestLocalSigner(t, LocalConfig{Algorithm: tt.alg}, nil, nil)
+			key, err := ls.rotator.strategy.key()
+			require.NoError(t, err)
+
+			switch key := key.(type) {
+			case *rsa.PrivateKey:
+				assert.Equal(t, tt.want, key.N.BitLen())
+			case *ecdsa.PrivateKey:
+				assert.Equal(t, tt.want, key.Curve.Params().BitSize)
+			default:
+				t.Fatalf("unexpected key type %T", key)
+			}
+		})
+	}
+}
+
+func TestLocalSignerUnsupportedAlgorithm(t *testing.T) {
+	cfg := LocalConfig{KeysRotationPeriod: time.Hour.String(), Algorithm: jose.PS256}
+	_, err := cfg.Open(context.Background(), memory.New(slog.New(slog.DiscardHandler)), time.Hour, time.Now, slog.New(slog.DiscardHandler))
+	require.ErrorContains(t, err, `unsupported local signer algorithm "PS256"`)
 }
 
 func TestLocalSignerSignWithType(t *testing.T) {

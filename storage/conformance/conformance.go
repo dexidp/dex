@@ -2,7 +2,7 @@
 package conformance
 
 import (
-	"crypto/ecdsa"
+	"crypto/mldsa"
 	"reflect"
 	"sort"
 	"testing"
@@ -91,23 +91,10 @@ func mustBeErrAlreadyExists(t *testing.T, kind string, err error) {
 	}
 }
 
-func isES256JWK(jwk *jose.JSONWebKey) bool {
-	if jwk == nil {
-		return false
-	}
-
-	switch jwk.Key.(type) {
-	case *ecdsa.PrivateKey, *ecdsa.PublicKey:
-		return jose.SignatureAlgorithm(jwk.Algorithm) == jose.ES256
-	default:
-		return false
-	}
-}
-
 func requireSigningKeyRoundTripUsable(t *testing.T, keys storage.Keys) {
 	t.Helper()
 
-	if !isES256JWK(keys.SigningKey) {
+	if keys.SigningKey == nil || keys.SigningKey.Algorithm == "" {
 		return
 	}
 	require.NotNil(t, keys.SigningKeyPub)
@@ -866,6 +853,11 @@ func testKeysCRUD(t *testing.T, s storage.Storage) {
 	// Postgres isn't as accurate with nano seconds as we'd like
 	n := time.Now().UTC().Round(time.Second)
 
+	mldsaKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	require.NoError(t, err)
+	mldsaPriv := &jose.JSONWebKey{Key: mldsaKey, KeyID: "mldsa", Algorithm: string(jose.MLDSA65), Use: "sig"}
+	mldsaPub := &jose.JSONWebKey{Key: mldsaKey.PublicKey(), KeyID: "mldsa", Algorithm: string(jose.MLDSA65), Use: "sig"}
+
 	tests := []struct {
 		name string
 		keys storage.Keys
@@ -884,6 +876,20 @@ func testKeysCRUD(t *testing.T, s storage.Storage) {
 				SigningKey:    jsonWebKeys[5].Private,
 				SigningKeyPub: jsonWebKeys[5].Public,
 				NextRotation:  n.Add(time.Hour),
+			},
+		},
+		{
+			name: "ml-dsa signing key",
+			keys: storage.Keys{
+				SigningKey:    mldsaPriv,
+				SigningKeyPub: mldsaPub,
+				NextRotation:  n.Add(time.Hour),
+				VerificationKeys: []storage.VerificationKey{
+					{
+						PublicKey: jsonWebKeys[5].Public,
+						Expiry:    n.Add(2 * time.Hour),
+					},
+				},
 			},
 		},
 		{
