@@ -596,7 +596,7 @@ func runServe(options serveOptions) error {
 			return fmt.Errorf("invalid config: %v", err)
 		}
 
-		tlsConfig, err := newTLSReloader(logger, c.Web.TLSCert, c.Web.TLSKey, "", baseTLSConfig)
+		tlsConfig, err := newWebTLSConfig(logger, c.Web, baseTLSConfig)
 		if err != nil {
 			return fmt.Errorf("invalid config: get HTTP TLS: %v", err)
 		}
@@ -666,6 +666,11 @@ func runServe(options serveOptions) error {
 		logger.Info("shutdown now", "err", err)
 	}
 	return nil
+}
+
+// newWebTLSConfig returns the reloading TLS config for the web HTTPS endpoint.
+func newWebTLSConfig(logger *slog.Logger, web Web, baseConfig *tls.Config) (*tls.Config, error) {
+	return newTLSReloader(logger, web.TLSCert, web.TLSKey, web.TLSClientCA, baseConfig)
 }
 
 // applyWebTLSPreferences sets the cipher suites and curve preferences configured in web on cfg.
