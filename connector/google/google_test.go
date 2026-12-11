@@ -401,6 +401,9 @@ func TestPromptTypeConfig(t *testing.T) {
 		name                    string
 		promptType              *string
 		expectedPromptTypeValue string
+		// wantPromptWithoutOffline is the prompt sent when offline access
+		// isn't requested, or nil when no prompt parameter is sent.
+		wantPromptWithoutOffline *string
 	}{
 		{
 			name:                    "prompt type is nil",
@@ -413,9 +416,10 @@ func TestPromptTypeConfig(t *testing.T) {
 			expectedPromptTypeValue: "",
 		},
 		{
-			name:                    "prompt type is set",
-			promptType:              &promptTypeLogin,
-			expectedPromptTypeValue: "login",
+			name:                     "prompt type is set",
+			promptType:               &promptTypeLogin,
+			expectedPromptTypeValue:  "login",
+			wantPromptWithoutOffline: &promptTypeLogin,
 		},
 	}
 
@@ -448,6 +452,17 @@ func TestPromptTypeConfig(t *testing.T) {
 			assert.Nil(t, err)
 
 			assert.Equal(t, test.expectedPromptTypeValue, urlp.Query().Get("prompt"))
+
+			loginURL, _, err = conn.LoginURL(connector.Scopes{}, ts.URL+"/callback", "state")
+			require.NoError(t, err)
+			urlp, err = url.Parse(loginURL)
+			require.NoError(t, err)
+			prompt, sent := urlp.Query()["prompt"]
+			if test.wantPromptWithoutOffline == nil {
+				assert.False(t, sent, "prompt sent without offline access: %v", prompt)
+			} else {
+				assert.Equal(t, []string{*test.wantPromptWithoutOffline}, prompt)
+			}
 		})
 	}
 }

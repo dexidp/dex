@@ -61,8 +61,9 @@ type Config struct {
 	// If this field is true, fetch direct group membership and transitive group membership
 	FetchTransitiveGroupMembership bool `json:"fetchTransitiveGroupMembership"`
 
-	// Optional value for the prompt parameter, defaults to consent when offline_access
-	// scope is requested
+	// Optional value for the prompt parameter. When set, it is sent on every
+	// login. When unset, prompt=consent is sent only when offline_access is
+	// requested, so that Google returns a refresh token.
 	PromptType *string `json:"promptType"`
 }
 
@@ -114,7 +115,8 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 	}
 
 	promptType := "consent"
-	if c.PromptType != nil {
+	promptTypeSet := c.PromptType != nil
+	if promptTypeSet {
 		promptType = *c.PromptType
 	}
 
@@ -140,6 +142,7 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 		fetchTransitiveGroupMembership: c.FetchTransitiveGroupMembership,
 		adminSrv:                       adminSrv,
 		promptType:                     promptType,
+		promptTypeSet:                  promptTypeSet,
 	}, nil
 }
 
@@ -161,6 +164,9 @@ type googleConnector struct {
 	fetchTransitiveGroupMembership bool
 	adminSrv                       map[string]*admin.Service
 	promptType                     string
+	// promptTypeSet reports whether promptType was configured, in which case
+	// it is sent even when offline access isn't requested.
+	promptTypeSet bool
 }
 
 func (c *googleConnector) Close() error {
@@ -183,7 +189,10 @@ func (c *googleConnector) LoginURL(s connector.Scopes, callbackURL, state string
 	}
 
 	if s.OfflineAccess {
-		opts = append(opts, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", c.promptType))
+		opts = append(opts, oauth2.AccessTypeOffline)
+	}
+	if c.promptType != "" && (s.OfflineAccess || c.promptTypeSet) {
+		opts = append(opts, oauth2.SetAuthURLParam("prompt", c.promptType))
 	}
 
 	return c.oauth2Config.AuthCodeURL(state, opts...), nil, nil
