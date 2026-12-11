@@ -3,6 +3,7 @@ package tokens
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/json"
 	"log/slog"
 	"net/url"
 	"testing"
@@ -111,4 +112,31 @@ func TestIssuerTokenTypes(t *testing.T) {
 	require.NoError(t, err)
 	_, ok = headerType(ts.AccessToken)
 	require.False(t, ok, "another client's access token has a typ")
+}
+
+// TestIssuerAccessTokenOmitsAtHash checks that access tokens carry no at_hash:
+// the claim is defined for ID tokens only, and the value an access token's
+// at_hash would hash is never handed out, so nobody can verify it. The ID
+// token's at_hash still verifies against the access token.
+func TestIssuerAccessTokenOmitsAtHash(t *testing.T) {
+	claims := func(token string) map[string]any {
+		jws, err := jose.ParseSigned(token, []jose.SignatureAlgorithm{jose.RS256})
+		require.NoError(t, err)
+		payload := jws.UnsafePayloadWithoutVerification()
+		var c map[string]any
+		require.NoError(t, json.Unmarshal(payload, &c))
+		return c
+	}
+
+	iss, _ := newTestIssuer(t)
+	ts, err := iss.Issue(t.Context(), testAuthorization(), "", false)
+	require.NoError(t, err)
+
+	accessClaims := claims(ts.AccessToken)
+	require.NotContains(t, accessClaims, "at_hash", "access token carries an unverifiable at_hash")
+	require.NotEmpty(t, accessClaims["jti"], "access token uniqueness comes from jti")
+
+	wantAtHash, err := AccessTokenHash(jose.RS256, ts.AccessToken)
+	require.NoError(t, err)
+	require.Equal(t, wantAtHash, claims(ts.IDToken)["at_hash"], "ID token at_hash must verify against the access token")
 }
