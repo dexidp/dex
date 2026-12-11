@@ -337,11 +337,14 @@ func relativeURL(serverPath, reqPath, assetPath string) string {
 	// Remove common prefix of request path with server path
 	_, req = stripCommonParts(server, req)
 
-	// When the request is at the server root (e.g., reqPath == "/dex"),
-	// the browser treats the last path segment as a file, not a directory.
-	// Prepend the server path so relative URLs resolve correctly.
+	// When the request is at the server root (e.g., reqPath == "/dex"), the
+	// browser treats the last path segment as a file, not a directory, so it
+	// resolves relative references against the parent of that segment. Stepping
+	// back into that one segment is enough: prepending the whole server path
+	// repeats everything above it, which under "/dex/idp" asked the browser for
+	// "/dex/dex/idp/static/main.css".
 	if len(req) == 0 && len(server) > 0 {
-		asset = append(server, asset...)
+		asset = append([]string{server[len(server)-1]}, asset...)
 	}
 
 	// Remove common prefix of request path with asset path
