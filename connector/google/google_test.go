@@ -395,6 +395,78 @@ func TestGCEWorkloadIdentity(t *testing.T) {
 	}
 }
 
+func TestHostedDomains(t *testing.T) {
+	tests := []struct {
+		name              string
+		hostedDomains     []string
+		onlyHostedDomains bool
+		wantHint          string
+		allowed           []string
+		denied            []string
+	}{
+		{
+			name:    "no restriction",
+			allowed: []string{"", "dexidp.com"},
+		},
+		{
+			name:          "single hosted domain",
+			hostedDomains: []string{"dexidp.com"},
+			wantHint:      "dexidp.com",
+			allowed:       []string{"dexidp.com"},
+			denied:        []string{"", "example.com"},
+		},
+		{
+			name:          "multiple hosted domains",
+			hostedDomains: []string{"dexidp.com", "example.com"},
+			wantHint:      "*",
+			allowed:       []string{"dexidp.com", "example.com"},
+			denied:        []string{"", "example.org"},
+		},
+		{
+			name:              "only hosted domains",
+			onlyHostedDomains: true,
+			wantHint:          "*",
+			allowed:           []string{"dexidp.com", "example.com"},
+			denied:            []string{""},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			conn := &googleConnector{
+				redirectURI:       "https://dex.example.com/callback",
+				oauth2Config:      &oauth2.Config{},
+				hostedDomains:     tt.hostedDomains,
+				onlyHostedDomains: tt.onlyHostedDomains,
+			}
+
+			loginURL, _, err := conn.LoginURL(connector.Scopes{}, conn.redirectURI, "state")
+			require.NoError(t, err)
+			u, err := url.Parse(loginURL)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantHint, u.Query().Get("hd"))
+
+			for _, hd := range tt.allowed {
+				assert.NoError(t, conn.checkHostedDomain(hd), "hd %q", hd)
+			}
+			for _, hd := range tt.denied {
+				assert.Error(t, conn.checkHostedDomain(hd), "hd %q", hd)
+			}
+		})
+	}
+}
+
+func TestOnlyHostedDomainsConflictsWithHostedDomains(t *testing.T) {
+	_, err := newConnector(&Config{
+		ClientID:          "testClient",
+		ClientSecret:      "testSecret",
+		RedirectURI:       "https://dex.example.com/callback",
+		HostedDomains:     []string{"dexidp.com"},
+		OnlyHostedDomains: true,
+	})
+	require.EqualError(t, err, "can't set both hostedDomains and onlyHostedDomains")
+}
+
 func TestPromptTypeConfig(t *testing.T) {
 	promptTypeLogin := "login"
 	cases := []struct {
