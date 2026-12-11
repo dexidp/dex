@@ -235,6 +235,7 @@ func (h *Handler) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
 
 	// Issue a code only to a client that can complete the flow.
 	if _, oerr := grants.AuthenticateClient(r.Context(), h.Storage, h.Logger, req.clientID, req.clientSecret); oerr != nil {
+		grants.SetClientChallenge(w, r, oerr)
 		h.writeFlowError(r, w, oauth2FlowError(oerr))
 		return
 	}

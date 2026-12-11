@@ -156,6 +156,9 @@ func TestHandleClientCredentials(t *testing.T) {
 			s.ServeHTTP(rr, req)
 
 			require.Equal(t, tc.wantCode, rr.Code)
+			if tc.wantCode == http.StatusUnauthorized {
+				require.Equal(t, `Basic realm="dex"`, rr.Header().Get("WWW-Authenticate"))
+			}
 
 			if tc.wantCode == 200 {
 				var resp struct {

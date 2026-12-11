@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/dexidp/dex/server/oauth2"
 	"github.com/dexidp/dex/storage"
@@ -52,4 +53,21 @@ func AuthenticateClient(ctx context.Context, s storage.Storage, logger *slog.Log
 	}
 
 	return client, nil
+}
+
+// SetClientChallenge sets the WWW-Authenticate header that RFC 6749 §5.2
+// requires on a 401 invalid_client response to a client that authenticated
+// with the Authorization header. The challenge names the Basic scheme, the
+// only one ClientCredentials reads from that header.
+//
+// It checks the scheme of the header rather than calling r.BasicAuth, so a
+// malformed Basic header (one that does not decode) also gets the challenge.
+func SetClientChallenge(w http.ResponseWriter, r *http.Request, oerr *oauth2.Error) {
+	if oerr.Type != oauth2.InvalidClient || oerr.Status != http.StatusUnauthorized {
+		return
+	}
+	scheme, _, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+	if strings.EqualFold(scheme, "Basic") {
+		w.Header().Set("WWW-Authenticate", `Basic realm="dex"`)
+	}
 }
