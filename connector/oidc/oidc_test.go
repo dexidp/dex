@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
@@ -1660,4 +1661,30 @@ func TestTokenIdentityCanceled(t *testing.T) {
 	require.Error(t, err)
 	var unavailableErr *connector.UpstreamUnavailableError
 	require.False(t, errors.As(err, &unavailableErr), "a canceled request is not an upstream outage: %v", err)
+}
+
+type discoveryWaitTransport struct{}
+
+func (discoveryWaitTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	ctx := r.Context()
+	if _, ok := ctx.Deadline(); !ok {
+		return nil, errors.New("discovery request has no deadline")
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestProviderDiscoveryTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const issuer = "https://issuer.example"
+		client := &http.Client{Transport: discoveryWaitTransport{}}
+		ctx := context.WithValue(t.Context(), oauth2.HTTPClient, client)
+		start := time.Now()
+
+		_, err := getProvider(ctx, issuer, ProviderDiscoveryOverrides{})
+
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorContains(t, err, "provider discovery at "+issuer+" did not complete within 30s")
+		require.Equal(t, 30*time.Second, time.Since(start))
+	})
 }
