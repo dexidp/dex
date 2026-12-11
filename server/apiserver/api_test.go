@@ -537,6 +537,138 @@ func TestUpdateClient(t *testing.T) {
 	}
 }
 
+func TestUpdateClientClearFields(t *testing.T) {
+	logger := newLogger(t)
+	s := memory.New(logger)
+
+	client := newAPI(t, s, logger)
+	defer client.Close()
+
+	ctx := t.Context()
+
+	clientID := "clear-fields"
+
+	resp, err := client.CreateClient(ctx, &api.CreateClientReq{
+		Client: &api.Client{
+			Id:                     clientID,
+			Secret:                 "secret",
+			RedirectUris:           []string{"https://redirect"},
+			TrustedPeers:           []string{"peer"},
+			Public:                 true,
+			Name:                   "clear-fields",
+			LogoUrl:                "https://logo",
+			AllowedConnectors:      []string{"conn"},
+			SsoSharedWith:          []string{"other-client"},
+			PostLogoutRedirectUris: []string{"https://out"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("unable to create the client: %v", err)
+	}
+	if resp.Client == nil {
+		t.Fatal("no client created")
+	}
+
+	// A request that does not mention the new_* fields must leave the stored
+	// lists alone: the plain fields keep their partial-update semantics.
+	if _, err := client.UpdateClient(ctx, &api.UpdateClientReq{
+		Id:   clientID,
+		Name: "renamed",
+	}); err != nil {
+		t.Fatalf("failed to update the client name: %v", err)
+	}
+	got, err := client.GetClient(ctx, &api.GetClientReq{Id: clientID})
+	if err != nil {
+		t.Fatalf("failed to get the client: %v", err)
+	}
+	if got.Client.Name != "renamed" {
+		t.Errorf("expected stored client name %q, got %q", "renamed", got.Client.Name)
+	}
+	if !slices.Equal(got.Client.RedirectUris, []string{"https://redirect"}) {
+		t.Errorf("expected redirect URIs preserved, got %v", got.Client.RedirectUris)
+	}
+	if !slices.Equal(got.Client.TrustedPeers, []string{"peer"}) {
+		t.Errorf("expected trusted peers preserved, got %v", got.Client.TrustedPeers)
+	}
+	if !slices.Equal(got.Client.AllowedConnectors, []string{"conn"}) {
+		t.Errorf("expected allowed connectors preserved, got %v", got.Client.AllowedConnectors)
+	}
+	if !slices.Equal(got.Client.SsoSharedWith, []string{"other-client"}) {
+		t.Errorf("expected sso_shared_with preserved, got %v", got.Client.SsoSharedWith)
+	}
+	if !slices.Equal(got.Client.PostLogoutRedirectUris, []string{"https://out"}) {
+		t.Errorf("expected post-logout redirect URIs preserved, got %v", got.Client.PostLogoutRedirectUris)
+	}
+	if got.Client.LogoUrl != "https://logo" {
+		t.Errorf("expected logo URL preserved, got %q", got.Client.LogoUrl)
+	}
+
+	// Sending the new_* fields as empty clears the corresponding stored
+	// fields, which the plain repeated fields cannot express.
+	emptyLogo := ""
+	if _, err := client.UpdateClient(ctx, &api.UpdateClientReq{
+		Id:                        clientID,
+		NewRedirectUris:           &api.StringList{},
+		NewTrustedPeers:           &api.StringList{},
+		NewAllowedConnectors:      &api.StringList{},
+		NewSsoSharedWith:          &api.StringList{},
+		NewPostLogoutRedirectUris: &api.StringList{},
+		NewLogoUrl:                &emptyLogo,
+	}); err != nil {
+		t.Fatalf("failed to clear client fields: %v", err)
+	}
+	got, err = client.GetClient(ctx, &api.GetClientReq{Id: clientID})
+	if err != nil {
+		t.Fatalf("failed to get the client: %v", err)
+	}
+	if len(got.Client.RedirectUris) != 0 {
+		t.Errorf("expected redirect URIs cleared, got %v", got.Client.RedirectUris)
+	}
+	if len(got.Client.TrustedPeers) != 0 {
+		t.Errorf("expected trusted peers cleared, got %v", got.Client.TrustedPeers)
+	}
+	if len(got.Client.AllowedConnectors) != 0 {
+		t.Errorf("expected allowed connectors cleared, got %v", got.Client.AllowedConnectors)
+	}
+	if len(got.Client.SsoSharedWith) != 0 {
+		t.Errorf("expected sso_shared_with cleared, got %v", got.Client.SsoSharedWith)
+	}
+	if len(got.Client.PostLogoutRedirectUris) != 0 {
+		t.Errorf("expected post-logout redirect URIs cleared, got %v", got.Client.PostLogoutRedirectUris)
+	}
+	if got.Client.LogoUrl != "" {
+		t.Errorf("expected logo URL cleared, got %q", got.Client.LogoUrl)
+	}
+
+	// The wire cannot tell a nil list from an empty one, so check storage:
+	// sso_shared_with must be an explicit empty slice (share with no one),
+	// not nil (fall back to the configured default).
+	stored, err := s.GetClient(ctx, clientID)
+	if err != nil {
+		t.Fatalf("failed to read the stored client: %v", err)
+	}
+	if stored.SSOSharedWith == nil {
+		t.Error("expected stored sso_shared_with to be an explicit empty list, got nil")
+	}
+
+	// A populated new_* field replaces the stored list and takes precedence
+	// over the plain field sent in the same request.
+	if _, err := client.UpdateClient(ctx, &api.UpdateClientReq{
+		Id:              clientID,
+		RedirectUris:    []string{"https://ignored"},
+		NewRedirectUris: &api.StringList{Values: []string{"https://new"}},
+	}); err != nil {
+		t.Fatalf("failed to replace redirect URIs: %v", err)
+	}
+	got, err = client.GetClient(ctx, &api.GetClientReq{Id: clientID})
+	if err != nil {
+		t.Fatalf("failed to get the client: %v", err)
+	}
+	if !slices.Equal(got.Client.RedirectUris, []string{"https://new"}) {
+		t.Errorf("expected redirect URIs [https://new], got %v", got.Client.RedirectUris)
+	}
+}
+
 func TestCreateConnector(t *testing.T) {
 	t.Setenv("DEX_API_CONNECTORS_CRUD", "true")
 
