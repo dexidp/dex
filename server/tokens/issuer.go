@@ -89,15 +89,16 @@ func (i *Issuer) IssueResponse(ctx context.Context, auth Authorization, code str
 }
 
 // SignAccessToken mints an opaque-looking JWT access token. Dex's access token
-// carries ID token claims bound to a random value, so each access token is
-// unique. For a client in TypedAccessTokenClients it is typed at+jwt, so it
-// is not accepted where an ID token is required.
+// carries ID token claims; the jti claim already makes each one unique, and
+// at_hash is defined for ID tokens only, so the token is minted without it.
+// For a client in TypedAccessTokenClients it is typed at+jwt, so it is not
+// accepted where an ID token is required.
 func (i *Issuer) SignAccessToken(ctx context.Context, auth Authorization) (string, time.Time, error) {
 	typ := ""
 	if i.TypedAccessTokenClients[auth.Client.ID] {
 		typ = signer.TypeAccessToken
 	}
-	return i.signToken(ctx, auth, storage.NewID(), "", typ)
+	return i.signToken(ctx, auth, "", "", typ)
 }
 
 // SignIDToken mints an ID token. accessToken/code, when set, contribute
