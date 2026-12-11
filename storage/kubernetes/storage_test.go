@@ -106,6 +106,38 @@ func TestInvalidNameNotFound(t *testing.T) {
 	require.ErrorIs(t, err, storage.ErrNotFound)
 }
 
+// The storage health check passes while the API server throttles the requests
+// of Dex, and fails on any other error status.
+func TestHealthCheckThrottled(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		wantErr bool
+	}{
+		{name: "throttled", status: http.StatusTooManyRequests},
+		{name: "server error", status: http.StatusInternalServerError, wantErr: true},
+		{name: "forbidden", status: http.StatusForbidden, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.status)
+			}))
+			t.Cleanup(server.Close)
+			cli := &client{client: server.Client(), baseURL: server.URL, apiVersion: "dex.coreos.com/v1", namespace: "default"}
+
+			details, err := storage.NewCustomHealthCheckFunc(cli, time.Now)(t.Context())
+			if tt.wantErr {
+				require.Error(t, err)
+				require.Nil(t, details)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, details)
+		})
+	}
+}
+
 func TestURLFor(t *testing.T) {
 	tests := []struct {
 		apiVersion, namespace, resource, name string
