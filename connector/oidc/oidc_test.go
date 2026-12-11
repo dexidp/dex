@@ -1684,7 +1684,7 @@ func TestProviderDiscoveryTimeout(t *testing.T) {
 		_, err := getProvider(ctx, issuer, ProviderDiscoveryOverrides{})
 
 		require.ErrorIs(t, err, context.DeadlineExceeded)
-		require.ErrorContains(t, err, "provider discovery at "+issuer+" did not complete within 10s")
-		require.Equal(t, 10*time.Second, time.Since(start))
+		require.ErrorContains(t, err, "provider discovery at "+issuer+" did not complete within 30s")
+		require.Equal(t, 30*time.Second, time.Since(start))
 	})
 }

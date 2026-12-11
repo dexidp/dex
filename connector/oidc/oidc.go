@@ -159,7 +159,7 @@ func (o *ProviderDiscoveryOverrides) Empty() bool {
 var jwksFetchTimeout = 5 * time.Second
 
 // discoveryTimeout bounds provider discovery when the connector opens.
-const discoveryTimeout = 10 * time.Second
+const discoveryTimeout = 30 * time.Second
 
 func getProvider(ctx context.Context, issuer string, overrides ProviderDiscoveryOverrides) (*oidc.Provider, error) {
 	// The server opens connectors before serving requests. Bound the discovery
