@@ -1602,9 +1602,15 @@ func TestTokenIdentityKeysUnavailable(t *testing.T) {
 	_, err = conn.TokenIdentity(ctx, tokenTypeID, idToken)
 	require.ErrorAs(t, err, &unavailableErr)
 
+	// go-oidc signals the failed fetch before it clears it, so a call right
+	// after can still get the old error: retry briefly.
 	keysDown.Store(false)
-	identity, err := conn.TokenIdentity(ctx, tokenTypeID, idToken)
-	require.NoError(t, err)
+	var identity connector.Identity
+	require.Eventually(t, func() bool {
+		var err error
+		identity, err = conn.TokenIdentity(ctx, tokenTypeID, idToken)
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond)
 	expectEquals(t, identity.UserID, "subvalue")
 
 	// A token signed with another key does not verify. That is not an outage.
