@@ -350,7 +350,7 @@ func defaultTLSConfig() *tls.Config {
 		MinVersion: tls.VersionTLS12,
 		// Causes servers to use Go's default ciphersuite preferences,
 		// which are tuned to avoid attacks. Does nothing on clients.
-		PreferServerCipherSuites: true, //nolint:staticcheck // pre-existing, see PR
+		PreferServerCipherSuites: true, //nolint:staticcheck // deprecated no-op field (Go >=1.18 ignores it); remove in a follow-up
 		// Only use curves which have constant-time implementations
 		CurvePreferences: []tls.CurveID{
 			tls.CurveP256,

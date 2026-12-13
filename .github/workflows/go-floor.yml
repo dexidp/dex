@@ -1,0 +1,19 @@
+name: go-floor
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+jobs:
+  go-floor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Go floor (post-quantum key exchange)
+        run: |
+          v=$(awk '/^go /{print $2; exit}' go.mod)
+          major=${v%%.*}; rest=${v#*.}; minor=${rest%%.*}
+          if [ "$major" -lt 1 ] || { [ "$major" -eq 1 ] && [ "$minor" -lt 26 ]; }; then
+            echo "go.mod go line $v is below 1.26: hybrid post-quantum TLS key exchange would be off"; exit 1
+          fi

@@ -34,7 +34,7 @@ func NewHTTPClient(rootCAs []string, insecureSkipVerify bool) (*http.Client, err
 			DialContext: (&net.Dialer{
 				Timeout:   30 * time.Second,
 				KeepAlive: 30 * time.Second,
-				DualStack: true, //nolint:staticcheck // pre-existing, see PR
+				DualStack: true, //nolint:staticcheck // deprecated field (dual-stack is the default now); remove in a follow-up
 			}).DialContext,
 			MaxIdleConns:          100,
 			IdleConnTimeout:       90 * time.Second,
