@@ -6,13 +6,15 @@ package sql
 import (
 	"database/sql"
 	"encoding/json"
-	"github.com/dexidp/dex/storage"
-	"github.com/stretchr/testify/assert"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"reflect"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+
+	"github.com/dexidp/dex/storage"
 )
 
 func TestDecoder(t *testing.T) {

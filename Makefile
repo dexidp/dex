@@ -18,7 +18,7 @@ export GOBIN=$(PWD)/bin
 LD_FLAGS="-w -X main.version=$(VERSION)"
 
 # Dependency versions
-GOLANGCI_VERSION   = 1.63.4
+GOLANGCI_VERSION   = 2.16.0
 GOTESTSUM_VERSION ?= 1.10.1
 
 PROTOC_VERSION             = 24.4
