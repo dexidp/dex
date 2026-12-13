@@ -14,9 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ethereum/go-ethereum/common"
-
 	"github.com/dexidp/dex/storage"
+	"github.com/ethereum/go-ethereum/common"
 )
 
 // TODO(ericchiang): The update, insert, and select methods queries are all
