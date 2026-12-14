@@ -884,6 +884,36 @@ func TestTokenIdentityAudience(t *testing.T) {
 	}
 }
 
+// TestTokenIdentityAudienceRefusesAccessToken checks that access token exchange
+// is refused when validateTokenExchangeAudience is set, since the userinfo path
+// never looks at the token's audience.
+func TestTokenIdentityAudienceRefusesAccessToken(t *testing.T) {
+	testServer, err := setupServer(map[string]any{
+		"sub":  "subvalue",
+		"name": "namevalue",
+	}, true)
+	require.NoError(t, err)
+	defer testServer.Close()
+
+	conn, err := newConnector(Config{
+		Issuer:                        testServer.URL,
+		ClientID:                      "clientID",
+		Scopes:                        []string{"openid"},
+		GetUserInfo:                   true,
+		ValidateTokenExchangeAudience: true,
+	})
+	require.NoError(t, err)
+
+	res, err := http.Get(testServer.URL + "/token")
+	require.NoError(t, err)
+	defer res.Body.Close()
+	var tokenResponse map[string]any
+	require.NoError(t, json.NewDecoder(res.Body).Decode(&tokenResponse))
+
+	_, err = conn.TokenIdentity(t.Context(), "urn:ietf:params:oauth:token-type:access_token", tokenResponse["access_token"].(string))
+	require.ErrorContains(t, err, "access token exchange isn't supported")
+}
+
 // TestTokenIdentityRootCAsWithOverride is a regression test for the override
 // branch of getProvider dropping the rootCAs-aware HTTP client.
 //

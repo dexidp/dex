@@ -94,7 +94,9 @@ type Config struct {
 	// ValidateTokenExchangeAudience makes token exchange require the "aud" claim
 	// of an exchanged ID token to contain the connector's clientID. By default
 	// the audience isn't checked, so an ID token issued by the upstream to any
-	// client is accepted.
+	// client is accepted. A token with several audiences passes as long as one
+	// of them is the clientID; "azp" isn't checked. Access tokens can't be
+	// checked this way, so access token exchange is refused when this is set.
 	ValidateTokenExchangeAudience bool `json:"validateTokenExchangeAudience"`
 
 	UserIDKey string `json:"userIDKey"`
@@ -425,6 +427,7 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 		allowedGroups:             c.AllowedGroups,
 		acrValues:                 c.AcrValues,
 		getUserInfo:               c.GetUserInfo,
+		validateExchangeAudience:  c.ValidateTokenExchangeAudience,
 		promptType:                promptType,
 		userIDKey:                 c.UserIDKey,
 		userNameKey:               c.UserNameKey,
@@ -462,6 +465,7 @@ type oidcConnector struct {
 	allowedGroups             []string
 	acrValues                 []string
 	getUserInfo               bool
+	validateExchangeAudience  bool
 	promptType                string
 	userIDKey                 string
 	userNameKey               string
@@ -638,6 +642,9 @@ func (c *oidcConnector) createIdentity(ctx context.Context, identity connector.I
 				return identity, fmt.Errorf("oidc: failed to decode claims: %v", err)
 			}
 		case "urn:ietf:params:oauth:token-type:access_token":
+			if c.validateExchangeAudience {
+				return identity, fmt.Errorf("oidc: access token exchange isn't supported with validateTokenExchangeAudience")
+			}
 			if !c.getUserInfo {
 				return identity, fmt.Errorf("oidc: getUserInfo is required for access token exchange")
 			}
