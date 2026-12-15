@@ -26,7 +26,6 @@ import (
 
 	"github.com/Masterminds/semver"
 	"github.com/ghodss/yaml"
-	"golang.org/x/net/http2"
 
 	"github.com/dexidp/dex/storage"
 	"github.com/dexidp/dex/storage/kubernetes/k8sapi"
@@ -405,15 +404,10 @@ func newClient(cluster k8sapi.Cluster, user k8sapi.AuthInfo, namespace string, l
 		TLSClientConfig:       tlsConfig,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
+		// A custom TLS client config disables HTTP/2 by default; opt back in.
+		ForceAttemptHTTP2: true,
 	}
 
-	// Since we set a custom TLS client config we have to explicitly
-	// enable HTTP/2.
-	//
-	// https://github.com/golang/go/blob/go1.7.4/src/net/http/transport.go#L200-L206
-	if err := http2.ConfigureTransport(httpTransport); err != nil {
-		return nil, err
-	}
 	t = wrapRoundTripper(httpTransport, user, inCluster)
 
 	apiVersion := "dex.coreos.com/v1"
