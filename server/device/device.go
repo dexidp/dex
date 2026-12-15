@@ -2,7 +2,6 @@ package device
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/dexidp/dex/server/connectors"
 	"github.com/dexidp/dex/server/grants"
@@ -70,6 +70,11 @@ type deviceFlowError struct {
 	status  int
 	code    string
 	message string
+}
+
+// oauth2FlowError turns an OAuth2 error into a flow error written as JSON.
+func oauth2FlowError(e *oauth2.Error) *deviceFlowError {
+	return &deviceFlowError{status: e.Status, code: e.Type, message: e.Description}
 }
 
 func (h *Handler) writeFlowError(r *http.Request, w http.ResponseWriter, e *deviceFlowError) {
@@ -147,9 +152,14 @@ func (h *Handler) parseDeviceCodeRequest(r *http.Request) (deviceCodeRequest, *d
 		scopes = []string{"openid"}
 	}
 
+	clientID, clientSecret, oerr := grants.ClientCredentials(r, r.Form)
+	if oerr != nil {
+		return deviceCodeRequest{}, oauth2FlowError(oerr)
+	}
+
 	return deviceCodeRequest{
-		clientID:     r.Form.Get("client_id"),
-		clientSecret: r.Form.Get("client_secret"),
+		clientID:     clientID,
+		clientSecret: clientSecret,
 		scopes:       scopes,
 		pkce: storage.PKCE{
 			CodeChallenge:       r.Form.Get("code_challenge"),
@@ -223,6 +233,13 @@ func (h *Handler) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Issue a code only to a client that can complete the flow.
+	if _, oerr := grants.AuthenticateClient(r.Context(), h.Storage, h.Logger, req.clientID, req.clientSecret); oerr != nil {
+		grants.SetClientChallenge(w, r, oerr)
+		h.writeFlowError(r, w, oauth2FlowError(oerr))
+		return
+	}
+
 	resp, ferr := h.createDeviceAuthorization(r.Context(), req)
 	if ferr != nil {
 		h.writeFlowError(r, w, ferr)
@@ -238,6 +255,23 @@ func writeDeviceCodeResponse(w http.ResponseWriter, resp *DeviceCodeResponse) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(resp)
+}
+
+// normalizeUserCode turns what the user typed into the stored "XXXX-XXXX" form.
+// User codes are case-insensitive, and RFC 8628 §6.1 asks the server to ignore
+// the separator and whitespace, so "bcdf ghjk" and "BCDFGHJK" both match
+// "BCDF-GHJK".
+func normalizeUserCode(userCode string) string {
+	code := []rune(strings.Map(func(r rune) rune {
+		if r == '-' || unicode.IsSpace(r) {
+			return -1
+		}
+		return unicode.ToUpper(r)
+	}, userCode))
+	if len(code) != 8 {
+		return strings.ToUpper(userCode)
+	}
+	return string(code[:4]) + "-" + string(code[4:])
 }
 
 func (h *Handler) verifyUserCode(w http.ResponseWriter, r *http.Request) {
@@ -258,7 +292,7 @@ func (h *Handler) verifyUserCode(w http.ResponseWriter, r *http.Request) {
 		h.renderError(r, w, http.StatusBadRequest, "No user code received")
 		return
 	}
-	userCode = strings.ToUpper(userCode)
+	userCode = normalizeUserCode(userCode)
 
 	// Find the user code among the outstanding requests.
 	deviceRequest, err := h.Storage.GetDeviceRequest(ctx, userCode)
@@ -371,18 +405,9 @@ func (h *Handler) completeDeviceAuthorization(w http.ResponseWriter, r *http.Req
 		return "", &deviceFlowError{status: http.StatusBadRequest, message: "Invalid or expired auth code."}
 	}
 
-	client, err := h.Storage.GetClient(ctx, deviceReq.ClientID)
-	if err != nil {
-		if err != storage.ErrNotFound {
-			h.Logger.ErrorContext(ctx, "failed to get client", "err", err)
-			return "", &deviceFlowError{status: http.StatusInternalServerError, code: oauth2.ServerError}
-		}
-		return "", &deviceFlowError{status: http.StatusUnauthorized, code: oauth2.InvalidClient, message: "Invalid client credentials."}
-	}
-	// Constant-time comparison of the client secret, matching grants.go's client
-	// authentication, so the compare does not leak the secret via timing.
-	if subtle.ConstantTimeCompare([]byte(client.Secret), []byte(deviceReq.ClientSecret)) != 1 {
-		return "", &deviceFlowError{status: http.StatusUnauthorized, code: oauth2.InvalidClient, message: "Invalid client credentials."}
+	client, oerr := grants.AuthenticateClient(ctx, h.Storage, h.Logger, deviceReq.ClientID, deviceReq.ClientSecret)
+	if oerr != nil {
+		return "", oauth2FlowError(oerr)
 	}
 
 	// ExchangeAuthCode consumes the code (its atomic single-use gate) and returns
@@ -413,7 +438,7 @@ func (h *Handler) completeDeviceAuthorization(w http.ResponseWriter, r *http.Req
 		if old.Status == oauth2.DeviceTokenComplete {
 			return old, errors.New("device token already complete")
 		}
-		respStr, err := json.MarshalIndent(resp, "", "  ")
+		respStr, err := json.Marshal(resp)
 		if err != nil {
 			h.Logger.ErrorContext(ctx, "failed to marshal device token response", "err", err)
 			h.renderError(r, w, http.StatusInternalServerError, "")

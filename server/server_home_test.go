@@ -3,6 +3,8 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"regexp"
 	"testing"
 	"time"
 
@@ -138,4 +140,35 @@ func TestHomeInvalidCookie(t *testing.T) {
 	require.NotContains(t, body, "/logout")
 	require.Contains(t, body, "Not signed in")
 	require.Contains(t, body, ".well-known/openid-configuration")
+}
+
+// TestHomeAssetURLsUnderNestedIssuerPath renders the landing page under an
+// issuer path of more than one segment, resolves the stylesheet reference the
+// way a browser would, and asks the same server for the result.
+func TestHomeAssetURLsUnderNestedIssuerPath(t *testing.T) {
+	httpServer, server := newTestServerWithSessions(t, func(c *Config) {
+		c.Issuer += "/dex/idp"
+	})
+	defer httpServer.Close()
+
+	const reqPath = "/dex/idp"
+
+	rr := httptest.NewRecorder()
+	server.ServeHTTP(rr, httptest.NewRequest("GET", reqPath, nil))
+	require.Equal(t, http.StatusOK, rr.Code)
+
+	match := regexp.MustCompile(`href="([^"]*static/main\.css)"`).FindStringSubmatch(rr.Body.String())
+	require.NotNil(t, match, "no stylesheet reference on the page")
+
+	base, err := url.Parse(reqPath)
+	require.NoError(t, err)
+	ref, err := url.Parse(match[1])
+	require.NoError(t, err)
+
+	resolved := base.ResolveReference(ref).Path
+	require.Equal(t, "/dex/idp/static/main.css", resolved, "rendered href was %q", match[1])
+
+	rr = httptest.NewRecorder()
+	server.ServeHTTP(rr, httptest.NewRequest("GET", resolved, nil))
+	require.Equal(t, http.StatusOK, rr.Code, "the stylesheet the page points at is not served")
 }

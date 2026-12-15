@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
@@ -633,5 +634,35 @@ func setupVariables(t *testing.T) {
 func expectEquals(t *testing.T, a interface{}, b interface{}) {
 	if !reflect.DeepEqual(a, b) {
 		t.Errorf("Expected %v to be equal %v", a, b)
+	}
+}
+
+// TestLoginUserDetailsUnavailable checks that a login fails with an error, and
+// does not panic, when Keystone accepts the password but does not return the
+// user's details. It runs against a stub, so it needs no Keystone instance.
+func TestLoginUserDetailsUnavailable(t *testing.T) {
+	const userID = "user-id"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v3/auth/tokens/":
+			w.Header().Set("X-Subject-Token", "user-token")
+			w.WriteHeader(http.StatusCreated)
+			json.NewEncoder(w).Encode(map[string]any{"token": map[string]any{"user": map[string]any{"id": userID, "name": testUser}}})
+		case r.Method == http.MethodGet && r.URL.Path == "/v3/users/"+userID:
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := conn{client: srv.Client(), Host: srv.URL, Domain: domainKeystone{ID: testDomainID}}
+	_, validPW, err := c.Login(t.Context(), connector.Scopes{}, testUser, testPass)
+	if err == nil {
+		t.Fatal("expected an error when the user's details cannot be read")
+	}
+	if validPW {
+		t.Fatal("expected the login not to be reported as valid")
 	}
 }

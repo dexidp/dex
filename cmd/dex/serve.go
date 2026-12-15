@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/pprof"
@@ -15,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -41,6 +43,7 @@ import (
 	"github.com/dexidp/dex/server/apiserver"
 	"github.com/dexidp/dex/server/authflow"
 	"github.com/dexidp/dex/server/connectors"
+	"github.com/dexidp/dex/server/grants"
 	"github.com/dexidp/dex/server/mfa"
 	"github.com/dexidp/dex/server/session"
 	"github.com/dexidp/dex/server/signer"
@@ -219,8 +222,11 @@ func runServe(options serveOptions) error {
 
 	logger.Info("config storage", "storage_type", c.Storage.Type)
 
+	idJAGPolicies := make(map[string]grants.IDJAGPolicy)
 	if len(c.StaticClients) > 0 {
-		for i, client := range c.StaticClients {
+		clients := make([]storage.Client, len(c.StaticClients))
+		for i, sc := range c.StaticClients {
+			client := sc.Client
 			if client.Name == "" {
 				return fmt.Errorf("invalid config: Name field is required for a client")
 			}
@@ -231,7 +237,7 @@ func runServe(options serveOptions) error {
 				if client.ID != "" {
 					return fmt.Errorf("invalid config: ID and IDEnv fields are exclusive for client %q", client.ID)
 				}
-				c.StaticClients[i].ID = os.Getenv(client.IDEnv)
+				client.ID = os.Getenv(client.IDEnv)
 			}
 			if client.Secret == "" && client.SecretEnv == "" && !client.Public {
 				return fmt.Errorf("invalid config: Secret or SecretEnv field is required for client %q", client.ID)
@@ -240,11 +246,19 @@ func runServe(options serveOptions) error {
 				if client.Secret != "" {
 					return fmt.Errorf("invalid config: Secret and SecretEnv fields are exclusive for client %q", client.ID)
 				}
-				c.StaticClients[i].Secret = os.Getenv(client.SecretEnv)
+				client.Secret = os.Getenv(client.SecretEnv)
+			}
+			if sc.IDJAGPolicy != nil {
+				idJAGPolicies[client.ID] = grants.IDJAGPolicy{
+					AllowedAudiences:  sc.IDJAGPolicy.AllowedAudiences,
+					AllowedScopes:     sc.IDJAGPolicy.AllowedScopes,
+					AudienceClientIDs: sc.IDJAGPolicy.AudienceClientIDs,
+				}
 			}
 			logger.Info("config static client", "client_name", client.Name)
+			clients[i] = client
 		}
-		s = storage.WithStaticClients(s, c.StaticClients)
+		s = storage.WithStaticClients(s, clients)
 	}
 	if len(c.StaticPasswords) > 0 {
 		passwords := make([]storage.Password, len(c.StaticPasswords))
@@ -411,6 +425,17 @@ func runServe(options serveOptions) error {
 		logger.Info("config device requests", "valid_for", deviceRequests)
 		serverConfig.DeviceRequestsValidFor = deviceRequests
 	}
+	if c.OAuth2.TokenExchange.idJAGEnabled() {
+		serverConfig.IDJAG = &grants.IDJAGConfig{Policies: idJAGPolicies}
+		if c.Expiry.IDJAGTokens != "" {
+			idJAGTokens, err := time.ParseDuration(c.Expiry.IDJAGTokens)
+			if err != nil {
+				return fmt.Errorf("invalid config value %q for ID-JAG expiry: %v", c.Expiry.IDJAGTokens, err)
+			}
+			logger.Info("config ID-JAG tokens", "valid_for", idJAGTokens)
+			serverConfig.IDJAG.ValidFor = idJAGTokens
+		}
+	}
 	refreshTokenPolicy, err := tokens.NewRefreshTokenPolicy(
 		logger,
 		c.Expiry.RefreshTokens.DisableRotation,
@@ -567,6 +592,9 @@ func runServe(options serveOptions) error {
 			CipherSuites:             allowedTLSCiphers,
 			PreferServerCipherSuites: true,
 		}
+		if err := applyWebTLSPreferences(baseTLSConfig, c.Web); err != nil {
+			return fmt.Errorf("invalid config: %v", err)
+		}
 
 		tlsConfig, err := newTLSReloader(logger, c.Web.TLSCert, c.Web.TLSKey, "", baseTLSConfig)
 		if err != nil {
@@ -632,12 +660,72 @@ func runServe(options serveOptions) error {
 
 	group.Add(run.SignalHandler(context.Background(), os.Interrupt, syscall.SIGTERM))
 	if err := group.Run(); err != nil {
-		if _, ok := err.(run.SignalError); !ok {
+		if !errors.Is(err, run.ErrSignal) {
 			return fmt.Errorf("run groups: %w", err)
 		}
 		logger.Info("shutdown now", "err", err)
 	}
 	return nil
+}
+
+// applyWebTLSPreferences sets the cipher suites and curve preferences configured in web on cfg.
+// Settings that are not configured leave cfg unchanged.
+func applyWebTLSPreferences(cfg *tls.Config, web Web) error {
+	if len(web.TLSCiphers) > 0 {
+		ciphers, err := parseCipherSuites(web.TLSCiphers)
+		if err != nil {
+			return fmt.Errorf("invalid TLS cipher suites: %w", err)
+		}
+		cfg.CipherSuites = ciphers
+	}
+	if len(web.TLSCurvePreferences) > 0 {
+		curves, err := parseCurvePreferences(web.TLSCurvePreferences)
+		if err != nil {
+			return fmt.Errorf("invalid TLS curve preferences: %w", err)
+		}
+		cfg.CurvePreferences = curves
+	}
+	return nil
+}
+
+// parseCipherSuites parses a list of cipher suite names and returns their corresponding IDs.
+// Only TLS 1.0–1.2 cipher suites are accepted, since TLS 1.3 cipher suites are not configurable.
+func parseCipherSuites(names []string) ([]uint16, error) {
+	cipherMap := make(map[string]*tls.CipherSuite)
+	for _, cs := range tls.CipherSuites() {
+		cipherMap[cs.Name] = cs
+	}
+	for _, cs := range tls.InsecureCipherSuites() {
+		cipherMap[cs.Name] = cs
+	}
+	ids := make([]uint16, 0, len(names))
+	for _, name := range names {
+		cs, ok := cipherMap[name]
+		if !ok {
+			return nil, fmt.Errorf("unsupported cipher suite %q", name)
+		}
+		if !slices.ContainsFunc(cs.SupportedVersions, func(v uint16) bool { return v <= tls.VersionTLS12 }) {
+			return nil, fmt.Errorf("cipher suite %q is TLS 1.3 only: TLS 1.3 cipher suites are not configurable", name)
+		}
+		ids = append(ids, cs.ID)
+	}
+	return ids, nil
+}
+
+// parseCurvePreferences parses a list of curve names into a list of CurveID values.
+func parseCurvePreferences(names []string) ([]tls.CurveID, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	curves := make([]tls.CurveID, 0, len(names))
+	for _, name := range names {
+		if id, ok := allowedCurveNames[name]; ok {
+			curves = append(curves, id)
+		} else {
+			return nil, fmt.Errorf("unknown curve: %q (supported: %v)", name, slices.Sorted(maps.Keys(allowedCurveNames)))
+		}
+	}
+	return curves, nil
 }
 
 func applyConfigOverrides(options serveOptions, config *Config) {

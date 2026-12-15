@@ -53,7 +53,10 @@ func (err *redirectedAuthErr) Error() string { return err.Description }
 func (err *redirectedAuthErr) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		v := url.Values{}
-		v.Add("state", err.State)
+		// "state" is returned only if the client sent one (RFC 6749 section 4.1.2.1).
+		if err.State != "" {
+			v.Add("state", err.State)
+		}
 		v.Add("error", err.Type)
 		if err.Description != "" {
 			v.Add("error_description", err.Description)
@@ -210,7 +213,12 @@ func (h *Handler) parseAuthorizationRequest(r *http.Request) (*storage.AuthReque
 		return nil, "", newDisplayedErr(http.StatusInternalServerError, "Database error.")
 	}
 
-	if !validateRedirectURI(client, redirectURI) {
+	validRedirect := validateRedirectURI(client, redirectURI)
+	// The device flow sends its callback under the issuer path; public clients may allow it as the bare path.
+	if !validRedirect && client.Public && redirectURI == h.IssuerURL.AbsPath(oauth2.DeviceCallbackURI) {
+		validRedirect = validateRedirectURI(client, oauth2.DeviceCallbackURI)
+	}
+	if !validRedirect {
 		h.Logger.ErrorContext(ctx, "unregistered redirect_uri", "redirect_uri", redirectURI, "client_id", clientID)
 		return nil, "", newDisplayedErr(http.StatusBadRequest, "Unregistered redirect_uri.")
 	}
