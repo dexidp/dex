@@ -426,6 +426,7 @@ func (r responseTest) run(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn.now = func() time.Time { return now }
+	conn.validator.Clock = fixtureCertClock()
 	resp, err := os.ReadFile(r.respFile)
 	if err != nil {
 		t.Fatal(err)
@@ -542,6 +543,14 @@ func TestConfigCAData(t *testing.T) {
 }
 
 // Deprecated: Use testing framework established above.
+// fixtureCertClock pins signature-certificate validity checks to a date when
+// every testdata CA was valid. Some fixture certs (okta-ca.pem, oam-ca.pem)
+// have expired, which made these tests fail with "Cert is not valid at this
+// time" against the wall clock. Assertion times still use conn.now.
+func fixtureCertClock() *dsig.Clock {
+	return dsig.NewFakeClockAt(time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC))
+}
+
 func runVerify(t *testing.T, ca string, resp string, shouldSucceed bool) {
 	cert, err := loadCert(ca)
 	if err != nil {
@@ -550,6 +559,7 @@ func runVerify(t *testing.T, ca string, resp string, shouldSucceed bool) {
 	s := certStore{[]*x509.Certificate{cert}}
 
 	validator := dsig.NewDefaultValidationContext(s)
+	validator.Clock = fixtureCertClock()
 
 	data, err := os.ReadFile(resp)
 	if err != nil {
