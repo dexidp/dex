@@ -79,6 +79,10 @@ type Config struct {
 	PKCE authflow.PKCEConfig
 
 	GCFrequency time.Duration // Defaults to 5 minutes
+	// GCBusyFrequency is the shortest time between two garbage collections,
+	// used when auth requests are about to expire in numbers (see
+	// storage.GCResult.Due). Defaults to 30 seconds.
+	GCBusyFrequency time.Duration
 
 	// If specified, the server will use this function for determining time.
 	Now func() time.Time

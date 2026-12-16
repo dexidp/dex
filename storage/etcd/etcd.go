@@ -51,6 +51,7 @@ func (c *conn) GarbageCollect(ctx context.Context, now time.Time) (result storag
 	}
 
 	var delErr error
+	var live []time.Time
 	for _, authRequest := range authRequests {
 		if now.After(authRequest.Expiry) {
 			if err := c.deleteKey(ctx, keyID(authRequestPrefix, authRequest.ID)); err != nil {
@@ -58,8 +59,11 @@ func (c *conn) GarbageCollect(ctx context.Context, now time.Time) (result storag
 				delErr = fmt.Errorf("failed to delete auth request: %v", err)
 			}
 			result.AuthRequests++
+			continue
 		}
+		live = append(live, authRequest.Expiry)
 	}
+	result.Due = storage.GCDue(live)
 	if delErr != nil {
 		return result, delErr
 	}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,6 +63,26 @@ type GCResult struct {
 	DeviceRequests int64
 	DeviceTokens   int64
 	AuthSessions   int64
+
+	// Due is when the GCDueCount-th of the auth requests left after the
+	// collection expires, or zero when fewer are left. The server runs the next
+	// collection by then, so that expired auth requests do not pile up between
+	// collections.
+	Due time.Time
+}
+
+// GCDueCount is how many live auth requests GCResult.Due waits for.
+const GCDueCount = 300
+
+// GCDue returns GCResult.Due for the expiries of the live auth requests: the
+// GCDueCount-th earliest of them, or zero when there are fewer. It sorts
+// expiries in place.
+func GCDue(expiries []time.Time) time.Time {
+	if len(expiries) < GCDueCount {
+		return time.Time{}
+	}
+	slices.SortFunc(expiries, time.Time.Compare)
+	return expiries[GCDueCount-1]
 }
 
 // IsEmpty returns whether the garbage collection result is empty or not.
