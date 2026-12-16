@@ -2,6 +2,9 @@ package google
 
 import (
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -11,7 +14,10 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/go-jose/go-jose/v4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
@@ -482,4 +488,47 @@ func TestRefreshUpstreamRejection(t *testing.T) {
 	var retrieveErr *oauth2.RetrieveError
 	require.ErrorAs(t, err, &retrieveErr)
 	require.Equal(t, "invalid_grant", retrieveErr.ErrorCode)
+}
+
+func TestCreateIdentityNotInRequiredGroups(t *testing.T) {
+	ts := testSetup()
+	defer ts.Close()
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, nil)
+	require.NoError(t, err)
+	payload, err := json.Marshal(map[string]any{
+		"iss":   "https://accounts.google.com",
+		"aud":   "testClient",
+		"sub":   "user_2",
+		"exp":   time.Now().Add(time.Hour).Unix(),
+		"email": "user_2@dexidp.com",
+		"name":  "User Two",
+	})
+	require.NoError(t, err)
+	jws, err := signer.Sign(payload)
+	require.NoError(t, err)
+	rawIDToken, err := jws.CompactSerialize()
+	require.NoError(t, err)
+
+	adminSrv, err := admin.NewService(t.Context(), option.WithoutAuthentication(), option.WithEndpoint(ts.URL))
+	require.NoError(t, err)
+
+	conn := &googleConnector{
+		verifier: oidc.NewVerifier("https://accounts.google.com",
+			&oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{key.Public()}},
+			&oidc.Config{ClientID: "testClient"}),
+		groups:   []string{"groups_0@dexidp.com"},
+		adminSrv: map[string]*admin.Service{wildcardDomainToAdminEmail: adminSrv},
+		logger:   slog.New(slog.DiscardHandler),
+	}
+	token := (&oauth2.Token{}).WithExtra(map[string]any{"id_token": rawIDToken})
+
+	_, err = conn.createIdentity(t.Context(), connector.Identity{}, connector.Scopes{Groups: true}, token)
+
+	var groupsErr *connector.UserNotInRequiredGroupsError
+	require.ErrorAs(t, err, &groupsErr)
+	require.Equal(t, "user_2@dexidp.com", groupsErr.UserID)
+	require.Equal(t, []string{"groups_0@dexidp.com"}, groupsErr.Groups)
 }
