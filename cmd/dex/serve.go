@@ -177,7 +177,7 @@ func runServe(options serveOptions) error {
 			MinVersion:               uint16(tlsMinVersion),
 			MaxVersion:               uint16(tlsMaxVersion),
 			CipherSuites:             allowedTLSCiphers,
-			PreferServerCipherSuites: true,
+			PreferServerCipherSuites: true, //nolint:staticcheck // deprecated no-op field (Go >=1.18 ignores it); remove in a follow-up
 		}
 
 		tlsConfig, err := newTLSReloader(logger, c.GRPC.TLSCert, c.GRPC.TLSKey, c.GRPC.TLSClientCA, baseTLSConfig)
@@ -476,7 +476,7 @@ func runServe(options serveOptions) error {
 			MinVersion:               uint16(tlsMinVersion),
 			MaxVersion:               uint16(tlsMaxVersion),
 			CipherSuites:             allowedTLSCiphers,
-			PreferServerCipherSuites: true,
+			PreferServerCipherSuites: true, //nolint:staticcheck // deprecated no-op field (Go >=1.18 ignores it); remove in a follow-up
 		}
 
 		tlsConfig, err := newTLSReloader(logger, c.Web.TLSCert, c.Web.TLSKey, "", baseTLSConfig)

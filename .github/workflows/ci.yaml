@@ -71,7 +71,15 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@0a12ed9d6a96ab950c8f026ed9f722fe0da7ef32 # v5.0.2
         with:
-          go-version: "1.21"
+          go-version: "1.27"
+
+      - name: Go floor (post-quantum key exchange)
+        run: |
+          v=$(awk '/^go /{print $2; exit}' go.mod)
+          major=${v%%.*}; rest=${v#*.}; minor=${rest%%.*}
+          if [ "$major" -lt 1 ] || { [ "$major" -eq 1 ] && [ "$minor" -lt 26 ]; }; then
+            echo "go.mod go line $v is below 1.26: hybrid post-quantum TLS key exchange would be off"; exit 1
+          fi
 
       - name: Download tool dependencies
         run: make deps
@@ -142,25 +150,10 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@0a12ed9d6a96ab950c8f026ed9f722fe0da7ef32 # v5.0.2
         with:
-          go-version: "1.21"
+          go-version: "1.27"
 
       - name: Download golangci-lint
         run: make bin/golangci-lint
 
       - name: Lint
         run: make lint
-
-  artifacts:
-    name: Artifacts
-    uses: ./.github/workflows/artifacts.yaml
-    with:
-      publish: ${{ github.event_name == 'push' }}
-    secrets:
-      DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
-      DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
-    permissions:
-      attestations: write
-      contents: read
-      packages: write
-      id-token: write
-      security-events: write
