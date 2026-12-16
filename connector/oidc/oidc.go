@@ -95,6 +95,14 @@ type Config struct {
 	// id tokens
 	GetUserInfo bool `json:"getUserInfo"`
 
+	// ValidateTokenExchangeAudience makes token exchange require the "aud" claim
+	// of an exchanged ID token to contain the connector's clientID. By default
+	// the audience isn't checked, so an ID token issued by the upstream to any
+	// client is accepted. A token with several audiences passes as long as one
+	// of them is the clientID; "azp" isn't checked. Access tokens can't be
+	// checked this way, so access token exchange is refused when this is set.
+	ValidateTokenExchangeAudience bool `json:"validateTokenExchangeAudience"`
+
 	UserIDKey string `json:"userIDKey"`
 
 	UserNameKey string `json:"userNameKey"`
@@ -386,6 +394,15 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 		}
 	}
 
+	exchangeVerifierConfig := &oidc.Config{SkipClientIDCheck: true}
+	if c.ValidateTokenExchangeAudience {
+		if c.ClientID == "" {
+			cancel()
+			return nil, errors.New("oidc: validateTokenExchangeAudience requires clientID to be set")
+		}
+		exchangeVerifierConfig = &oidc.Config{ClientID: c.ClientID}
+	}
+
 	// go-oidc fetches the issuer's signing keys in the background, on a context
 	// detached from the request, and every verification that needs the keys
 	// waits on that one fetch. httpClient has no overall timeout, so a keys
@@ -409,7 +426,7 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 			RedirectURL:  c.RedirectURI,
 		},
 		verifier:                  provider.VerifierContext(keysCtx, &oidc.Config{ClientID: clientID}),
-		exchangeVerifier:          provider.VerifierContext(keysCtx, &oidc.Config{SkipClientIDCheck: true}),
+		exchangeVerifier:          provider.VerifierContext(keysCtx, exchangeVerifierConfig),
 		logger:                    logger.With(slog.Group("connector", "type", "oidc", "id", id)),
 		cancel:                    cancel,
 		httpClient:                httpClient,
@@ -418,6 +435,7 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 		allowedGroups:             c.AllowedGroups,
 		acrValues:                 c.AcrValues,
 		getUserInfo:               c.GetUserInfo,
+		validateExchangeAudience:  c.ValidateTokenExchangeAudience,
 		promptType:                promptType,
 		userIDKey:                 c.UserIDKey,
 		userNameKey:               c.UserNameKey,
@@ -455,6 +473,7 @@ type oidcConnector struct {
 	allowedGroups             []string
 	acrValues                 []string
 	getUserInfo               bool
+	validateExchangeAudience  bool
 	promptType                string
 	userIDKey                 string
 	userNameKey               string
@@ -631,6 +650,9 @@ func (c *oidcConnector) createIdentity(ctx context.Context, identity connector.I
 				return identity, fmt.Errorf("oidc: failed to decode claims: %v", err)
 			}
 		case "urn:ietf:params:oauth:token-type:access_token":
+			if c.validateExchangeAudience {
+				return identity, fmt.Errorf("oidc: access token exchange isn't supported with validateTokenExchangeAudience")
+			}
 			if !c.getUserInfo {
 				return identity, fmt.Errorf("oidc: getUserInfo is required for access token exchange")
 			}
