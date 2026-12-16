@@ -328,7 +328,22 @@ func (h *Handler) resolveConnector(ctx context.Context, connID string, client st
 	conn, err := h.Connectors.Get(ctx, connID)
 	if err != nil {
 		h.Logger.ErrorContext(ctx, "failed to get connector", "connector_id", connID, "err", err)
-		return connectors.Connector{}, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Requested connector does not exist.", Status: http.StatusBadRequest}
+		switch {
+		case errors.Is(err, storage.ErrNotFound):
+			return connectors.Connector{}, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Requested connector does not exist.", Status: http.StatusBadRequest}
+		case errors.Is(err, connectors.ErrConnectorUnavailable):
+			// The connector exists but cannot be opened right now, for example
+			// because its provider is down. The client may retry later, and a
+			// refresh token stays valid.
+			return connectors.Connector{}, &oauth2.Error{
+				Type:        oauth2.ServerError,
+				Description: "The connector is temporarily unavailable.",
+				Status:      http.StatusServiceUnavailable,
+				RetryAfter:  30 * time.Second,
+			}
+		default:
+			return connectors.Connector{}, &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
+		}
 	}
 	if !connectors.GrantTypeAllowed(conn.GrantTypes, grantType) {
 		h.Logger.ErrorContext(ctx, "connector does not allow grant", "connector_id", connID, "grant_type", grantType)

@@ -140,6 +140,15 @@ func newServer(ctx context.Context, c Config) (*Server, error) {
 		return nil, err
 	}
 
+	if c.PrometheusRegistry != nil {
+		if err := c.PrometheusRegistry.Register(s.connectors); err != nil {
+			return nil, fmt.Errorf("server: failed to register connector metrics: %v", err)
+		}
+	}
+	if c.ContinueOnConnectorFailure {
+		go s.connectors.RetryFailed(ctx, value(c.ConnectorRetryInterval, 30*time.Second), s.logger)
+	}
+
 	if featureflags.SessionsEnabled.Enabled() {
 		s.logger.InfoContext(ctx, "sessions feature flag is enabled")
 	}

@@ -26,6 +26,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/kylelemons/godebug/pretty"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/bcrypt"
 	xoauth2 "golang.org/x/oauth2"
@@ -1726,6 +1727,46 @@ func TestHeaders(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Equal(t, "max-age=31536000; includeSubDomains", resp.Header.Get("Strict-Transport-Security"))
+}
+
+// TestServerRetriesFailedConnectors checks that, with continue_on_connector_failure,
+// a connector that failed to open at startup is opened again in the background,
+// without a request, and that dex_connector_open follows it.
+func TestServerRetriesFailedConnectors(t *testing.T) {
+	conn := mockConnector("upstream")
+	conn.Type = "unknown"
+	conn.ResourceVersion = "1"
+	registry := prometheus.NewRegistry()
+	var store storage.Storage
+	httpServer, server := newTestServerWith(t, []storage.Connector{mockConnector("mock"), conn}, func(c *Config) {
+		c.ContinueOnConnectorFailure = true
+		c.ConnectorRetryInterval = 10 * time.Millisecond
+		c.PrometheusRegistry = registry
+		store = c.Storage
+	})
+	t.Cleanup(httpServer.Close)
+
+	const help = `
+# HELP dex_connector_open Result of the last attempt to open the connector on this instance: 1 if it opened, 0 if it failed.
+# TYPE dex_connector_open gauge
+`
+	require.NoError(t, testutil.GatherAndCompare(registry, strings.NewReader(help+`dex_connector_open{connector_id="mock",connector_type="mockCallback"} 1
+dex_connector_open{connector_id="upstream",connector_type="unknown"} 0
+`), "dex_connector_open"))
+
+	// The connector becomes openable, as when its provider comes back.
+	require.NoError(t, store.UpdateConnector(t.Context(), conn.ID, func(c storage.Connector) (storage.Connector, error) {
+		c.ResourceVersion = "2"
+		c.Type = "mockCallback"
+		return c, nil
+	}))
+	require.Eventually(t, func() bool {
+		_, ok := server.connectors.Cached("upstream")
+		return ok
+	}, 5*time.Second, 10*time.Millisecond, "the connector must open without a request")
+	require.NoError(t, testutil.GatherAndCompare(registry, strings.NewReader(help+`dex_connector_open{connector_id="mock",connector_type="mockCallback"} 1
+dex_connector_open{connector_id="upstream",connector_type="mockCallback"} 1
+`), "dex_connector_open"))
 }
 
 func TestConnectorFailureHandling(t *testing.T) {
