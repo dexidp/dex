@@ -158,10 +158,21 @@ func (o *ProviderDiscoveryOverrides) Empty() bool {
 // jwksFetchTimeout bounds a fetch of the issuer's signing keys.
 var jwksFetchTimeout = 5 * time.Second
 
+// discoveryTimeout bounds provider discovery when the connector opens.
+const discoveryTimeout = 30 * time.Second
+
 func getProvider(ctx context.Context, issuer string, overrides ProviderDiscoveryOverrides) (*oidc.Provider, error) {
-	provider, err := oidc.NewProvider(ctx, issuer)
+	// The server opens connectors before serving requests. Bound the discovery
+	// request so an unresponsive issuer cannot hold up startup.
+	discoveryCtx, cancel := context.WithTimeout(ctx, discoveryTimeout)
+	defer cancel()
+
+	provider, err := oidc.NewProvider(discoveryCtx, issuer)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get provider: %v", err)
+		if errors.Is(discoveryCtx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("provider discovery at %s did not complete within %s: %w", issuer, discoveryTimeout, err)
+		}
+		return nil, fmt.Errorf("failed to get provider: %w", err)
 	}
 
 	if overrides.Empty() {
