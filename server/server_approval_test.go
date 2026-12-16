@@ -256,7 +256,7 @@ func TestHandleApprovalGetAuthRequestNotFoundGET(t *testing.T) {
 	server.ServeHTTP(rr, req)
 
 	require.Equal(t, http.StatusBadRequest, rr.Code)
-	require.Contains(t, rr.Body.String(), "User session error.")
+	require.Contains(t, rr.Body.String(), "Your login request has expired.")
 	require.NotContains(t, rr.Body.String(), "Database error.")
 }
 
@@ -272,7 +272,7 @@ func TestHandleApprovalGetAuthRequestNotFoundPOST(t *testing.T) {
 	server.ServeHTTP(rr, req)
 
 	require.Equal(t, http.StatusBadRequest, rr.Code)
-	require.Contains(t, rr.Body.String(), "User session error.")
+	require.Contains(t, rr.Body.String(), "Your login request has expired.")
 	require.NotContains(t, rr.Body.String(), "Database error.")
 }
 
@@ -318,6 +318,6 @@ func TestHandleApprovalDoubleSubmitPOST(t *testing.T) {
 	server.ServeHTTP(secondRR, secondReq)
 
 	require.Equal(t, http.StatusBadRequest, secondRR.Code)
-	require.Contains(t, secondRR.Body.String(), "User session error.")
+	require.Contains(t, secondRR.Body.String(), "Your login request has expired.")
 	require.NotContains(t, secondRR.Body.String(), "Database error.")
 }
