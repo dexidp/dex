@@ -54,7 +54,7 @@ func (c *LocalConfig) Open(_ context.Context, s storage.Storage, idTokenValidFor
 	}
 	r := &keyRotator{s, strategy, now, logger}
 	return &localSigner{
-		storage: s,
+		keys:    newKeyCache(s, now),
 		rotator: r,
 		logger:  logger,
 	}, nil
@@ -63,7 +63,7 @@ func (c *LocalConfig) Open(_ context.Context, s storage.Storage, idTokenValidFor
 // localSigner signs payloads using keys stored in the Dex storage.
 // It manages key rotation and storage using the existing keyRotator logic.
 type localSigner struct {
-	storage storage.Storage
+	keys    *keyCache
 	rotator *keyRotator
 	logger  *slog.Logger
 }
@@ -78,6 +78,7 @@ func (l *localSigner) Start(ctx context.Context) {
 	if err := l.rotator.rotate(true); err != nil {
 		l.logRotateError(err)
 	}
+	l.refreshKeys(ctx)
 
 	go func() {
 		for {
@@ -88,9 +89,18 @@ func (l *localSigner) Start(ctx context.Context) {
 				if err := l.rotator.rotate(false); err != nil {
 					l.logRotateError(err)
 				}
+				l.refreshKeys(ctx)
 			}
 		}
 	}()
+}
+
+// refreshKeys reloads the cached keys after a rotation check, which may have
+// replaced them.
+func (l *localSigner) refreshKeys(ctx context.Context) {
+	if _, err := l.keys.refresh(ctx); err != nil && !errors.Is(err, storage.ErrNotFound) {
+		l.logger.Error("failed to refresh signing keys", "err", err)
+	}
 }
 
 func (l *localSigner) logRotateError(err error) {
@@ -106,7 +116,7 @@ func (l *localSigner) Sign(ctx context.Context, payload []byte) (string, error) 
 }
 
 func (l *localSigner) SignWithType(ctx context.Context, payload []byte, typ string) (string, error) {
-	keys, err := l.storage.GetKeys(ctx)
+	keys, err := l.keys.get(ctx)
 	if err != nil {
 		return "", fmt.Errorf("failed to get keys: %v", err)
 	}
@@ -123,8 +133,11 @@ func (l *localSigner) SignWithType(ctx context.Context, payload []byte, typ stri
 	return signPayload(signingKey, signingAlg, payload, typ)
 }
 
+// ValidationKeys reads the keys from the storage, bypassing the cache, so that
+// the key set served on /keys and used to verify tokens includes a key that
+// another instance has just rotated in.
 func (l *localSigner) ValidationKeys(ctx context.Context) ([]*jose.JSONWebKey, error) {
-	keys, err := l.storage.GetKeys(ctx)
+	keys, err := l.keys.storage.GetKeys(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get keys: %v", err)
 	}
@@ -142,7 +155,7 @@ func (l *localSigner) ValidationKeys(ctx context.Context) ([]*jose.JSONWebKey, e
 }
 
 func (l *localSigner) NextRotation(ctx context.Context) (time.Time, error) {
-	keys, err := l.storage.GetKeys(ctx)
+	keys, err := l.keys.storage.GetKeys(ctx)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("failed to get keys: %v", err)
 	}
@@ -150,7 +163,7 @@ func (l *localSigner) NextRotation(ctx context.Context) (time.Time, error) {
 }
 
 func (l *localSigner) Algorithm(ctx context.Context) (jose.SignatureAlgorithm, error) {
-	keys, err := l.storage.GetKeys(ctx)
+	keys, err := l.keys.get(ctx)
 	if err != nil && !errors.Is(err, storage.ErrNotFound) {
 		return "", fmt.Errorf("failed to get keys: %v", err)
 	}
