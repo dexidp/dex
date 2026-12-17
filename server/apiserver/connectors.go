@@ -78,7 +78,7 @@ func (d dexAPI) UpdateConnector(ctx context.Context, req *api.UpdateConnectorReq
 	}
 
 	if req.Id == "" {
-		return nil, errors.New("no email supplied")
+		return nil, errors.New("no id supplied")
 	}
 
 	hasUpdate := len(req.NewConfig) != 0 ||
