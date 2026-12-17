@@ -182,6 +182,17 @@ type LogoutCallbackConnector interface {
 	HandleLogoutCallback(ctx context.Context, r *http.Request) error
 }
 
+// LifecycleConnector is an optional interface for connectors that run
+// background work (for example polling). The server starts and stops these
+// connectors with the server's lifetime.
+type LifecycleConnector interface {
+	// Start begins any background work. A returned error means the connector
+	// should be considered failed to open.
+	Start(ctx context.Context) error
+	// Close stops any background work started by Start.
+	Close()
+}
+
 // StatefulLogoutCallbackConnector is an optional capability for connectors
 // whose logout flow needs server-side correlation state to be carried from
 // the outgoing logout request to the inbound logout response. The server
