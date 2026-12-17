@@ -257,7 +257,7 @@ func (h *Handler) parseAuthorizationRequest(r *http.Request) (*storage.AuthReque
 
 	// Enforce PKCE if configured.
 	// https://datatracker.ietf.org/doc/html/draft-ietf-oauth-v2-1-12#section-4.1.1
-	if h.PKCE.Enforce && codeChallenge == "" {
+	if h.PKCE.Enforce && codeChallenge == "" && redirectURI != h.IssuerURL.AbsPath(oauth2.DeviceCallbackURI) {
 		return nil, "", newredirectedAuthErr(oauth2.InvalidRequest, "PKCE is required. The code_challenge parameter must be provided.")
 	}
 
