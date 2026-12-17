@@ -129,7 +129,8 @@ type WebConfig struct {
 	// Note: this is experimental. Might get removed without notice!
 	WebFS fs.FS
 
-	// Defaults to "( issuer URL )/theme/logo.png"
+	// Defaults to "( issuer URL )/theme/logo.svg", or to
+	// "( issuer URL )/theme/logo.png" if the theme has no logo.svg.
 	LogoURL string
 
 	// Defaults to "dex"
