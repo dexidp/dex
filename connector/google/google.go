@@ -41,6 +41,11 @@ type Config struct {
 	// If this field is nonempty, only users from a listed domain will be allowed to log in
 	HostedDomains []string `json:"hostedDomains"`
 
+	// If set, only users of a Google Workspace hosted domain, any domain, will be
+	// allowed to log in, and personal accounts are hidden from the account chooser.
+	// Can't be set together with HostedDomains, which already implies it.
+	OnlyHostedDomains bool `json:"onlyHostedDomains"`
+
 	// Optional list of whitelisted groups
 	// If this field is nonempty, only users from a listed group will be allowed to log in
 	Groups []string `json:"groups"`
@@ -77,6 +82,10 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 
 		c.DomainToAdminEmail[wildcardDomainToAdminEmail] = c.AdminEmail
 	}
+	if len(c.HostedDomains) > 0 && c.OnlyHostedDomains {
+		return nil, errors.New("can't set both hostedDomains and onlyHostedDomains")
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 
 	provider, err := oidc.NewProvider(ctx, issuerURL)
@@ -134,6 +143,7 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 		logger:                         logger,
 		cancel:                         cancel,
 		hostedDomains:                  c.HostedDomains,
+		onlyHostedDomains:              c.OnlyHostedDomains,
 		groups:                         c.Groups,
 		serviceAccountFilePath:         c.ServiceAccountFilePath,
 		domainToAdminEmail:             c.DomainToAdminEmail,
@@ -155,6 +165,7 @@ type googleConnector struct {
 	cancel                         context.CancelFunc
 	logger                         *slog.Logger
 	hostedDomains                  []string
+	onlyHostedDomains              bool
 	groups                         []string
 	serviceAccountFilePath         string
 	domainToAdminEmail             map[string]string
@@ -174,10 +185,10 @@ func (c *googleConnector) LoginURL(s connector.Scopes, callbackURL, state string
 	}
 
 	var opts []oauth2.AuthCodeOption
-	if len(c.hostedDomains) > 0 {
-		preferredDomain := c.hostedDomains[0]
-		if len(c.hostedDomains) > 1 {
-			preferredDomain = "*"
+	if len(c.hostedDomains) > 0 || c.onlyHostedDomains {
+		preferredDomain := "*"
+		if len(c.hostedDomains) == 1 {
+			preferredDomain = c.hostedDomains[0]
 		}
 		opts = append(opts, oauth2.SetAuthURLParam("hd", preferredDomain))
 	}
@@ -227,6 +238,18 @@ func (c *googleConnector) Refresh(ctx context.Context, s connector.Scopes, ident
 	return c.createIdentity(ctx, identity, s, token)
 }
 
+// checkHostedDomain verifies the "hd" claim of an ID token. The "hd" login hint
+// only filters the account chooser, so the claim must be checked as well.
+func (c *googleConnector) checkHostedDomain(hd string) error {
+	if len(c.hostedDomains) > 0 && !slices.Contains(c.hostedDomains, hd) {
+		return fmt.Errorf("oidc: unexpected hd claim %v", hd)
+	}
+	if c.onlyHostedDomains && hd == "" {
+		return errors.New("oidc: user is not a member of a hosted domain")
+	}
+	return nil
+}
+
 func (c *googleConnector) createIdentity(ctx context.Context, identity connector.Identity, s connector.Scopes, token *oauth2.Token) (connector.Identity, error) {
 	rawIDToken, ok := token.Extra("id_token").(string)
 	if !ok {
@@ -256,18 +279,8 @@ func (c *googleConnector) createIdentity(ctx context.Context, identity connector
 		claims.Username = identity.Username
 	}
 
-	if len(c.hostedDomains) > 0 {
-		found := false
-		for _, domain := range c.hostedDomains {
-			if claims.HostedDomain == domain {
-				found = true
-				break
-			}
-		}
-
-		if !found {
-			return identity, fmt.Errorf("oidc: unexpected hd claim %v", claims.HostedDomain)
-		}
+	if err := c.checkHostedDomain(claims.HostedDomain); err != nil {
+		return identity, err
 	}
 
 	var groups []string
