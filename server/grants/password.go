@@ -69,7 +69,10 @@ func (g *password) Authorize(ctx context.Context, req *Request, client storage.C
 		return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Could not login user", Status: http.StatusBadRequest}
 	}
 	if !ok {
-		return nil, &oauth2.Error{Type: oauth2.AccessDenied, Description: "Invalid username or password", Status: http.StatusUnauthorized}
+		// RFC 6749 §5.2: rejected resource owner credentials are an invalid
+		// grant. access_denied is not a token endpoint error code, and 401 is
+		// reserved for failed client authentication.
+		return nil, &oauth2.Error{Type: oauth2.InvalidGrant, Description: "Invalid username or password", Status: http.StatusBadRequest}
 	}
 
 	// Enforce the account lock and persist the user identity the same way the
