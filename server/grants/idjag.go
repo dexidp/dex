@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/dexidp/dex/server/internal"
@@ -73,6 +74,8 @@ const (
 	idJAGNoScopeAllowed     = "no_scope_allowed"
 )
 
+const idJAGInvalidSubjectTokenDescription = "Invalid subject_token."
+
 // idJAG issues ID-JAGs for token-exchange requests with requested_token_type
 // urn:ietf:params:oauth:token-type:id-jag.
 type idJAG struct {
@@ -94,20 +97,50 @@ func newIDJAG(config *IDJAGConfig, issuer *tokens.Issuer, sessions *session.Mana
 	return g
 }
 
+// subjectConnectorID returns the connector in a verified Dex ID token.
+// Invalid subjects resolve to no connector and are rejected by Authorize.
+func (g *idJAG) subjectConnectorID(ctx context.Context, request *Request, client storage.Client) string {
+	if request.SubjectTokenType != oauth2.TokenTypeID {
+		return ""
+	}
+	idToken, err := g.verifySubjectToken(ctx, request, client)
+	if err != nil {
+		return ""
+	}
+	var subject internal.IDTokenSubject
+	if err := internal.Unmarshal(idToken.Subject, &subject); err != nil {
+		return ""
+	}
+	return subject.ConnId
+}
+
+func (g *idJAG) verifySubjectToken(ctx context.Context, request *Request, client storage.Client) (*oidc.IDToken, error) {
+	if request.idJAGSubjectToken != nil {
+		return request.idJAGSubjectToken, nil
+	}
+	idToken, err := g.issuer.VerifyIDToken(ctx, request.SubjectToken, client.ID)
+	if err != nil {
+		return nil, err
+	}
+	request.idJAGSubjectToken = idToken
+	return idToken, nil
+}
+
 // Authorize verifies the subject token, an ID token this server issued to the
 // client, applies the client's policy and issues the ID-JAG.
-func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Client) (Responder, error) {
+func (g *idJAG) Authorize(ctx context.Context, request *Request, client storage.Client) (Responder, error) {
+	connectorID := request.ConnectorID
 	logAttrs := []any{
-		"client_id", client.ID, "connector_id", req.ConnectorID,
-		"audience", req.Audience, "resource", req.Resource, "requested_scope", req.Scopes,
+		"client_id", client.ID,
+		"audience", request.Audience, "resource", request.Resource, "requested_scope", request.Scopes,
 	}
 	reject := func(reason string, oerr *oauth2.Error, attrs ...any) error {
-		g.logger.InfoContext(ctx, "ID-JAG token exchange rejected", append(append(logAttrs, "reason", reason), attrs...)...)
+		g.logger.InfoContext(ctx, "ID-JAG token exchange rejected", append(append(logAttrs, "connector_id", connectorID, "reason", reason), attrs...)...)
 		g.metrics.reject()
 		return oerr
 	}
 	deny := func(reason string, oerr *oauth2.Error) error {
-		g.logger.InfoContext(ctx, "ID-JAG token exchange denied by policy", append(logAttrs, "reason", reason)...)
+		g.logger.InfoContext(ctx, "ID-JAG token exchange denied by policy", append(logAttrs, "connector_id", connectorID, "reason", reason)...)
 		g.metrics.deny(reason)
 		return oerr
 	}
@@ -117,30 +150,31 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 	if client.Public || client.Secret == "" {
 		return nil, reject("public_client", &oauth2.Error{Type: oauth2.InvalidClient, Description: "Client authentication is required.", Status: http.StatusUnauthorized})
 	}
-	if req.ConnectorID == "" {
-		return nil, reject("missing_connector_id", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Missing connector_id.", Status: http.StatusBadRequest})
-	}
-	if len(req.Audience) != 1 || req.Audience[0] == "" {
+	if len(request.Audience) != 1 || request.Audience[0] == "" {
 		return nil, reject("invalid_audience", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Exactly one audience is required.", Status: http.StatusBadRequest})
 	}
-	if len(req.Resource) > 1 {
+	if len(request.Resource) > 1 {
 		return nil, reject("invalid_resource", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "At most one resource is supported.", Status: http.StatusBadRequest})
 	}
-	if len(req.Resource) == 1 && !validResource(req.Resource[0]) {
+	if len(request.Resource) == 1 && !validResource(request.Resource[0]) {
 		return nil, reject("invalid_resource", &oauth2.Error{Type: oauth2.InvalidTarget, Description: "resource must be an absolute URI without a fragment.", Status: http.StatusBadRequest})
 	}
-	if req.SubjectTokenType != oauth2.TokenTypeID {
+	if request.SubjectTokenType != oauth2.TokenTypeID {
 		return nil, reject("invalid_subject_token_type", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Invalid subject_token_type.", Status: http.StatusBadRequest})
 	}
 
-	idToken, err := g.issuer.VerifyIDToken(ctx, req.SubjectToken, client.ID)
+	idToken, err := g.verifySubjectToken(ctx, request, client)
 	if err != nil {
-		return nil, reject("invalid_subject_token", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Invalid subject_token.", Status: http.StatusBadRequest}, "err", err)
+		return nil, reject("invalid_subject_token", &oauth2.Error{Type: oauth2.InvalidRequest, Description: idJAGInvalidSubjectTokenDescription, Status: http.StatusBadRequest}, "err", err)
 	}
 	var subject internal.IDTokenSubject
-	if err := internal.Unmarshal(idToken.Subject, &subject); err != nil || subject.ConnId != req.ConnectorID {
+	if err := internal.Unmarshal(idToken.Subject, &subject); err != nil || subject.ConnId == "" {
+		return nil, reject("invalid_subject_token", &oauth2.Error{Type: oauth2.InvalidRequest, Description: idJAGInvalidSubjectTokenDescription, Status: http.StatusBadRequest})
+	}
+	if request.ConnectorID != "" && subject.ConnId != request.ConnectorID {
 		return nil, reject("connector_mismatch", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "subject_token was not issued through the requested connector.", Status: http.StatusBadRequest})
 	}
+	connectorID = subject.ConnId
 	logAttrs = append(logAttrs, "sub", idToken.Subject)
 
 	var subjectClaims struct {
@@ -156,11 +190,11 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 	// Same rule as introspection: ending the session revokes the tokens of a
 	// client bound to it.
 	if subjectClaims.SessionID != "" && client.RefreshBoundToSession() && !g.sessions.Alive(ctx, subjectClaims.SessionID) {
-		return nil, reject("session_ended", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Invalid subject_token.", Status: http.StatusBadRequest})
+		return nil, reject("session_ended", &oauth2.Error{Type: oauth2.InvalidRequest, Description: idJAGInvalidSubjectTokenDescription, Status: http.StatusBadRequest})
 	}
 
-	audience := req.Audience[0]
-	scopes, reason := g.config.evaluate(client.ID, audience, req.Scopes)
+	audience := request.Audience[0]
+	scopes, reason := g.config.evaluate(client.ID, audience, request.Scopes)
 	switch reason {
 	case "":
 	case idJAGUnknownAudience:
@@ -182,8 +216,8 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 		Scope:    strings.Join(scopes, " "),
 		AuthTime: subjectClaims.AuthTime,
 	}
-	if len(req.Resource) == 1 {
-		claims.Resource = req.Resource[0]
+	if len(request.Resource) == 1 {
+		claims.Resource = request.Resource[0]
 	}
 	// The Resource AS may use email to resolve or provision the user, so only a
 	// verified one is passed on.
@@ -197,8 +231,8 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 		return nil, &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
 	}
 
-	scopesReduced := claims.Scope != strings.Join(req.Scopes, " ")
-	g.logger.InfoContext(ctx, "ID-JAG issued", append(logAttrs, "granted_scope", scopes, "jti", claims.JWTID)...)
+	scopesReduced := claims.Scope != strings.Join(request.Scopes, " ")
+	g.logger.InfoContext(ctx, "ID-JAG issued", append(logAttrs, "connector_id", connectorID, "granted_scope", scopes, "jti", claims.JWTID)...)
 	g.metrics.issue(scopesReduced)
 
 	resp := tokens.Response{
