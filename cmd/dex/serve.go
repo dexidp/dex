@@ -253,6 +253,7 @@ func runServe(options serveOptions) error {
 					AllowedAudiences:  sc.IDJAGPolicy.AllowedAudiences,
 					AllowedScopes:     sc.IDJAGPolicy.AllowedScopes,
 					AudienceClientIDs: sc.IDJAGPolicy.AudienceClientIDs,
+					AudienceClaims:    sc.IDJAGPolicy.AudienceClaims,
 				}
 			}
 			logger.Info("config static client", "client_name", client.Name)

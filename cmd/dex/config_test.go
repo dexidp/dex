@@ -326,6 +326,8 @@ staticClients:
     - chat.read
     audienceClientIDs:
       https://chat.example/: f53f191f9311af35
+    audienceClaims:
+      https://chat.example/: [groups]
 - id: other-app
   secret: other-secret
   name: 'Other Application'
@@ -342,6 +344,7 @@ staticClients:
 				AllowedAudiences:  []string{"https://chat.example/"},
 				AllowedScopes:     []string{"chat.read"},
 				AudienceClientIDs: map[string]string{"https://chat.example/": "f53f191f9311af35"},
+				AudienceClaims:    map[string][]string{"https://chat.example/": {"groups"}},
 			},
 		},
 		{Client: storage.Client{ID: "other-app", Secret: "other-secret", Name: "Other Application"}},
@@ -393,6 +396,36 @@ func TestInvalidIDJAGConfiguration(t *testing.T) {
 		err := c.Validate()
 		require.Error(t, err)
 		require.Contains(t, err.Error(), `"https://other.example/" needs a client ID and must be in allowedAudiences`)
+	})
+
+	t.Run("claims for an audience not in allowedAudiences", func(t *testing.T) {
+		c := base()
+		c.OAuth2.TokenExchange.TokenTypes = []string{oauth2.TokenTypeIDJAG}
+		c.StaticClients = []staticClient{{
+			Client: storage.Client{ID: "wiki-app"},
+			IDJAGPolicy: &IDJAGPolicy{
+				AllowedAudiences: []string{"https://chat.example/"},
+				AudienceClaims:   map[string][]string{"https://other.example/": {"groups"}},
+			},
+		}}
+		err := c.Validate()
+		require.Error(t, err)
+		require.Contains(t, err.Error(), `audienceClaims: "https://other.example/" must be in allowedAudiences`)
+	})
+
+	t.Run("unsupported audience claim", func(t *testing.T) {
+		c := base()
+		c.OAuth2.TokenExchange.TokenTypes = []string{oauth2.TokenTypeIDJAG}
+		c.StaticClients = []staticClient{{
+			Client: storage.Client{ID: "wiki-app"},
+			IDJAGPolicy: &IDJAGPolicy{
+				AllowedAudiences: []string{"https://chat.example/"},
+				AudienceClaims:   map[string][]string{"https://chat.example/": {"email"}},
+			},
+		}}
+		err := c.Validate()
+		require.Error(t, err)
+		require.Contains(t, err.Error(), `unsupported claim "email"`)
 	})
 
 	t.Run("unknown token type", func(t *testing.T) {
