@@ -1,10 +1,21 @@
 package main
 
 import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"log/slog"
+	"math/big"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -216,5 +227,75 @@ func TestParseCipherSuites(t *testing.T) {
 			require.NoError(t, err)
 			tt.validate(t, got)
 		})
+	}
+}
+
+// reloadErrHandler signals on errCh whenever the TLS reloader logs a failed reload.
+type reloadErrHandler struct {
+	slog.Handler
+	errCh chan struct{}
+}
+
+func (reloadErrHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h reloadErrHandler) Handle(ctx context.Context, r slog.Record) error {
+	if r.Message == "reload TLS config" {
+		select {
+		case h.errCh <- struct{}{}:
+		default:
+		}
+	}
+	return nil
+}
+
+func writeTestKeyPair(t *testing.T, certFile, keyFile string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "localhost"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600))
+	require.NoError(t, os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600))
+}
+
+func TestTLSReloaderKeepsConfigOnReloadError(t *testing.T) {
+	dir := t.TempDir()
+	certFile := filepath.Join(dir, "tls.crt")
+	keyFile := filepath.Join(dir, "tls.key")
+	writeTestKeyPair(t, certFile, keyFile)
+
+	errCh := make(chan struct{}, 1)
+	logger := slog.New(reloadErrHandler{Handler: slog.DiscardHandler, errCh: errCh})
+
+	tlsConfig, err := newTLSReloader(logger, certFile, keyFile, "", &tls.Config{})
+	require.NoError(t, err)
+	require.NotNil(t, tlsConfig.GetCertificate)
+
+	// Replace the certificate with an invalid one; fsnotify reports the rename as a Create.
+	tmp := filepath.Join(dir, "tls.crt.tmp")
+	require.NoError(t, os.WriteFile(tmp, []byte("not a certificate"), 0o600))
+	require.NoError(t, os.Rename(tmp, certFile))
+
+	select {
+	case <-errCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reload error was not reported")
+	}
+
+	// The previous certificate must still be served after a failed reload.
+	deadline := time.Now().Add(200 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		cert, err := tlsConfig.GetCertificate(&tls.ClientHelloInfo{})
+		require.NoError(t, err)
+		require.NotNil(t, cert)
+		time.Sleep(10 * time.Millisecond)
 	}
 }
