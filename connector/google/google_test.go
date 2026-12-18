@@ -1007,3 +1007,57 @@ func TestTokenIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestTokenIdentityKeysUnavailable(t *testing.T) {
+	defer func(timeout time.Duration) { jwksFetchTimeout = timeout }(jwksFetchTimeout)
+	jwksFetchTimeout = 200 * time.Millisecond
+
+	conn, sign, _ := tokenExchangeSetup(t)
+	idToken := sign(map[string]any{
+		"iss": issuerURL,
+		"sub": "id-token-subject",
+		"aud": "some-other-audience",
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+
+	// /hang accepts the connection and never answers, /error fails right away.
+	// stop releases a hanging request when the test ends.
+	stop := make(chan struct{})
+	keys := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/hang" {
+			select {
+			case <-r.Context().Done():
+			case <-stop:
+			}
+			return
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer keys.Close()
+	defer close(stop)
+
+	for _, path := range []string{"/hang", "/error"} {
+		t.Run(path, func(t *testing.T) {
+			provider := (&oidc.ProviderConfig{
+				IssuerURL: issuerURL,
+				JWKSURL:   keys.URL + path,
+			}).NewProvider(t.Context())
+			conn.verifier, conn.exchangeVerifier = newVerifiers(t.Context(), provider, "testClient")
+
+			// Run the exchange in the background so the test fails instead of
+			// hanging when the key fetch has no limit.
+			errc := make(chan error, 1)
+			go func() {
+				_, err := conn.TokenIdentity(t.Context(), "urn:ietf:params:oauth:token-type:id_token", idToken)
+				errc <- err
+			}()
+			select {
+			case err := <-errc:
+				var unavailableErr *connector.UpstreamUnavailableError
+				require.ErrorAs(t, err, &unavailableErr)
+			case <-time.After(jwksFetchTimeout + 2*time.Second):
+				t.Fatal("token exchange hung, the key fetch is not bounded")
+			}
+		})
+	}
+}
