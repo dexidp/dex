@@ -29,6 +29,9 @@ const (
 	wildcardDomainToAdminEmail = "*"
 )
 
+// jwksFetchTimeout bounds a fetch of Google's signing keys.
+var jwksFetchTimeout = 5 * time.Second
+
 // Config holds configuration options for Google logins.
 type Config struct {
 	ClientID     string `json:"clientID"`
@@ -119,6 +122,7 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 	}
 
 	clientID := c.ClientID
+	verifier, exchangeVerifier := newVerifiers(ctx, provider, clientID)
 	return &googleConnector{
 		redirectURI: c.RedirectURI,
 		oauth2Config: &oauth2.Config{
@@ -128,13 +132,9 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 			Scopes:       scopes,
 			RedirectURL:  c.RedirectURI,
 		},
-		provider: provider,
-		verifier: provider.Verifier(
-			&oidc.Config{ClientID: clientID},
-		),
-		exchangeVerifier: provider.Verifier(
-			&oidc.Config{SkipClientIDCheck: true},
-		),
+		provider:                       provider,
+		verifier:                       verifier,
+		exchangeVerifier:               exchangeVerifier,
 		logger:                         logger,
 		cancel:                         cancel,
 		hostedDomains:                  c.HostedDomains,
@@ -145,6 +145,34 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 		adminSrv:                       adminSrv,
 		promptType:                     promptType,
 	}, nil
+}
+
+// newVerifiers returns the ID token verifiers for logins and token exchange.
+// go-oidc fetches the signing keys in the background, on a context detached
+// from the request, and every verification that needs the keys waits on that
+// one fetch. The default client has no overall timeout, so a keys endpoint that
+// accepts the connection and never answers would stall every verification.
+func newVerifiers(ctx context.Context, provider *oidc.Provider, clientID string) (verifier, exchangeVerifier *oidc.IDTokenVerifier) {
+	keysCtx := context.WithValue(ctx, oauth2.HTTPClient, &http.Client{
+		Timeout: jwksFetchTimeout,
+	})
+	verifier = provider.VerifierContext(keysCtx, &oidc.Config{ClientID: clientID})
+	exchangeVerifier = provider.VerifierContext(keysCtx, &oidc.Config{SkipClientIDCheck: true})
+	return verifier, exchangeVerifier
+}
+
+// verifyError wraps err from a token verification with msg. A failure to fetch
+// Google's signing keys becomes a connector.UpstreamUnavailableError, unless ctx
+// was canceled, because then the request ended and not the upstream. go-oidc
+// formats that failure into the verification error with %v, so it can only be
+// recognized by go-oidc's wording.
+func verifyError(ctx context.Context, msg string, err error) error {
+	unavailable := strings.HasPrefix(err.Error(), "failed to verify signature: fetching keys") && ctx.Err() == nil
+	err = fmt.Errorf("%s: %v", msg, err)
+	if unavailable {
+		return &connector.UpstreamUnavailableError{Err: err}
+	}
+	return err
 }
 
 var (
@@ -250,7 +278,7 @@ func (c *googleConnector) createIdentity(ctx context.Context, identity connector
 	}
 	idToken, err := c.verifier.Verify(ctx, rawIDToken)
 	if err != nil {
-		return identity, fmt.Errorf("google: failed to verify ID Token: %v", err)
+		return identity, verifyError(ctx, "google: failed to verify ID Token", err)
 	}
 
 	var claims googleClaims
@@ -278,7 +306,7 @@ func (c *googleConnector) TokenIdentity(ctx context.Context, subjectTokenType, s
 	case "urn:ietf:params:oauth:token-type:id_token":
 		idToken, err := c.exchangeVerifier.Verify(ctx, subjectToken)
 		if err != nil {
-			return identity, fmt.Errorf("google: failed to verify token: %v", err)
+			return identity, verifyError(ctx, "google: failed to verify token", err)
 		}
 		if err := idToken.Claims(&claims); err != nil {
 			return identity, fmt.Errorf("google: failed to decode claims: %v", err)
