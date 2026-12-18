@@ -87,7 +87,7 @@ web:
 #   issuer: dex
 #   logoURL: theme/logo.svg
 #   dir: web/
-#   Allowed values: light, dark
+#   Allowed values: light, dark, system
 #   theme: light
 
 # Configuration for telemetry
