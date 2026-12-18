@@ -840,7 +840,9 @@ func newTLSReloader(logger *slog.Logger, certFile, keyFile, caFile string, baseC
 
 			loaded, err := loadTLSConfig(certFile, keyFile, caFile, baseConfig)
 			if err != nil {
+				// keep serving the last good config instead of storing nil
 				logger.Error("reload TLS config", "err", err)
+				continue loop
 			}
 			ptr.Store(loaded)
 		}
