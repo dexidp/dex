@@ -3,6 +3,8 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"regexp"
 	"testing"
 	"time"
 
@@ -62,9 +64,10 @@ func TestHomeLoggedIn(t *testing.T) {
 	absoluteExpiry := now.Add(21 * time.Hour)
 
 	require.NoError(t, server.storage.CreateAuthSession(ctx, storage.AuthSession{
+		ID:             nonce,
+		Secret:         testSessionSecret(nonce),
 		UserID:         userID,
 		ConnectorID:    connectorID,
-		Nonce:          nonce,
 		CreatedAt:      sessionStart,
 		LastActivity:   now,
 		IdleExpiry:     idleExpiry,
@@ -88,7 +91,7 @@ func TestHomeLoggedIn(t *testing.T) {
 	req := httptest.NewRequest("GET", "/", nil)
 	req.AddCookie(&http.Cookie{
 		Name:  "dex_session",
-		Value: internal.SessionCookieValue(userID, connectorID, nonce, testSessionKey),
+		Value: internal.SessionCookieValue(nonce, testSessionSecret(nonce), testSessionKey),
 	})
 
 	rr := httptest.NewRecorder()
@@ -137,4 +140,35 @@ func TestHomeInvalidCookie(t *testing.T) {
 	require.NotContains(t, body, "/logout")
 	require.Contains(t, body, "Not signed in")
 	require.Contains(t, body, ".well-known/openid-configuration")
+}
+
+// TestHomeAssetURLsUnderNestedIssuerPath renders the landing page under an
+// issuer path of more than one segment, resolves the stylesheet reference the
+// way a browser would, and asks the same server for the result, query included.
+func TestHomeAssetURLsUnderNestedIssuerPath(t *testing.T) {
+	httpServer, server := newTestServerWithSessions(t, func(c *Config) {
+		c.Issuer += "/dex/idp"
+	})
+	defer httpServer.Close()
+
+	const reqPath = "/dex/idp"
+
+	rr := httptest.NewRecorder()
+	server.ServeHTTP(rr, httptest.NewRequest("GET", reqPath, nil))
+	require.Equal(t, http.StatusOK, rr.Code)
+
+	match := regexp.MustCompile(`href="([^"?]*static/main\.css(?:\?[^"]*)?)"`).FindStringSubmatch(rr.Body.String())
+	require.NotNil(t, match, "no stylesheet reference on the page")
+
+	base, err := url.Parse(reqPath)
+	require.NoError(t, err)
+	ref, err := url.Parse(match[1])
+	require.NoError(t, err)
+
+	resolved := base.ResolveReference(ref)
+	require.Equal(t, "/dex/idp/static/main.css", resolved.Path, "rendered href was %q", match[1])
+
+	rr = httptest.NewRecorder()
+	server.ServeHTTP(rr, httptest.NewRequest("GET", resolved.RequestURI(), nil))
+	require.Equal(t, http.StatusOK, rr.Code, "the stylesheet the page points at is not served")
 }

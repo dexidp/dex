@@ -37,11 +37,15 @@ func (h *Handler) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	rawIDToken := auth[len(prefix):]
 
-	verifier := oidc.NewVerifier(h.Issuer, &signer.KeySet{Signer: h.Signer}, &oidc.Config{SkipClientIDCheck: true})
+	verifier := oidc.NewVerifier(h.Issuer, &signer.KeySet{Signer: h.Signer, AcceptAccessTokens: true}, &oidc.Config{SkipClientIDCheck: true})
 	idToken, err := verifier.Verify(ctx, rawIDToken)
 	if err != nil {
 		h.Logger.ErrorContext(ctx, "failed to verify ID token", "err", err)
-		h.writeError(w, oauth2.AccessDenied, "Invalid bearer token.", http.StatusForbidden)
+		// RFC 6750 §3.1, referenced by OIDC Core §5.3.3: an expired, malformed or
+		// otherwise invalid access token is answered with 401 and invalid_token,
+		// so that a client knows to refresh it rather than give up.
+		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+		h.writeError(w, oauth2.InvalidToken, "Invalid bearer token.", http.StatusUnauthorized)
 		return
 	}
 

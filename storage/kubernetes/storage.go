@@ -47,6 +47,7 @@ const (
 const (
 	crdHandlingEnsure = "ensure"
 	crdHandlingCheck  = "check"
+	crdHandlingSkip   = "skip"
 )
 
 var _ storage.Storage = (*client)(nil)
@@ -63,6 +64,8 @@ type Config struct {
 	// Supported values:
 	// - "ensure": Attempt to create all missing CRDs. If any CRD creation fails, initialization fails. (default)
 	// - "check": Fail immediately if any CRDs are missing with message "storage is not initialized, CRDs are not created"
+	// - "skip": Bypass all CRD detection and creation, allowing Dex to run without permissions
+	//   to manage Custom Resource Definitions.
 	CRDHandling string `json:"crdHandling"`
 }
 
@@ -113,7 +116,7 @@ func (c *Config) open(logger *slog.Logger, waitForResources bool) (*client, erro
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	logger.Info("creating custom Kubernetes resources")
+	logger.Info("initializing Kubernetes storage", "crdHandling", cli.crdHandling)
 	if !cli.registerCustomResources() {
 		if waitForResources {
 			cancel()
@@ -157,6 +160,11 @@ func (c *Config) open(logger *slog.Logger, waitForResources bool) (*client, erro
 //
 // Creating a custom resource does not mean that they'll be immediately available.
 func (cli *client) registerCustomResources() bool {
+	if cli.crdHandling == crdHandlingSkip {
+		cli.logger.Info("crdHandling is 'skip', skipping CRD detection and creation")
+		return true
+	}
+
 	definitions := customResourceDefinitions(cli.crdAPIVersion)
 
 	// First pass: collect all CRDs that don't exist
@@ -392,7 +400,17 @@ func (cli *client) GetConnector(ctx context.Context, id string) (storage.Connect
 }
 
 func (cli *client) ListClients(ctx context.Context) ([]storage.Client, error) {
-	return nil, errors.New("not implemented")
+	var clientList ClientList
+	if err := cli.list(resourceClient, &clientList); err != nil {
+		return nil, fmt.Errorf("failed to list clients: %v", err)
+	}
+
+	clients := make([]storage.Client, len(clientList.Clients))
+	for i, c := range clientList.Clients {
+		clients[i] = toStorageClient(c)
+	}
+
+	return clients, nil
 }
 
 func (cli *client) ListRefreshTokens(ctx context.Context) ([]storage.RefreshToken, error) {
@@ -638,7 +656,7 @@ func (cli *client) GarbageCollect(ctx context.Context, now time.Time) (result st
 	var delErr error
 	for _, authRequest := range authRequests.AuthRequests {
 		if now.After(authRequest.Expiry) {
-			if err := cli.delete(resourceAuthRequest, authRequest.ObjectMeta.Name); err != nil {
+			if err := cli.delete(resourceAuthRequest, authRequest.ObjectMeta.Name); err != nil && !errors.Is(err, storage.ErrNotFound) {
 				cli.logger.Error("failed to delete auth request", "err", err)
 				delErr = fmt.Errorf("failed to delete auth request: %v", err)
 			}
@@ -656,7 +674,7 @@ func (cli *client) GarbageCollect(ctx context.Context, now time.Time) (result st
 
 	for _, authCode := range authCodes.AuthCodes {
 		if now.After(authCode.Expiry) {
-			if err := cli.delete(resourceAuthCode, authCode.ObjectMeta.Name); err != nil {
+			if err := cli.delete(resourceAuthCode, authCode.ObjectMeta.Name); err != nil && !errors.Is(err, storage.ErrNotFound) {
 				cli.logger.Error("failed to delete auth code", "err", err)
 				delErr = fmt.Errorf("failed to delete auth code: %v", err)
 			}
@@ -671,7 +689,7 @@ func (cli *client) GarbageCollect(ctx context.Context, now time.Time) (result st
 
 	for _, deviceRequest := range deviceRequests.DeviceRequests {
 		if now.After(deviceRequest.Expiry) {
-			if err := cli.delete(resourceDeviceRequest, deviceRequest.ObjectMeta.Name); err != nil {
+			if err := cli.delete(resourceDeviceRequest, deviceRequest.ObjectMeta.Name); err != nil && !errors.Is(err, storage.ErrNotFound) {
 				cli.logger.Error("failed to delete device request", "err", err)
 				delErr = fmt.Errorf("failed to delete device request: %v", err)
 			}
@@ -686,7 +704,7 @@ func (cli *client) GarbageCollect(ctx context.Context, now time.Time) (result st
 
 	for _, deviceToken := range deviceTokens.DeviceTokens {
 		if now.After(deviceToken.Expiry) {
-			if err := cli.delete(resourceDeviceToken, deviceToken.ObjectMeta.Name); err != nil {
+			if err := cli.delete(resourceDeviceToken, deviceToken.ObjectMeta.Name); err != nil && !errors.Is(err, storage.ErrNotFound) {
 				cli.logger.Error("failed to delete device token", "err", err)
 				delErr = fmt.Errorf("failed to delete device token: %v", err)
 			}
@@ -701,7 +719,7 @@ func (cli *client) GarbageCollect(ctx context.Context, now time.Time) (result st
 
 	for _, authSession := range authSessions.AuthSessions {
 		if now.After(authSession.AbsoluteExpiry) || now.After(authSession.IdleExpiry) {
-			if err := cli.delete(resourceAuthSession, authSession.ObjectMeta.Name); err != nil {
+			if err := cli.delete(resourceAuthSession, authSession.ObjectMeta.Name); err != nil && !errors.Is(err, storage.ErrNotFound) {
 				cli.logger.Error("failed to delete auth session", "err", err)
 				delErr = fmt.Errorf("failed to delete auth session: %v", err)
 			} else {
@@ -831,26 +849,25 @@ func (cli *client) CreateAuthSession(ctx context.Context, s storage.AuthSession)
 	return cli.post(resourceAuthSession, cli.fromStorageAuthSession(s))
 }
 
-func (cli *client) getAuthSession(userID, connectorID string) (AuthSession, error) {
+func (cli *client) getAuthSession(id string) (AuthSession, error) {
 	var s AuthSession
-	name := offlineTokenName(userID, connectorID, cli.hash)
-	if err := cli.get(resourceAuthSession, name, &s); err != nil {
+	if err := cli.get(resourceAuthSession, id, &s); err != nil {
 		return AuthSession{}, err
 	}
 	return s, nil
 }
 
-func (cli *client) GetAuthSession(ctx context.Context, userID, connectorID string) (storage.AuthSession, error) {
-	s, err := cli.getAuthSession(userID, connectorID)
+func (cli *client) GetAuthSession(ctx context.Context, id string) (storage.AuthSession, error) {
+	s, err := cli.getAuthSession(id)
 	if err != nil {
 		return storage.AuthSession{}, err
 	}
 	return toStorageAuthSession(s), nil
 }
 
-func (cli *client) UpdateAuthSession(ctx context.Context, userID, connectorID string, updater func(old storage.AuthSession) (storage.AuthSession, error)) error {
+func (cli *client) UpdateAuthSession(ctx context.Context, id string, updater func(old storage.AuthSession) (storage.AuthSession, error)) error {
 	return retryOnConflict(ctx, func() error {
-		s, err := cli.getAuthSession(userID, connectorID)
+		s, err := cli.getAuthSession(id)
 		if err != nil {
 			return err
 		}
@@ -880,8 +897,8 @@ func (cli *client) ListAuthSessions(ctx context.Context) ([]storage.AuthSession,
 	return sessions, nil
 }
 
-func (cli *client) DeleteAuthSession(ctx context.Context, userID, connectorID string) error {
-	s, err := cli.getAuthSession(userID, connectorID)
+func (cli *client) DeleteAuthSession(ctx context.Context, id string) error {
+	s, err := cli.getAuthSession(id)
 	if err != nil {
 		return err
 	}
@@ -897,33 +914,27 @@ func isKubernetesAPIConflictError(err error) bool {
 	return false
 }
 
+// conflictRetrySteps are the base pauses, in milliseconds, before each retry of
+// a write that conflicted. Each pause is its step plus up to the step again at
+// random, from 5-10ms to 200-400ms, 0.4-0.8s in total. A request to the
+// Kubernetes API takes milliseconds, so concurrent writers of one object, such
+// as parallel logins of one user updating the same OfflineSessions, need pauses
+// of that order to each get a turn.
+var conflictRetrySteps = []int{5, 10, 20, 50, 100, 200}
+
 func retryOnConflict(ctx context.Context, action func() error) error {
-	policy := []int{10, 20, 100, 300, 600}
-
-	attempts := 0
-	getNextStep := func() time.Duration {
-		step := policy[attempts]
-		return time.Duration(step*5+rand.Intn(step)) * time.Microsecond
-	}
-
-	if err := action(); err == nil || !isKubernetesAPIConflictError(err) {
-		return err
-	}
-
-	for {
+	err := action()
+	for attempt := 0; err != nil && isKubernetesAPIConflictError(err); attempt++ {
+		if attempt == len(conflictRetrySteps) {
+			return fmt.Errorf("maximum timeout reached while retrying a conflicted request: %w", err)
+		}
+		step := conflictRetrySteps[attempt]
 		select {
-		case <-time.After(getNextStep()):
-			err := action()
-			if err == nil || !isKubernetesAPIConflictError(err) {
-				return err
-			}
-
-			attempts++
-			if attempts >= 4 {
-				return fmt.Errorf("maximum timeout reached while retrying a conflicted request: %w", err)
-			}
+		case <-time.After(time.Duration(step+rand.Intn(step)) * time.Millisecond):
 		case <-ctx.Done():
 			return errors.New("canceled")
 		}
+		err = action()
 	}
+	return err
 }

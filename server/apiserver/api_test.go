@@ -85,6 +85,7 @@ func TestPassword(t *testing.T) {
 		Hash:     []byte("$2a$10$XVMN/Fid.Ks4CXgzo8fpR.iU1khOMsP5g9xQeXuBm1wXjRX8pjUtO"),
 		Username: "test",
 		UserId:   "test123",
+		Groups:   []string{"admins", "developers"},
 	}
 
 	createReq := api.CreatePasswordReq{
@@ -96,6 +97,25 @@ func TestPassword(t *testing.T) {
 			t.Fatalf("Unable to create password since %s already exists", createReq.Password.Email)
 		}
 		t.Fatalf("Unable to create password: %v", err)
+	}
+
+	created, err := s.GetPassword(ctx, email)
+	if err != nil {
+		t.Fatalf("Unable to retrieve password: %v", err)
+	}
+	if !slices.Equal(created.Groups, p.Groups) {
+		t.Fatalf("CreatePassword failed to store groups. Expected %v retrieved %v", p.Groups, created.Groups)
+	}
+
+	listResp, err := client.ListPasswords(ctx, &api.ListPasswordReq{})
+	if err != nil {
+		t.Fatalf("Unable to list passwords: %v", err)
+	}
+	if len(listResp.Passwords) != 1 {
+		t.Fatalf("Expected 1 password, got %d", len(listResp.Passwords))
+	}
+	if !slices.Equal(listResp.Passwords[0].Groups, p.Groups) {
+		t.Fatalf("ListPasswords failed to return groups. Expected %v retrieved %v", p.Groups, listResp.Passwords[0].Groups)
 	}
 
 	// Attempt to create a password that already exists.
@@ -154,6 +174,7 @@ func TestPassword(t *testing.T) {
 	updateReq := api.UpdatePasswordReq{
 		Email:       email,
 		NewUsername: "test1",
+		NewGroups:   []string{"admins"},
 	}
 
 	if _, err := client.UpdatePassword(ctx, &updateReq); err != nil {
@@ -167,6 +188,86 @@ func TestPassword(t *testing.T) {
 
 	if pass.Username != updateReq.NewUsername {
 		t.Fatalf("UpdatePassword failed. Expected username %s retrieved %s", updateReq.NewUsername, pass.Username)
+	}
+
+	if !slices.Equal(pass.Groups, updateReq.NewGroups) {
+		t.Fatalf("UpdatePassword failed. Expected groups %v retrieved %v", updateReq.NewGroups, pass.Groups)
+	}
+
+	// An update that does not mention groups leaves them alone.
+	if _, err := client.UpdatePassword(ctx, &api.UpdatePasswordReq{Email: email, NewUsername: "test2"}); err != nil {
+		t.Fatalf("Unable to update password: %v", err)
+	}
+
+	pass, err = s.GetPassword(ctx, email)
+	if err != nil {
+		t.Fatalf("Unable to retrieve password: %v", err)
+	}
+
+	if !slices.Equal(pass.Groups, []string{"admins"}) {
+		t.Fatalf("UpdatePassword changed groups it was not asked to. Expected %v retrieved %v", []string{"admins"}, pass.Groups)
+	}
+
+	if _, err := client.UpdatePassword(ctx, &api.UpdatePasswordReq{Email: email, NewGroups: []string{"ops", "admins", "ops"}}); err != nil {
+		t.Fatalf("Unable to update password: %v", err)
+	}
+
+	pass, err = s.GetPassword(ctx, email)
+	if err != nil {
+		t.Fatalf("Unable to retrieve password: %v", err)
+	}
+
+	normalized := []string{"admins", "ops"}
+	if !slices.Equal(pass.Groups, normalized) {
+		t.Fatalf("UpdatePassword failed to normalize groups. Expected %v retrieved %v", normalized, pass.Groups)
+	}
+
+	if _, err := client.UpdatePassword(ctx, &api.UpdatePasswordReq{Email: email, NewGroups: []string{"admins", ""}}); err == nil {
+		t.Fatal("UpdatePassword accepted an empty group name")
+	}
+
+	pass, err = s.GetPassword(ctx, email)
+	if err != nil {
+		t.Fatalf("Unable to retrieve password: %v", err)
+	}
+
+	if !slices.Equal(pass.Groups, normalized) {
+		t.Fatalf("Rejected UpdatePassword changed groups. Expected %v retrieved %v", normalized, pass.Groups)
+	}
+
+	emptyGroup := api.Password{
+		Email:    "empty-group@example.com",
+		Hash:     p.Hash,
+		Username: "empty-group",
+		UserId:   "empty-group",
+		Groups:   []string{""},
+	}
+	if _, err := client.CreatePassword(ctx, &api.CreatePasswordReq{Password: &emptyGroup}); err == nil {
+		t.Fatal("CreatePassword accepted an empty group name")
+	}
+
+	emptyUsername := api.Password{
+		Email:  "empty-username@example.com",
+		Hash:   p.Hash,
+		UserId: "empty-username",
+	}
+	if _, err := client.CreatePassword(ctx, &api.CreatePasswordReq{Password: &emptyUsername}); err == nil {
+		t.Fatal("CreatePassword accepted an empty username")
+	}
+	if _, err := s.GetPassword(ctx, emptyUsername.Email); err != storage.ErrNotFound {
+		t.Fatalf("Rejected CreatePassword stored a password. Expected %v retrieved %v", storage.ErrNotFound, err)
+	}
+
+	emptyEmail := api.Password{
+		Hash:     p.Hash,
+		Username: "empty-email",
+		UserId:   "empty-email",
+	}
+	if _, err := client.CreatePassword(ctx, &api.CreatePasswordReq{Password: &emptyEmail}); err == nil {
+		t.Fatal("CreatePassword accepted an empty email")
+	}
+	if _, err := s.GetPassword(ctx, emptyEmail.Email); err != storage.ErrNotFound {
+		t.Fatalf("Rejected CreatePassword stored a password. Expected %v retrieved %v", storage.ErrNotFound, err)
 	}
 
 	deleteReq := api.DeletePasswordReq{
@@ -998,11 +1099,10 @@ func TestGetAuthSession(t *testing.T) {
 	session := storage.AuthSession{
 		UserID:      "user1",
 		ConnectorID: "conn1",
-		Nonce:       "nonce123",
+		ID:          "nonce123", Secret: "nonce123",
 		ClientStates: map[string]*storage.ClientAuthState{
 			"client-a": {
-				Active:            true,
-				ExpiresAt:         now.Add(24 * time.Hour),
+				AuthenticatedAt:   now,
 				LastActivity:      now,
 				LastTokenIssuedAt: now,
 			},
@@ -1019,10 +1119,7 @@ func TestGetAuthSession(t *testing.T) {
 		t.Fatalf("create auth session: %v", err)
 	}
 
-	resp, err := client.GetAuthSession(ctx, &api.GetAuthSessionReq{
-		UserId:      "user1",
-		ConnectorId: "conn1",
-	})
+	resp, err := client.GetAuthSession(ctx, &api.GetAuthSessionReq{Id: "nonce123"})
 	if err != nil {
 		t.Fatalf("get auth session: %v", err)
 	}
@@ -1040,15 +1137,15 @@ func TestGetAuthSession(t *testing.T) {
 	if cs.ClientId != "client-a" {
 		t.Errorf("expected client_id 'client-a', got '%s'", cs.ClientId)
 	}
-	if !cs.Active {
-		t.Error("expected client state to be active")
+	if cs.AuthenticatedAt == 0 {
+		t.Error("expected client state to record an authentication")
+	}
+	if resp.Session.Id != "nonce123" {
+		t.Errorf("expected session id 'nonce123', got '%s'", resp.Session.Id)
 	}
 
 	// Not found case.
-	_, err = client.GetAuthSession(ctx, &api.GetAuthSessionReq{
-		UserId:      "nonexistent",
-		ConnectorId: "conn1",
-	})
+	_, err = client.GetAuthSession(ctx, &api.GetAuthSessionReq{Id: "nonexistent"})
 	if err == nil {
 		t.Fatal("expected error for non-existent session")
 	}
@@ -1067,9 +1164,9 @@ func TestListAuthSessions(t *testing.T) {
 
 	now := time.Now().UTC().Round(time.Second)
 	for _, sess := range []storage.AuthSession{
-		{UserID: "user1", ConnectorID: "conn1", Nonce: "n1", ClientStates: map[string]*storage.ClientAuthState{}, CreatedAt: now, LastActivity: now, AbsoluteExpiry: now.Add(time.Hour), IdleExpiry: now.Add(time.Hour)},
-		{UserID: "user1", ConnectorID: "conn2", Nonce: "n2", ClientStates: map[string]*storage.ClientAuthState{}, CreatedAt: now, LastActivity: now, AbsoluteExpiry: now.Add(time.Hour), IdleExpiry: now.Add(time.Hour)},
-		{UserID: "user2", ConnectorID: "conn1", Nonce: "n3", ClientStates: map[string]*storage.ClientAuthState{}, CreatedAt: now, LastActivity: now, AbsoluteExpiry: now.Add(time.Hour), IdleExpiry: now.Add(time.Hour)},
+		{UserID: "user1", ConnectorID: "conn1", ID: "n1", Secret: "n1", ClientStates: map[string]*storage.ClientAuthState{}, CreatedAt: now, LastActivity: now, AbsoluteExpiry: now.Add(time.Hour), IdleExpiry: now.Add(time.Hour)},
+		{UserID: "user1", ConnectorID: "conn2", ID: "n2", Secret: "n2", ClientStates: map[string]*storage.ClientAuthState{}, CreatedAt: now, LastActivity: now, AbsoluteExpiry: now.Add(time.Hour), IdleExpiry: now.Add(time.Hour)},
+		{UserID: "user2", ConnectorID: "conn1", ID: "n3", Secret: "n3", ClientStates: map[string]*storage.ClientAuthState{}, CreatedAt: now, LastActivity: now, AbsoluteExpiry: now.Add(time.Hour), IdleExpiry: now.Add(time.Hour)},
 	} {
 		if err := s.CreateAuthSession(ctx, sess); err != nil {
 			t.Fatalf("create auth session: %v", err)
@@ -1093,6 +1190,24 @@ func TestListAuthSessions(t *testing.T) {
 	if len(resp.Sessions) != 2 {
 		t.Fatalf("expected 2 sessions for user1, got %d", len(resp.Sessions))
 	}
+
+	// Filter by connector_id, and by both: one user signed in through two
+	// connectors is two sessions, and a caller may want either or one of them.
+	resp, err = client.ListAuthSessions(ctx, &api.ListAuthSessionsReq{ConnectorId: "conn1"})
+	if err != nil {
+		t.Fatalf("list auth sessions by connector: %v", err)
+	}
+	if len(resp.Sessions) != 2 {
+		t.Fatalf("expected 2 sessions on conn1, got %d", len(resp.Sessions))
+	}
+
+	resp, err = client.ListAuthSessions(ctx, &api.ListAuthSessionsReq{UserId: "user1", ConnectorId: "conn2"})
+	if err != nil {
+		t.Fatalf("list auth sessions by user and connector: %v", err)
+	}
+	if len(resp.Sessions) != 1 {
+		t.Fatalf("expected 1 session for user1 on conn2, got %d", len(resp.Sessions))
+	}
 }
 
 func TestDeleteAuthSession(t *testing.T) {
@@ -1110,7 +1225,7 @@ func TestDeleteAuthSession(t *testing.T) {
 
 	// Create session.
 	session := storage.AuthSession{
-		UserID: "user1", ConnectorID: "conn1", Nonce: "n1",
+		UserID: "user1", ConnectorID: "conn1", ID: "n1", Secret: "n1",
 		ClientStates:   map[string]*storage.ClientAuthState{},
 		CreatedAt:      now,
 		LastActivity:   now,
@@ -1140,9 +1255,7 @@ func TestDeleteAuthSession(t *testing.T) {
 	}
 
 	// Delete session.
-	resp, err := client.DeleteAuthSession(ctx, &api.DeleteAuthSessionReq{
-		UserId: "user1", ConnectorId: "conn1",
-	})
+	resp, err := client.DeleteAuthSession(ctx, &api.DeleteAuthSessionReq{Id: "n1"})
 	if err != nil {
 		t.Fatalf("delete auth session: %v", err)
 	}
@@ -1151,7 +1264,7 @@ func TestDeleteAuthSession(t *testing.T) {
 	}
 
 	// Verify session is gone.
-	_, err = s.GetAuthSession(ctx, "user1", "conn1")
+	_, err = s.GetAuthSession(ctx, "n1")
 	if err == nil {
 		t.Error("expected auth session to be deleted")
 	}
@@ -1163,9 +1276,7 @@ func TestDeleteAuthSession(t *testing.T) {
 	}
 
 	// Not found case.
-	resp, err = client.DeleteAuthSession(ctx, &api.DeleteAuthSessionReq{
-		UserId: "user1", ConnectorId: "conn1",
-	})
+	resp, err = client.DeleteAuthSession(ctx, &api.DeleteAuthSessionReq{Id: "n1"})
 	if err != nil {
 		t.Fatalf("delete auth session: %v", err)
 	}
@@ -1187,9 +1298,9 @@ func TestTerminateSessionsByConnector(t *testing.T) {
 
 	now := time.Now().UTC().Round(time.Second)
 	for _, sess := range []storage.AuthSession{
-		{UserID: "user1", ConnectorID: "target-conn", Nonce: "n1", ClientStates: map[string]*storage.ClientAuthState{}, CreatedAt: now, LastActivity: now, AbsoluteExpiry: now.Add(time.Hour), IdleExpiry: now.Add(time.Hour)},
-		{UserID: "user2", ConnectorID: "target-conn", Nonce: "n2", ClientStates: map[string]*storage.ClientAuthState{}, CreatedAt: now, LastActivity: now, AbsoluteExpiry: now.Add(time.Hour), IdleExpiry: now.Add(time.Hour)},
-		{UserID: "user3", ConnectorID: "other-conn", Nonce: "n3", ClientStates: map[string]*storage.ClientAuthState{}, CreatedAt: now, LastActivity: now, AbsoluteExpiry: now.Add(time.Hour), IdleExpiry: now.Add(time.Hour)},
+		{UserID: "user1", ConnectorID: "target-conn", ID: "n1", Secret: "n1", ClientStates: map[string]*storage.ClientAuthState{}, CreatedAt: now, LastActivity: now, AbsoluteExpiry: now.Add(time.Hour), IdleExpiry: now.Add(time.Hour)},
+		{UserID: "user2", ConnectorID: "target-conn", ID: "n2", Secret: "n2", ClientStates: map[string]*storage.ClientAuthState{}, CreatedAt: now, LastActivity: now, AbsoluteExpiry: now.Add(time.Hour), IdleExpiry: now.Add(time.Hour)},
+		{UserID: "user3", ConnectorID: "other-conn", ID: "n3", Secret: "n3", ClientStates: map[string]*storage.ClientAuthState{}, CreatedAt: now, LastActivity: now, AbsoluteExpiry: now.Add(time.Hour), IdleExpiry: now.Add(time.Hour)},
 	} {
 		if err := s.CreateAuthSession(ctx, sess); err != nil {
 			t.Fatalf("create auth session: %v", err)
@@ -1229,9 +1340,9 @@ func TestTerminateSessionsByUser(t *testing.T) {
 
 	now := time.Now().UTC().Round(time.Second)
 	for _, sess := range []storage.AuthSession{
-		{UserID: "target-user", ConnectorID: "conn1", Nonce: "n1", ClientStates: map[string]*storage.ClientAuthState{}, CreatedAt: now, LastActivity: now, AbsoluteExpiry: now.Add(time.Hour), IdleExpiry: now.Add(time.Hour)},
-		{UserID: "target-user", ConnectorID: "conn2", Nonce: "n2", ClientStates: map[string]*storage.ClientAuthState{}, CreatedAt: now, LastActivity: now, AbsoluteExpiry: now.Add(time.Hour), IdleExpiry: now.Add(time.Hour)},
-		{UserID: "other-user", ConnectorID: "conn1", Nonce: "n3", ClientStates: map[string]*storage.ClientAuthState{}, CreatedAt: now, LastActivity: now, AbsoluteExpiry: now.Add(time.Hour), IdleExpiry: now.Add(time.Hour)},
+		{UserID: "target-user", ConnectorID: "conn1", ID: "n1", Secret: "n1", ClientStates: map[string]*storage.ClientAuthState{}, CreatedAt: now, LastActivity: now, AbsoluteExpiry: now.Add(time.Hour), IdleExpiry: now.Add(time.Hour)},
+		{UserID: "target-user", ConnectorID: "conn2", ID: "n2", Secret: "n2", ClientStates: map[string]*storage.ClientAuthState{}, CreatedAt: now, LastActivity: now, AbsoluteExpiry: now.Add(time.Hour), IdleExpiry: now.Add(time.Hour)},
+		{UserID: "other-user", ConnectorID: "conn1", ID: "n3", Secret: "n3", ClientStates: map[string]*storage.ClientAuthState{}, CreatedAt: now, LastActivity: now, AbsoluteExpiry: now.Add(time.Hour), IdleExpiry: now.Add(time.Hour)},
 	} {
 		if err := s.CreateAuthSession(ctx, sess); err != nil {
 			t.Fatalf("create auth session: %v", err)
@@ -1371,7 +1482,7 @@ func TestDeleteUserIdentity(t *testing.T) {
 		t.Fatalf("create user identity: %v", err)
 	}
 	if err := s.CreateAuthSession(ctx, storage.AuthSession{
-		UserID: "user1", ConnectorID: "conn1", Nonce: "n",
+		UserID: "user1", ConnectorID: "conn1", ID: "n", Secret: "n",
 		ClientStates: map[string]*storage.ClientAuthState{}, CreatedAt: now, LastActivity: now,
 		AbsoluteExpiry: now.Add(time.Hour), IdleExpiry: now.Add(time.Hour),
 	}); err != nil {
@@ -1415,7 +1526,7 @@ func TestDeleteUserIdentity(t *testing.T) {
 	if _, err := s.GetUserIdentity(ctx, "user1", "conn1"); err == nil {
 		t.Error("expected user identity to be deleted")
 	}
-	if _, err := s.GetAuthSession(ctx, "user1", "conn1"); err == nil {
+	if _, err := s.GetAuthSession(ctx, "n"); err == nil {
 		t.Error("expected auth session to be deleted")
 	}
 	if _, err := s.GetRefresh(ctx, refreshID); err == nil {
@@ -1739,13 +1850,13 @@ func TestMissingSessionsIdentitiesCRUDFeatureFlag(t *testing.T) {
 
 	ctx := t.Context()
 
-	if _, err := client.GetAuthSession(ctx, &api.GetAuthSessionReq{UserId: "u", ConnectorId: "c"}); err == nil {
+	if _, err := client.GetAuthSession(ctx, &api.GetAuthSessionReq{Id: "s"}); err == nil {
 		t.Error("GetAuthSession should fail without feature flag")
 	}
 	if _, err := client.ListAuthSessions(ctx, &api.ListAuthSessionsReq{}); err == nil {
 		t.Error("ListAuthSessions should fail without feature flag")
 	}
-	if _, err := client.DeleteAuthSession(ctx, &api.DeleteAuthSessionReq{UserId: "u", ConnectorId: "c"}); err == nil {
+	if _, err := client.DeleteAuthSession(ctx, &api.DeleteAuthSessionReq{Id: "s"}); err == nil {
 		t.Error("DeleteAuthSession should fail without feature flag")
 	}
 	if _, err := client.TerminateSessionsByConnector(ctx, &api.TerminateSessionsByConnectorReq{ConnectorId: "c"}); err == nil {
@@ -1798,16 +1909,16 @@ func TestSessionsIdentitiesZeroTimeConversion(t *testing.T) {
 
 	// Client authenticated but no token issued yet: LastTokenIssuedAt is zero.
 	if err := s.CreateAuthSession(ctx, storage.AuthSession{
-		UserID: "user1", ConnectorID: "conn1", Nonce: "n",
+		UserID: "user1", ConnectorID: "conn1", ID: "n", Secret: "n",
 		ClientStates: map[string]*storage.ClientAuthState{
-			"client-a": {Active: true, ExpiresAt: now.Add(time.Hour), LastActivity: now},
+			"client-a": {AuthenticatedAt: now, LastActivity: now},
 		},
 		CreatedAt: now, LastActivity: now, AbsoluteExpiry: now.Add(time.Hour), IdleExpiry: now.Add(time.Hour),
 	}); err != nil {
 		t.Fatalf("create auth session: %v", err)
 	}
 
-	sessResp, err := client.GetAuthSession(ctx, &api.GetAuthSessionReq{UserId: "user1", ConnectorId: "conn1"})
+	sessResp, err := client.GetAuthSession(ctx, &api.GetAuthSessionReq{Id: "n"})
 	if err != nil {
 		t.Fatalf("get auth session: %v", err)
 	}
@@ -1852,11 +1963,11 @@ func TestSessionsIdentitiesValidation(t *testing.T) {
 
 	ctx := t.Context()
 
-	if _, err := client.GetAuthSession(ctx, &api.GetAuthSessionReq{ConnectorId: "c"}); err == nil {
-		t.Error("GetAuthSession should reject empty user_id")
+	if _, err := client.GetAuthSession(ctx, &api.GetAuthSessionReq{}); err == nil {
+		t.Error("GetAuthSession should reject an empty id")
 	}
-	if _, err := client.GetAuthSession(ctx, &api.GetAuthSessionReq{UserId: "u"}); err == nil {
-		t.Error("GetAuthSession should reject empty connector_id")
+	if _, err := client.DeleteAuthSession(ctx, &api.DeleteAuthSessionReq{}); err == nil {
+		t.Error("DeleteAuthSession should reject an empty id")
 	}
 	if _, err := client.TerminateSessionsByConnector(ctx, &api.TerminateSessionsByConnectorReq{}); err == nil {
 		t.Error("TerminateSessionsByConnector should reject empty connector_id")
