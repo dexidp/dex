@@ -75,6 +75,10 @@ type Config struct {
 	// If set, the server will use this connector to handle password grants
 	PasswordConnector string
 
+	// If set, client_credentials clients unknown to storage are authenticated by
+	// this password connector, and their groups come from it.
+	ClientCredentialsConnector string
+
 	// PKCE configuration
 	PKCE authflow.PKCEConfig
 

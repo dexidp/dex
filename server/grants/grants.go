@@ -29,6 +29,11 @@ type Request struct {
 	Nonce        string
 	ConnectorID  string
 
+	// DirectoryClient is set when the client is not in storage and will be
+	// authenticated by the client_credentials connector instead.
+	DirectoryClient bool
+	GrantType       string
+
 	// authorization_code
 	Code         string
 	RedirectURI  string
@@ -65,6 +70,7 @@ func parseRequest(r *http.Request) (*Request, *oauth2.Error) {
 	}
 
 	req := &Request{
+		GrantType:          r.PostFormValue("grant_type"),
 		Scopes:             strings.Fields(r.PostFormValue("scope")),
 		Nonce:              r.PostFormValue("nonce"),
 		ConnectorID:        r.PostFormValue("connector_id"),
@@ -146,18 +152,19 @@ type ScopePolicy struct {
 // resolution and writing the response or error — while each grant carries only
 // its own narrow dependencies. It mounts its own routes (router.Handler).
 type Handler struct {
-	Issuer              *tokens.Issuer
-	Storage             storage.Storage
-	Connectors          *connectors.Cache
-	Now                 func() time.Time
-	Logger              *slog.Logger
-	PasswordConnector   string
-	RefreshPolicy       *tokens.RefreshStrategy
-	Sessions            *session.Manager
-	SessionsEnabled     bool
-	SupportedGrantTypes []string
-	IDJAG               *IDJAGConfig
-	IDJAGMetrics        *IDJAGMetrics
+	Issuer                     *tokens.Issuer
+	Storage                    storage.Storage
+	Connectors                 *connectors.Cache
+	Now                        func() time.Time
+	Logger                     *slog.Logger
+	PasswordConnector          string
+	ClientCredentialsConnector string
+	RefreshPolicy              *tokens.RefreshStrategy
+	Sessions                   *session.Manager
+	SessionsEnabled            bool
+	SupportedGrantTypes        []string
+	IDJAG                      *IDJAGConfig
+	IDJAGMetrics               *IDJAGMetrics
 
 	grants map[string]Grant
 }
@@ -176,7 +183,7 @@ func (h *Handler) register(supported []string, gs ...Grant) {
 func (h *Handler) Mount(m router.Mux) {
 	h.grants = map[string]Grant{}
 	h.register(h.SupportedGrantTypes,
-		&clientCredentials{issuer: h.Issuer, logger: h.Logger},
+		&clientCredentials{issuer: h.Issuer, logger: h.Logger, connectorID: h.ClientCredentialsConnector},
 		&password{issuer: h.Issuer, logger: h.Logger, connectorID: h.PasswordConnector, storage: h.Storage, sessionsEnabled: h.SessionsEnabled, now: h.Now},
 		&tokenExchange{issuer: h.Issuer, logger: h.Logger, idJAG: newIDJAG(h.IDJAG, h.Issuer, h.Sessions, h.IDJAGMetrics, h.Logger)},
 		&authorizationCode{issuer: h.Issuer, storage: h.Storage, connectors: h.Connectors, now: h.Now, logger: h.Logger},
@@ -340,6 +347,9 @@ func (h *Handler) resolveConnector(ctx context.Context, connID string, client st
 // authenticateClient resolves the client from the parsed credentials. On failure
 // it writes the error response and returns ok=false.
 func (h *Handler) authenticateClient(w http.ResponseWriter, r *http.Request, req *Request) (storage.Client, bool) {
+	if client, ok := h.directoryClient(r.Context(), req); ok {
+		return client, true
+	}
 	client, oerr := AuthenticateClient(r.Context(), h.Storage, h.Logger, req.ClientID, req.ClientSecret)
 	if oerr != nil {
 		h.writeError(w, r, oerr)
@@ -386,4 +396,19 @@ func shouldIssueRefreshToken(conn connectors.Connector, scopes []string) bool {
 		return false
 	}
 	return slices.Contains(scopes, tokens.ScopeOfflineAccess)
+}
+
+// directoryClient reports whether a client_credentials request is for a client
+// that is not registered in Dex and should be authenticated by the configured
+// client_credentials connector instead. The connector checks the secret later,
+// in the grant's Authorize.
+func (h *Handler) directoryClient(ctx context.Context, req *Request) (storage.Client, bool) {
+	if req.GrantType != oauth2.GrantTypeClientCredentials || h.ClientCredentialsConnector == "" || req.ClientID == "" || req.ClientSecret == "" {
+		return storage.Client{}, false
+	}
+	if _, err := h.Storage.GetClient(ctx, req.ClientID); !errors.Is(err, storage.ErrNotFound) {
+		return storage.Client{}, false
+	}
+	req.DirectoryClient = true
+	return storage.Client{ID: req.ClientID, Name: req.ClientID}, true
 }

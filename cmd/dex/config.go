@@ -295,6 +295,9 @@ type OAuth2 struct {
 	AlwaysShowLoginScreen bool `json:"alwaysShowLoginScreen"`
 	// This is the connector that can be used for password grant
 	PasswordConnector string `json:"passwordConnector"`
+	// ClientCredentialsConnector, if set, lets client_credentials clients that are
+	// not registered in Dex authenticate against this password connector (e.g. LDAP).
+	ClientCredentialsConnector string `json:"clientCredentialsConnector"`
 	// PKCE configuration
 	PKCE PKCE `json:"pkce"`
 	// TokenExchange configuration

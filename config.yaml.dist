@@ -134,6 +134,13 @@ web:
 #   # Uncomment to use a specific connector for password grants
 #   passwordConnector: local
 #
+#   # Uncomment to let client_credentials clients that are not registered in Dex
+#   # authenticate against a password connector (for example LDAP). The client ID
+#   # and secret are checked by the connector, and the token's claims, including
+#   # groups, come from it. Limit that connector to the grant with
+#   # `grantTypes: [client_credentials]` so it is not offered for user login.
+#   clientCredentialsConnector: ldap-clients
+#
 #   # PKCE (Proof Key for Code Exchange) configuration
 #   pkce:
 #     # If true, PKCE is required for all authorization code flows (OAuth 2.1).
