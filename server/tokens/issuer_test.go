@@ -20,6 +20,11 @@ import (
 
 func newTestIssuer(t *testing.T) (*Issuer, storage.Storage) {
 	t.Helper()
+	return newTestIssuerWithExpiry(t, NewExpiryPolicy(time.Hour, nil), time.Now)
+}
+
+func newTestIssuerWithExpiry(t *testing.T, expiry *ExpiryPolicy, now func() time.Time) (*Issuer, storage.Storage) {
+	t.Helper()
 	logger := slog.New(slog.DiscardHandler)
 	store := memory.New(logger)
 
@@ -31,7 +36,7 @@ func newTestIssuer(t *testing.T) (*Issuer, storage.Storage) {
 	issuerURL, err := url.Parse("https://issuer.example.com")
 	require.NoError(t, err)
 
-	return NewIssuer(store, sig, *issuerURL, time.Hour, time.Now, logger), store
+	return NewIssuer(store, sig, *issuerURL, expiry, now, logger), store
 }
 
 func testAuthorization() Authorization {
@@ -139,4 +144,27 @@ func TestIssuerAccessTokenOmitsAtHash(t *testing.T) {
 	wantAtHash, err := AccessTokenHash(jose.RS256, ts.AccessToken)
 	require.NoError(t, err)
 	require.Equal(t, wantAtHash, claims(ts.IDToken)["at_hash"], "ID token at_hash must verify against the access token")
+}
+
+func TestSignIDTokenUsesConnectorExpiryOverride(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC()
+
+	expiry := NewExpiryPolicy(time.Hour, nil)
+	require.NoError(t, expiry.Upsert("short", &storage.ConnectorExpiry{IDTokens: "5m"}))
+
+	iss, _ := newTestIssuerWithExpiry(t, expiry, func() time.Time { return now })
+
+	auth := testAuthorization()
+	auth.ConnectorID = "short"
+	_, expiryShort, err := iss.SignIDToken(ctx, auth, "", "")
+	require.NoError(t, err)
+	require.Equal(t, now.Add(5*time.Minute), expiryShort.UTC(),
+		"per-connector override must apply")
+
+	auth.ConnectorID = "unknown"
+	_, expiryGlobal, err := iss.SignIDToken(ctx, auth, "", "")
+	require.NoError(t, err)
+	require.Equal(t, now.Add(time.Hour), expiryGlobal.UTC(),
+		"unknown connector must fall back to global")
 }
