@@ -202,29 +202,17 @@ func (c *googleConnector) LoginURL(s connector.Scopes, callbackURL, state string
 	return c.oauth2Config.AuthCodeURL(state, opts...), nil, nil
 }
 
-type oauth2Error struct {
-	error            string
-	errorDescription string
-}
-
-func (e *oauth2Error) Error() string {
-	if e.errorDescription == "" {
-		return e.error
-	}
-	return e.error + ": " + e.errorDescription
-}
-
 func (c *googleConnector) HandleCallback(s connector.Scopes, connData []byte, r *http.Request) (identity connector.Identity, err error) {
 	q := r.URL.Query()
 	if errType := q.Get("error"); errType != "" {
-		return identity, &oauth2Error{errType, q.Get("error_description")}
+		return identity, connector.CallbackError(errType, q.Get("error_description"))
 	}
 
 	ctx := context.WithValue(r.Context(), oauth2.HTTPClient, c.httpClient)
 
 	token, err := c.oauth2Config.Exchange(ctx, q.Get("code"))
 	if err != nil {
-		return identity, fmt.Errorf("google: failed to get token: %v", err)
+		return identity, connector.ExchangeError("google", err)
 	}
 
 	return c.createIdentity(ctx, identity, s, token)

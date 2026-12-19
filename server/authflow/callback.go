@@ -87,10 +87,25 @@ func (h *Handler) handleConnectorCallback(w http.ResponseWriter, r *http.Request
 
 	if err != nil {
 		h.Logger.ErrorContext(r.Context(), "failed to authenticate", "err", err)
-		var groupsErr *connector.UserNotInRequiredGroupsError
-		if errors.As(err, &groupsErr) {
+		var (
+			groupsErr          *connector.UserNotInRequiredGroupsError
+			accessDeniedErr    *connector.AccessDeniedError
+			noVerifiedEmailErr *connector.NoVerifiedEmailError
+			invalidGrantErr    *connector.InvalidGrantError
+			unavailableErr     *connector.UpstreamUnavailableError
+		)
+		switch {
+		case errors.As(err, &groupsErr):
 			h.renderError(r, w, http.StatusForbidden, ErrMsgNotInRequiredGroups)
-		} else {
+		case errors.As(err, &accessDeniedErr):
+			h.renderError(r, w, http.StatusForbidden, ErrMsgAccessDenied)
+		case errors.As(err, &noVerifiedEmailErr):
+			h.renderError(r, w, http.StatusForbidden, ErrMsgNoVerifiedEmail)
+		case errors.As(err, &invalidGrantErr):
+			h.renderError(r, w, http.StatusBadRequest, ErrMsgInvalidGrant)
+		case errors.As(err, &unavailableErr):
+			h.renderError(r, w, http.StatusBadGateway, ErrMsgUpstreamUnavailable)
+		default:
 			h.renderError(r, w, http.StatusInternalServerError, ErrMsgAuthenticationFailed)
 		}
 		return
