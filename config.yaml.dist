@@ -46,6 +46,7 @@ storage:
   # type: kubernetes
   # config:
   #   kubeConfigFile: $HOME/.kube/config
+  #   # crdHandling: ensure # one of "ensure", "check" or "skip"; "skip" disables CRD detection and creation
 
 # HTTP service configuration
 web:
@@ -100,7 +101,7 @@ web:
 #   type: local
 #   config:
 #     keysRotationPeriod: "6h"
-#     algorithm: "RS256" # supported values: "RS256" (default) and "ES256"; a change rotates the signing key on the next restart
+#     algorithm: "RS256" # supported values: "RS256" (default), "RS384", "RS512", "ES256", "ES384", "ES512", "ML-DSA-44", "ML-DSA-65" and "ML-DSA-87"; a change rotates the signing key on the next restart
 
 # Authentication sessions configuration.
 # Requires DEX_SESSIONS_ENABLED=true feature flag.
