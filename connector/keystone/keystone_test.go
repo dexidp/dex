@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -664,5 +665,15 @@ func TestLoginUserDetailsUnavailable(t *testing.T) {
 	}
 	if validPW {
 		t.Fatal("expected the login not to be reported as valid")
+	}
+}
+
+func TestOpenSetsHTTPTimeout(t *testing.T) {
+	c, err := (&Config{Domain: "default", Host: "http://keystone.invalid"}).Open("keystone", slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.(*conn).client.Timeout; got != httpTimeout {
+		t.Fatalf("keystone HTTP client timeout = %v, want %v", got, httpTimeout)
 	}
 }
