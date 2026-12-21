@@ -3,10 +3,13 @@ package google
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -32,6 +35,9 @@ const (
 
 // jwksFetchTimeout bounds a fetch of Google's signing keys.
 var jwksFetchTimeout = 5 * time.Second
+
+// googleTokenInfoURL returns which client an access token was issued to.
+const googleTokenInfoURL = "https://oauth2.googleapis.com/tokeninfo"
 
 // Config holds configuration options for Google logins.
 type Config struct {
@@ -133,7 +139,7 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 	}
 
 	clientID := c.ClientID
-	verifier, exchangeVerifier := newVerifiers(ctx, provider, clientID)
+	verifier := newVerifier(ctx, provider, clientID)
 	return &googleConnector{
 		redirectURI: c.RedirectURI,
 		oauth2Config: &oauth2.Config{
@@ -143,10 +149,11 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 			Scopes:       scopes,
 			RedirectURL:  c.RedirectURI,
 		},
+		clientID:                       clientID,
 		provider:                       provider,
 		verifier:                       verifier,
-		exchangeVerifier:               exchangeVerifier,
 		httpClient:                     httpClient,
+		tokenInfoURL:                   googleTokenInfoURL,
 		logger:                         logger,
 		cancel:                         cancel,
 		hostedDomains:                  c.HostedDomains,
@@ -159,18 +166,16 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 	}, nil
 }
 
-// newVerifiers returns the ID token verifiers for logins and token exchange.
+// newVerifier returns the ID token verifier for logins and token exchange.
 // go-oidc fetches the signing keys in the background, on a context detached
 // from the request, and every verification that needs the keys waits on that
 // one fetch. The default client has no overall timeout, so a keys endpoint that
 // accepts the connection and never answers would stall every verification.
-func newVerifiers(ctx context.Context, provider *oidc.Provider, clientID string) (verifier, exchangeVerifier *oidc.IDTokenVerifier) {
+func newVerifier(ctx context.Context, provider *oidc.Provider, clientID string) *oidc.IDTokenVerifier {
 	keysCtx := context.WithValue(ctx, oauth2.HTTPClient, &http.Client{
 		Timeout: jwksFetchTimeout,
 	})
-	verifier = provider.VerifierContext(keysCtx, &oidc.Config{ClientID: clientID})
-	exchangeVerifier = provider.VerifierContext(keysCtx, &oidc.Config{SkipClientIDCheck: true})
-	return verifier, exchangeVerifier
+	return provider.VerifierContext(keysCtx, &oidc.Config{ClientID: clientID})
 }
 
 // verifyError wraps err from a token verification with msg. A failure to fetch
@@ -196,10 +201,11 @@ var (
 type googleConnector struct {
 	redirectURI                    string
 	oauth2Config                   *oauth2.Config
+	clientID                       string
 	provider                       *oidc.Provider
 	verifier                       *oidc.IDTokenVerifier
 	httpClient                     *http.Client
-	exchangeVerifier               *oidc.IDTokenVerifier
+	tokenInfoURL                   string
 	cancel                         context.CancelFunc
 	logger                         *slog.Logger
 	hostedDomains                  []string
@@ -298,8 +304,10 @@ func (c *googleConnector) createIdentity(ctx context.Context, identity connector
 
 // TokenIdentity is used for token exchange. It accepts a Google ID token, which
 // is verified against Google's signing keys, or a Google access token, which is
-// verified by calling Google's userinfo endpoint. The same hosted domain and
-// group checks as a regular login apply.
+// checked with Google's tokeninfo endpoint and then read from userinfo. Either
+// token must have been issued to the connector's client ID, otherwise any site
+// with "Sign in with Google" could replay its users' tokens here. The same
+// hosted domain and group checks as a regular login apply.
 //
 // Scopes aren't part of a token exchange request, so groups are always fetched
 // when the connector is configured for it, and the server decides whether to
@@ -310,7 +318,7 @@ func (c *googleConnector) TokenIdentity(ctx context.Context, subjectTokenType, s
 
 	switch subjectTokenType {
 	case "urn:ietf:params:oauth:token-type:id_token":
-		idToken, err := c.exchangeVerifier.Verify(ctx, subjectToken)
+		idToken, err := c.verifier.Verify(ctx, subjectToken)
 		if err != nil {
 			return identity, verifyError(ctx, "google: failed to verify token", err)
 		}
@@ -319,6 +327,10 @@ func (c *googleConnector) TokenIdentity(ctx context.Context, subjectTokenType, s
 		}
 		claims.Subject = idToken.Subject
 	case "urn:ietf:params:oauth:token-type:access_token":
+		tokenSubject, err := c.accessTokenSubject(ctx, subjectToken)
+		if err != nil {
+			return identity, err
+		}
 		userInfo, err := c.provider.UserInfo(ctx, oauth2.StaticTokenSource(&oauth2.Token{
 			AccessToken: subjectToken,
 			TokenType:   "Bearer",
@@ -328,6 +340,9 @@ func (c *googleConnector) TokenIdentity(ctx context.Context, subjectTokenType, s
 		}
 		if err := userInfo.Claims(&claims); err != nil {
 			return identity, fmt.Errorf("google: failed to decode userinfo claims: %v", err)
+		}
+		if userInfo.Subject != tokenSubject {
+			return identity, errors.New("google: userinfo subject does not match the access token")
 		}
 		claims.Subject = userInfo.Subject
 	default:
@@ -339,6 +354,41 @@ func (c *googleConnector) TokenIdentity(ctx context.Context, subjectTokenType, s
 	}
 
 	return c.identityFromClaims(identity, connector.Scopes{Groups: true}, claims, "")
+}
+
+// accessTokenSubject asks Google's tokeninfo endpoint about an access token and
+// returns its subject if it was issued to the connector's client ID. Userinfo
+// can't tell which client a token belongs to.
+func (c *googleConnector) accessTokenSubject(ctx context.Context, accessToken string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.tokenInfoURL,
+		strings.NewReader(url.Values{"access_token": {accessToken}}.Encode()))
+	if err != nil {
+		return "", fmt.Errorf("google: failed to create tokeninfo request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("google: failed to check access token: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("google: access token rejected by tokeninfo: %s", resp.Status)
+	}
+
+	var info struct {
+		Audience string `json:"aud"`
+		Subject  string `json:"sub"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&info); err != nil {
+		return "", fmt.Errorf("google: failed to decode tokeninfo response: %v", err)
+	}
+	if info.Audience != c.clientID {
+		return "", errors.New("google: access token was not issued to this client")
+	}
+	if info.Subject == "" {
+		return "", errors.New(`google: tokeninfo response has no "sub"`)
+	}
+	return info.Subject, nil
 }
 
 func (c *googleConnector) identityFromClaims(identity connector.Identity, s connector.Scopes, claims googleClaims, refreshToken string) (connector.Identity, error) {

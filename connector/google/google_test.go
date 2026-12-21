@@ -831,8 +831,22 @@ func tokenExchangeSetup(t *testing.T) (*googleConnector, func(claims map[string]
 	}
 
 	mux := http.NewServeMux()
+	// tokeninfo knows two access tokens: one issued to the connector's client
+	// and one issued to some other client.
+	mux.HandleFunc("/tokeninfo", func(w http.ResponseWriter, r *http.Request) {
+		aud := map[string]string{
+			"valid-access-token":        "testClient",
+			"other-client-access-token": "other-client",
+		}[r.PostFormValue("access_token")]
+		if r.Method != http.MethodPost || aud == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"aud": aud, "azp": aud, "sub": "userinfo-subject"})
+	})
 	mux.HandleFunc("/userinfo", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer valid-access-token" {
+		if auth := r.Header.Get("Authorization"); auth != "Bearer valid-access-token" && auth != "Bearer other-client-access-token" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -859,11 +873,12 @@ func tokenExchangeSetup(t *testing.T) (*googleConnector, func(claims map[string]
 	}).NewProvider(t.Context())
 
 	conn := &googleConnector{
-		provider:         provider,
-		verifier:         oidc.NewVerifier(issuerURL, keySet, &oidc.Config{ClientID: "testClient"}),
-		exchangeVerifier: oidc.NewVerifier(issuerURL, keySet, &oidc.Config{SkipClientIDCheck: true}),
-		logger:           slog.New(slog.DiscardHandler),
-		adminSrv:         map[string]*admin.Service{},
+		clientID:     "testClient",
+		provider:     provider,
+		verifier:     oidc.NewVerifier(issuerURL, keySet, &oidc.Config{ClientID: "testClient"}),
+		tokenInfoURL: ts.URL + "/tokeninfo",
+		logger:       slog.New(slog.DiscardHandler),
+		adminSrv:     map[string]*admin.Service{},
 	}
 	return conn, sign, ts
 }
@@ -878,7 +893,7 @@ func TestTokenIdentity(t *testing.T) {
 		claims := map[string]any{
 			"iss":            issuerURL,
 			"sub":            "id-token-subject",
-			"aud":            "some-other-audience",
+			"aud":            "testClient",
 			"exp":            time.Now().Add(time.Hour).Unix(),
 			"name":           "User One",
 			"email":          "user_1@dexidp.com",
@@ -937,6 +952,14 @@ func TestTokenIdentity(t *testing.T) {
 			wantErr:    "not in any of the required groups",
 		},
 		{
+			name:      "id token issued to another client",
+			tokenType: idTokenType,
+			token: func(sign func(map[string]any) string) string {
+				return sign(idTokenClaims(map[string]any{"aud": "other-client"}))
+			},
+			wantErr: "failed to verify token",
+		},
+		{
 			name:      "id token from another issuer",
 			tokenType: idTokenType,
 			token: func(sign func(map[string]any) string) string {
@@ -973,10 +996,16 @@ func TestTokenIdentity(t *testing.T) {
 			},
 		},
 		{
-			name:      "access token rejected by userinfo",
+			name:      "access token issued to another client",
+			tokenType: accessTokenType,
+			token:     func(func(map[string]any) string) string { return "other-client-access-token" },
+			wantErr:   "not issued to this client",
+		},
+		{
+			name:      "access token rejected by tokeninfo",
 			tokenType: accessTokenType,
 			token:     func(func(map[string]any) string) string { return "bad-access-token" },
-			wantErr:   "error loading userinfo",
+			wantErr:   "rejected by tokeninfo",
 		},
 		{
 			name:      "unknown token type",
@@ -1016,7 +1045,7 @@ func TestTokenIdentityKeysUnavailable(t *testing.T) {
 	idToken := sign(map[string]any{
 		"iss": issuerURL,
 		"sub": "id-token-subject",
-		"aud": "some-other-audience",
+		"aud": "testClient",
 		"exp": time.Now().Add(time.Hour).Unix(),
 	})
 
@@ -1042,7 +1071,7 @@ func TestTokenIdentityKeysUnavailable(t *testing.T) {
 				IssuerURL: issuerURL,
 				JWKSURL:   keys.URL + path,
 			}).NewProvider(t.Context())
-			conn.verifier, conn.exchangeVerifier = newVerifiers(t.Context(), provider, "testClient")
+			conn.verifier = newVerifier(t.Context(), provider, "testClient")
 
 			// Run the exchange in the background so the test fails instead of
 			// hanging when the key fetch has no limit.
