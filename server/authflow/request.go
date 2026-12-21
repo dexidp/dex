@@ -53,7 +53,10 @@ func (err *redirectedAuthErr) Error() string { return err.Description }
 func (err *redirectedAuthErr) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		v := url.Values{}
-		v.Add("state", err.State)
+		// "state" is returned only if the client sent one (RFC 6749 section 4.1.2.1).
+		if err.State != "" {
+			v.Add("state", err.State)
+		}
 		v.Add("error", err.Type)
 		if err.Description != "" {
 			v.Add("error_description", err.Description)
