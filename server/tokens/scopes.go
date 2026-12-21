@@ -48,3 +48,20 @@ func ParseScopes(scopes []string) connector.Scopes {
 	}
 	return s
 }
+
+// CrossClientScope returns the scope that requests peerID as an audience.
+func CrossClientScope(peerID string) string {
+	return scopeCrossClientPrefix + peerID
+}
+
+// WithCrossClientScope returns scopes plus the cross-client scope for peerID,
+// without duplicating it. The input slice is not modified.
+func WithCrossClientScope(scopes []string, peerID string) []string {
+	scope := CrossClientScope(peerID)
+	if slices.Contains(scopes, scope) {
+		return scopes
+	}
+	out := make([]string, 0, len(scopes)+1)
+	out = append(out, scopes...)
+	return append(out, scope)
+}
