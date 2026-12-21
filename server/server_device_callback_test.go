@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dexidp/dex/server/device"
 	"github.com/dexidp/dex/server/oauth2"
 	"github.com/dexidp/dex/storage"
 )
@@ -347,5 +349,96 @@ func TestDeviceCallback(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDeviceFlowWithPKCEEnforced(t *testing.T) {
+	ctx := t.Context()
+
+	httpServer, s := newTestServer(t, func(c *Config) {
+		c.PKCE.Enforce = true
+	})
+	defer httpServer.Close()
+
+	client := storage.Client{
+		ID:           "testclient",
+		RedirectURIs: []string{s.issuerURL.AbsPath(oauth2.DeviceCallbackURI), "http://example.com/callback"},
+		Public:       true,
+	}
+	if err := s.storage.CreateClient(ctx, client); err != nil {
+		t.Fatalf("failed to create client: %v", err)
+	}
+
+	resp, err := http.PostForm(httpServer.URL+"/device/code", url.Values{
+		"client_id": {"testclient"},
+		"scope":     {"openid email"},
+	})
+	if err != nil {
+		t.Fatalf("device code request failed: %v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("failed to read device code response: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("device code: expected 200, got %d: %s", resp.StatusCode, body)
+	}
+	var deviceCode device.DeviceCodeResponse
+	if err := json.Unmarshal(body, &deviceCode); err != nil {
+		t.Fatalf("unexpected device code response %q: %v", body, err)
+	}
+
+	resp, err = http.PostForm(httpServer.URL+"/device/auth/verify_code", url.Values{"user_code": {deviceCode.UserCode}})
+	if err != nil {
+		t.Fatalf("verify_code request failed: %v", err)
+	}
+	defer resp.Body.Close()
+	body, err = io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("failed to read verify_code response: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("verify_code with PKCE enforced: expected 200, got %d: %s", resp.StatusCode, body)
+	}
+
+	resp, err = http.PostForm(httpServer.URL+"/token", url.Values{
+		"grant_type":  {oauth2.GrantTypeDeviceCode},
+		"device_code": {deviceCode.DeviceCode},
+	})
+	if err != nil {
+		t.Fatalf("token request failed: %v", err)
+	}
+	defer resp.Body.Close()
+	body, err = io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("failed to read token response: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("device token: expected 200, got %d: %s", resp.StatusCode, body)
+	}
+
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	authURL := httpServer.URL + "/auth?response_type=code&client_id=testclient&redirect_uri=http://example.com/callback&scope=openid"
+	resp, err = noRedirect.Get(authURL)
+	if err != nil {
+		t.Fatalf("auth request failed: %v", err)
+	}
+	defer resp.Body.Close()
+	loc, err := resp.Location()
+	if err != nil {
+		t.Fatalf("/auth did not redirect to the connector: %v", err)
+	}
+	resp, err = noRedirect.Get(loc.String())
+	if err != nil {
+		t.Fatalf("connector login request failed: %v", err)
+	}
+	defer resp.Body.Close()
+	errLoc, err := resp.Location()
+	if err != nil {
+		t.Fatalf("login without code_challenge did not redirect with an error: status %d: %v", resp.StatusCode, err)
+	}
+	if errLoc.Query().Get("error") != "invalid_request" || !strings.Contains(errLoc.Query().Get("error_description"), "PKCE is required") {
+		t.Fatalf("login without code_challenge: expected invalid_request PKCE required, got %s", errLoc)
 	}
 }

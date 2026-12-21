@@ -317,6 +317,9 @@ func testClientCRUD(t *testing.T, s storage.Storage) {
 		BackchannelLogoutURI:   "https://auth.example.com/backchannel-logout",
 		PostLogoutRedirectURIs: []string{"https://auth.example.com/"},
 		RefreshTokenLifetime:   storage.RefreshTokenLifetimeSession,
+		ClientCredentialsClaims: &storage.ClientCredentialsClaims{
+			Groups: []string{"admins", "developers"},
+		},
 	}
 	err := s.DeleteClient(ctx, id1)
 	mustBeErrNotFound(t, "client", err)
@@ -370,6 +373,7 @@ func testClientCRUD(t *testing.T, s storage.Storage) {
 	err = s.UpdateClient(ctx, id1, func(old storage.Client) (storage.Client, error) {
 		old.RefreshTokenLifetime = storage.RefreshTokenLifetimeStandalone
 		old.BackchannelLogoutURI = "https://auth.example.com/logout-2"
+		old.ClientCredentialsClaims = &storage.ClientCredentialsClaims{Groups: []string{"operators"}}
 		return old, nil
 	})
 	if err != nil {
@@ -377,6 +381,18 @@ func testClientCRUD(t *testing.T, s storage.Storage) {
 	}
 	c1.RefreshTokenLifetime = storage.RefreshTokenLifetimeStandalone
 	c1.BackchannelLogoutURI = "https://auth.example.com/logout-2"
+	c1.ClientCredentialsClaims = &storage.ClientCredentialsClaims{Groups: []string{"operators"}}
+	getAndCompare(id1, c1)
+
+	// Clearing ClientCredentialsClaims reads back as nil.
+	err = s.UpdateClient(ctx, id1, func(old storage.Client) (storage.Client, error) {
+		old.ClientCredentialsClaims = nil
+		return old, nil
+	})
+	if err != nil {
+		t.Errorf("update client: %v", err)
+	}
+	c1.ClientCredentialsClaims = nil
 	getAndCompare(id1, c1)
 
 	// Verify SSOSharedWith nil vs empty slice roundtrip.
@@ -1354,6 +1370,19 @@ func testDeviceTokenCRUD(t *testing.T, s storage.Storage) {
 	if !reflect.DeepEqual(got.PKCE, codeChallenge) {
 		t.Fatalf("storage does not support PKCE, wanted challenge=%#v got %#v", codeChallenge, got.PKCE)
 	}
+
+	// Delete is the atomic single-use gate the device_code grant redeems through,
+	// so deleting the token once must succeed and a second delete of the same code
+	// must report it already gone. That ErrNotFound is what lets a concurrent loser
+	// be told the code is spent rather than handed the token a second time.
+	if err := s.DeleteDeviceToken(ctx, d1.DeviceCode); err != nil {
+		t.Fatalf("failed to delete device token: %v", err)
+	}
+	err = s.DeleteDeviceToken(ctx, d1.DeviceCode)
+	mustBeErrNotFound(t, "device token", err)
+
+	_, err = s.GetDeviceToken(ctx, d1.DeviceCode)
+	mustBeErrNotFound(t, "device token", err)
 }
 
 func testUserIdentityCRUD(t *testing.T, s storage.Storage) {
