@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/go-jose/go-jose/v4"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/dexidp/dex/pkg/featureflags"
@@ -627,14 +626,12 @@ func (s *Signer) UnmarshalJSON(b []byte) error {
 }
 
 func normalizeLocalSignerConfig(c *signer.LocalConfig) error {
-	if c.Algorithm == "" {
-		c.Algorithm = jose.RS256
-		return nil
+	alg, err := c.SigningAlgorithm()
+	if err != nil {
+		return err
 	}
-	if c.Algorithm == jose.RS256 || c.Algorithm == jose.ES256 {
-		return nil
-	}
-	return fmt.Errorf("unsupported local signer algorithm %q", c.Algorithm)
+	c.Algorithm = alg
+	return nil
 }
 
 // Connector is a magical type that can unmarshal YAML dynamically. The

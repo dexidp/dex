@@ -458,6 +458,9 @@ func (r responseTest) run(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn.now = func() time.Time { return now }
+	if conn.validator != nil && len(conn.certs) > 0 {
+		conn.validator.Clock = dsig.NewFakeClockAt(conn.certs[0].NotBefore.Add(time.Hour))
+	}
 	resp, err := os.ReadFile(r.respFile)
 	if err != nil {
 		t.Fatal(err)
@@ -600,6 +603,7 @@ func runVerify(t *testing.T, ca string, resp string, shouldSucceed bool) {
 	s := certStore{[]*x509.Certificate{cert}}
 
 	validator := dsig.NewDefaultValidationContext(s)
+	validator.Clock = dsig.NewFakeClockAt(cert.NotBefore.Add(time.Hour))
 
 	data, err := os.ReadFile(resp)
 	if err != nil {

@@ -686,6 +686,34 @@ enablePasswordDB: true
 			},
 		},
 		{
+			name: "local signer with ML-DSA-65 algorithm",
+			config: `
+issuer: http://127.0.0.1:5556/dex
+storage:
+  type: memory
+web:
+  http: 0.0.0.0:5556
+signer:
+  type: local
+  config:
+    keysRotationPeriod: 6h
+    algorithm: ML-DSA-65
+enablePasswordDB: true
+`,
+			wantErr: false,
+			check: func(c *Config) error {
+				localConfig, ok := c.Signer.Config.(*signer.LocalConfig)
+				if !ok {
+					t.Error("expected LocalConfig")
+					return nil
+				}
+				if localConfig.Algorithm != jose.MLDSA65 {
+					t.Errorf("expected algorithm 'ML-DSA-65', got %q", localConfig.Algorithm)
+				}
+				return nil
+			},
+		},
+		{
 			name: "local signer with invalid algorithm",
 			config: `
 issuer: http://127.0.0.1:5556/dex
@@ -697,11 +725,11 @@ signer:
   type: local
   config:
     keysRotationPeriod: 6h
-    algorithm: ES512
+    algorithm: PS256
 enablePasswordDB: true
 `,
 			wantErr:     true,
-			errContains: `parse signer config: unsupported local signer algorithm "ES512"`,
+			errContains: `parse signer config: unsupported local signer algorithm "PS256"`,
 		},
 		{
 			name: "local signer without config",
