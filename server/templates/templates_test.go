@@ -49,11 +49,13 @@ func TestRelativeURL(t *testing.T) {
 			expected:   "dex/static/main.css",
 		},
 		{
+			// A browser at "/dex/idp" resolves against "/dex/", so the asset
+			// sits one segment below that.
 			name:       "server-root-page-nested",
 			serverPath: "/dex/idp",
 			reqPath:    "/dex/idp",
 			assetPath:  "theme/styles.css",
-			expected:   "dex/idp/theme/styles.css",
+			expected:   "idp/theme/styles.css",
 		},
 		{
 			name:       "server-root-no-subpath",

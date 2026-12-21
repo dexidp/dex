@@ -151,7 +151,8 @@ func (rt *RefreshStore) Rotate(ctx context.Context, storageToken *storage.Refres
 	}
 
 	ident := IdentityFromClaims(storageToken.Claims)
-	lastUsed := rt.now()
+	now := rt.now()
+	lastUsed := now
 	mint := false
 	var claimedFrom time.Time
 	var prevObsolete string
@@ -161,6 +162,9 @@ func (rt *RefreshStore) Rotate(ctx context.Context, storageToken *storage.Refres
 		// Reset per execution: a backend that retries the updater (kubernetes,
 		// on conflict) must not carry a stale decision from an earlier run.
 		mint = false
+		newToken.Token = requestToken.Token
+		ident = IdentityFromClaims(storageToken.Claims)
+		lastUsed = now
 
 		rotationEnabled := strategy.RotationEnabled()
 		reusingAllowed := strategy.AllowedToReuse(old.LastUsed)
@@ -168,6 +172,7 @@ func (rt *RefreshStore) Rotate(ctx context.Context, storageToken *storage.Refres
 		switch {
 		case !rotationEnabled && reusingAllowed:
 			// Rotation disabled and the token was used recently: nothing to advance.
+			ident = IdentityFromClaims(old.Claims)
 			old.ConnectorData = nil
 			return old, nil
 
@@ -180,6 +185,9 @@ func (rt *RefreshStore) Rotate(ctx context.Context, storageToken *storage.Refres
 			if old.ObsoleteToken == requestToken.Token {
 				newToken.Token = old.Token
 			}
+
+			// Read claims from the live row rather than the pre-update snapshot.
+			ident = IdentityFromClaims(old.Claims)
 
 			// Do not advance last-used while the token may still be reused.
 			lastUsed = old.LastUsed
