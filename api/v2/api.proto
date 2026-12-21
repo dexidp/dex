@@ -76,6 +76,12 @@ message DeleteClientResp {
   bool not_found = 1;
 }
 
+// StringList wraps a list of strings to distinguish between
+// "not specified" (no update) and "empty list" (cleared).
+message StringList {
+  repeated string values = 1;
+}
+
 // UpdateClientReq is a request to update an existing client.
 message UpdateClientReq {
     string id = 1;
@@ -94,6 +100,21 @@ message UpdateClientReq {
     // to be tellable apart from "leave it alone" to put a client back on the
     // default lifetime.
     optional string refresh_token_lifetime = 10;
+    // The new_* fields give the repeated fields above explicit presence,
+    // which proto3 repeated fields lack: an empty list is not encoded on
+    // the wire, so they cannot tell "clear the list" apart from "leave it
+    // unchanged". When a new_* field is set it is applied exactly as given
+    // (including an empty list) and the matching field above is ignored.
+    // When it is not set the field above applies as before.
+    StringList new_redirect_uris = 11;
+    StringList new_trusted_peers = 12;
+    StringList new_allowed_connectors = 13;
+    StringList new_sso_shared_with = 14;
+    StringList new_post_logout_redirect_uris = 15;
+    // Optional for the same reason as backchannel_logout_uri: an empty
+    // value has to be tellable apart from "leave it alone" to remove the
+    // client's logo URL.
+    optional string new_logo_url = 16;
 }
 
 // UpdateClientResp returns the response from updating a client.
