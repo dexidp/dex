@@ -101,16 +101,20 @@ func (c *Config) Open(id string, logger *slog.Logger) (connector.Connector, erro
 		g.apiURL = "https://" + c.HostName + "/api/v3"
 	}
 
+	var rootCAs []string
 	if c.RootCA != "" {
 		if c.HostName == "" {
 			return nil, errors.New("invalid connector config: Host name field required for a root certificate file")
 		}
 		g.rootCA = c.RootCA
+		rootCAs = []string{g.rootCA}
+	}
 
-		var err error
-		if g.httpClient, err = httpclient.NewHTTPClient([]string{g.rootCA}, false); err != nil {
-			return nil, fmt.Errorf("failed to create HTTP client: %v", err)
-		}
+	// Always use a client from NewHTTPClient so requests get its default
+	// timeout, not only when a custom root CA is configured.
+	var err error
+	if g.httpClient, err = httpclient.NewHTTPClient(rootCAs, false); err != nil {
+		return nil, fmt.Errorf("failed to create HTTP client: %v", err)
 	}
 	g.loadAllGroups = c.LoadAllGroups
 

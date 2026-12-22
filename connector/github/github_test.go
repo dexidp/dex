@@ -4,12 +4,15 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -859,5 +862,37 @@ func TestRefreshUpstreamRejection(t *testing.T) {
 	var retrieveErr *oauth2.RetrieveError
 	if !errors.As(err, &retrieveErr) || retrieveErr.ErrorCode != "invalid_grant" {
 		t.Fatalf("expected the upstream invalid_grant in the error chain, got %v", err)
+	}
+}
+
+func TestOpenWithoutRootCASetsHTTPTimeout(t *testing.T) {
+	c, err := (&Config{}).Open("github", slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gc := c.(*githubConnector)
+	if gc.httpClient == nil {
+		t.Fatal("expected an HTTP client without a root CA")
+	}
+	if got := gc.httpClient.Timeout; got != 30*time.Second {
+		t.Fatalf("github HTTP client timeout = %v, want %v", got, 30*time.Second)
+	}
+}
+
+func TestOpenWithRootCASetsHTTPTimeout(t *testing.T) {
+	ts := httptest.NewTLSServer(http.NotFoundHandler())
+	defer ts.Close()
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ts.Certificate().Raw})
+	if err := os.WriteFile(caFile, caPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	c, err := (&Config{HostName: "github.example.com", RootCA: caFile}).Open("github", slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.(*githubConnector).httpClient.Timeout; got != 30*time.Second {
+		t.Fatalf("github HTTP client timeout = %v, want %v", got, 30*time.Second)
 	}
 }
