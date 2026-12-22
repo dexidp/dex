@@ -596,7 +596,7 @@ func runServe(options serveOptions) error {
 			return fmt.Errorf("invalid config: %v", err)
 		}
 
-		tlsConfig, err := newTLSReloader(logger, c.Web.TLSCert, c.Web.TLSKey, "", baseTLSConfig)
+		tlsConfig, err := newWebTLSConfig(logger, c.Web, baseTLSConfig)
 		if err != nil {
 			return fmt.Errorf("invalid config: get HTTP TLS: %v", err)
 		}
@@ -666,6 +666,11 @@ func runServe(options serveOptions) error {
 		logger.Info("shutdown now", "err", err)
 	}
 	return nil
+}
+
+// newWebTLSConfig returns the reloading TLS config for the web HTTPS endpoint.
+func newWebTLSConfig(logger *slog.Logger, web Web, baseConfig *tls.Config) (*tls.Config, error) {
+	return newTLSReloader(logger, web.TLSCert, web.TLSKey, web.TLSClientCA, baseConfig)
 }
 
 // applyWebTLSPreferences sets the cipher suites and curve preferences configured in web on cfg.
@@ -773,7 +778,7 @@ func pprofHandler(router *http.ServeMux) {
 }
 
 // newTLSReloader returns a [tls.Config] with GetCertificate or GetConfigForClient set
-// to reload certificates from the given paths on SIGHUP or on file creates (atomic update via rename).
+// to reload certificates from the given paths on SIGHUP, file writes, or atomic file and projected volume updates.
 func newTLSReloader(logger *slog.Logger, certFile, keyFile, caFile string, baseConfig *tls.Config) (*tls.Config, error) {
 	// trigger reload on channel
 	sigc := make(chan os.Signal, 1)
@@ -830,7 +835,10 @@ func newTLSReloader(logger *slog.Logger, certFile, keyFile, caFile string, baseC
 			case sig := <-sigc:
 				logger.Debug("reloading cert from signal", "signal", sig)
 			case evt := <-watcher.Events:
-				if _, ok := watchFiles[evt.Name]; !ok || !evt.Has(fsnotify.Create) {
+				_, watchedFile := watchFiles[evt.Name]
+				_, watchedDir := watchDirs[filepath.Dir(evt.Name)]
+				projectedUpdate := watchedDir && filepath.Base(evt.Name) == "..data" && evt.Has(fsnotify.Create)
+				if !projectedUpdate && (!watchedFile || !evt.Has(fsnotify.Create|fsnotify.Write)) {
 					continue loop
 				}
 				logger.Debug("reloading cert from fsnotify", "event", evt.Name, "operation", evt.Op.String())
@@ -841,6 +849,7 @@ func newTLSReloader(logger *slog.Logger, certFile, keyFile, caFile string, baseC
 			loaded, err := loadTLSConfig(certFile, keyFile, caFile, baseConfig)
 			if err != nil {
 				logger.Error("reload TLS config", "err", err)
+				continue
 			}
 			ptr.Store(loaded)
 		}
@@ -853,6 +862,8 @@ func newTLSReloader(logger *slog.Logger, certFile, keyFile, caFile string, baseC
 		initialConfig.GetConfigForClient = func(chi *tls.ClientHelloInfo) (*tls.Config, error) { return ptr.Load(), nil }
 	} else {
 		// net/http only uses Certificates or GetCertificate
+		initialConfig = initialConfig.Clone()
+		initialConfig.Certificates = nil // Always call GetCertificate, including clients without SNI.
 		initialConfig.GetCertificate = func(chi *tls.ClientHelloInfo) (*tls.Certificate, error) { return &ptr.Load().Certificates[0], nil }
 	}
 	return initialConfig, nil

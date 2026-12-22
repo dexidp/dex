@@ -53,6 +53,8 @@ web:
   # https: 127.0.0.1:5554
   # tlsCert: /etc/dex/tls.crt
   # tlsKey: /etc/dex/tls.key
+  # Require client certificates signed by this CA on the HTTPS endpoint (mutual TLS).
+  # tlsClientCA: /etc/dex/client-ca.crt
   # headers:
   #   X-Frame-Options: "DENY"
   #   X-Content-Type-Options: "nosniff"
