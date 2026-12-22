@@ -27,9 +27,9 @@ import (
 // routes.
 type testMux struct{ r *mux.Router }
 
-func (m testMux) Handle(p string, h http.Handler)         { m.r.Handle(p, h) }
-func (m testMux) HandleFunc(p string, h http.HandlerFunc) { m.r.HandleFunc(p, h) }
-func (m testMux) HandleCORS(p string, h http.HandlerFunc) { m.r.HandleFunc(p, h) }
+func (m testMux) Handle(p string, h http.Handler, _ ...string)         { m.r.Handle(p, h) }
+func (m testMux) HandleFunc(p string, h http.HandlerFunc, _ ...string) { m.r.HandleFunc(p, h) }
+func (m testMux) HandleCORS(p string, h http.HandlerFunc, _ ...string) { m.r.HandleFunc(p, h) }
 func (m testMux) HandlePrefix(p string, h http.Handler) {
 	m.r.PathPrefix(p).Handler(http.StripPrefix(p, h))
 }

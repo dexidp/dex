@@ -155,6 +155,9 @@ func newServer(ctx context.Context, c Config) (*Server, error) {
 		RealIP:       router.ParseRealIP(c.RealIPHeader, c.TrustedRealIPCIDRs),
 		CORSOrigins:  c.AllowedOrigins,
 		CORSHeaders:  c.AllowedHeaders,
+		MethodNotAllowed: func(w http.ResponseWriter, r *http.Request) {
+			s.renderError(r, w, http.StatusMethodNotAllowed, authflow.ErrMsgMethodNotAllowed)
+		},
 	}), c, rc)
 	s.mux = r
 

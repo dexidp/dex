@@ -29,9 +29,6 @@ func (h *Handler) handleConnectorCallback(w http.ResponseWriter, r *http.Request
 			h.renderError(r, w, http.StatusBadRequest, "User session error.")
 			return
 		}
-	default:
-		h.renderError(r, w, http.StatusBadRequest, "Method not supported")
-		return
 	}
 
 	authReq, err := h.Storage.GetAuthRequest(ctx, authID)

@@ -56,15 +56,15 @@ type Handler struct {
 func (h *Handler) Mount(m router.Mux) {
 	m.HandleFunc("/auth", h.handleAuthorization)
 	m.HandleFunc("/auth/{connector}", h.handleConnectorLogin)
-	m.HandleFunc("/auth/{connector}/login", h.handlePasswordLogin)
+	m.HandleFunc("/auth/{connector}/login", h.handlePasswordLogin, http.MethodGet, http.MethodPost)
 	// The bare /callback serves OAuth/OIDC redirects, where X-Remote-* never
 	// belongs, so strip it: a client must not spoof the authproxy connector here.
 	// The /callback/{connector} route is authproxy's own and passes them through.
 	m.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
 		stripRemoteHeaders(r)
 		h.handleConnectorCallback(w, r)
-	})
-	m.HandleFunc("/callback/{connector}", h.handleConnectorCallback)
+	}, http.MethodGet, http.MethodPost)
+	m.HandleFunc("/callback/{connector}", h.handleConnectorCallback, http.MethodGet, http.MethodPost)
 }
 
 // stripRemoteHeaders drops the X-Remote-* request headers the authproxy
