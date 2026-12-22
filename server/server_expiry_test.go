@@ -68,3 +68,29 @@ func TestNewServerClampsLooserConnectorExpiry(t *testing.T) {
 	require.Equal(t, time.Hour, srv.expiryPolicy.RefreshStrategy("mock").AbsoluteLifetime(),
 		"the stricter fields of the override must survive")
 }
+
+func TestConnectorExpiryFollowsStorage(t *testing.T) {
+	ctx := t.Context()
+	_, srv := newTestServerWith(t, []storage.Connector{mockConnector("mock")}, nil)
+
+	// Write to storage directly, as another replica would.
+	for _, tc := range []struct {
+		version string
+		expiry  *storage.ConnectorExpiry
+		want    time.Duration
+	}{
+		{"2", &storage.ConnectorExpiry{IDTokens: "5m"}, 5 * time.Minute},
+		{"3", &storage.ConnectorExpiry{IDTokens: "10m"}, 10 * time.Minute},
+		{"4", nil, 24 * time.Hour},
+		// A connector deleted and created again starts over at the same version.
+		{"4", &storage.ConnectorExpiry{IDTokens: "15m"}, 15 * time.Minute},
+	} {
+		require.NoError(t, srv.storage.UpdateConnector(ctx, "mock", func(c storage.Connector) (storage.Connector, error) {
+			c.ResourceVersion, c.Expiry = tc.version, tc.expiry
+			return c, nil
+		}))
+		_, err := srv.connectors.Get(ctx, "mock")
+		require.NoError(t, err)
+		require.Equal(t, tc.want, srv.expiryPolicy.IDTokensValidFor("mock"))
+	}
+}

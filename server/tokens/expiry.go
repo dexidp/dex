@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"sync"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 // connectorExpiryOverride carries per-connector token lifetime overrides.
 // A zero or nil field inherits the global value.
 type connectorExpiryOverride struct {
+	source           *storage.ConnectorExpiry // what the override was built from
 	IDTokensValidFor time.Duration
 	RefreshStrategy  *RefreshStrategy
 }
@@ -20,13 +22,13 @@ type connectorExpiryOverride struct {
 // ExpiryPolicy resolves the effective token lifetimes for a connector: the
 // global values, unless an override installed with Upsert says otherwise. The
 // issuer, the refresh grant, introspection and the gRPC API all resolve
-// through it, so an override installed through the gRPC API is immediately
-// visible to all of them.
+// through it, so an override installed by one is immediately visible to all of
+// them.
 //
-// Overrides are installed at startup from storage and kept current by the
-// gRPC API on connector writes. A change written by another replica or
-// out-of-band (for example a Connector custom resource applied directly)
-// becomes visible here at the next restart.
+// Overrides are installed from storage every time the connector cache or
+// LookupRefreshToken reads a connector, so a change written by another replica
+// or out-of-band (for example a Connector custom resource applied directly)
+// applies from the next request that uses the connector.
 type ExpiryPolicy struct {
 	idTokensValidFor time.Duration
 	refreshStrategy  *RefreshStrategy
@@ -92,6 +94,9 @@ func (e *ExpiryPolicy) Upsert(connID string, ce *storage.ConnectorExpiry) error 
 		delete(e.overrides, connID)
 		return nil
 	}
+	if o, ok := e.overrides[connID]; ok && reflect.DeepEqual(o.source, ce) {
+		return nil
+	}
 	override, loosened, err := e.build(ce)
 	if err != nil {
 		return err
@@ -111,6 +116,7 @@ func (e *ExpiryPolicy) build(ce *storage.ConnectorExpiry) (override connectorExp
 	if ce == nil {
 		return override, nil, nil
 	}
+	override.source = ce
 
 	rotate := true
 	now := time.Now

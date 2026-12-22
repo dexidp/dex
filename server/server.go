@@ -48,7 +48,7 @@ type Server struct {
 	templates *templates.Templates
 
 	// expiryPolicy resolves effective token lifetimes, including the per-connector
-	// overrides installed at startup and through the gRPC API.
+	// overrides kept current by the connector cache and the gRPC API.
 	expiryPolicy *tokens.ExpiryPolicy
 
 	logger *slog.Logger
@@ -123,6 +123,12 @@ func newServer(ctx context.Context, c Config) (*Server, error) {
 		}
 	}
 	s.connectors = connectors.NewCache(s.storage, connectors.Resolver(s.storage, s.logger, ConnectorsConfig))
+	s.connectors.OnLoad = func(conn storage.Connector) error {
+		if err := s.expiryPolicy.Upsert(conn.ID, conn.Expiry); err != nil {
+			return fmt.Errorf("invalid connector expiry: %v", err)
+		}
+		return nil
+	}
 	s.backchannel = &backchannel.Notifier{
 		Storage:   s.storage,
 		Signer:    c.Signer,
@@ -198,17 +204,6 @@ func (s *Server) openConnectors(ctx context.Context, c Config) error {
 
 	var failedCount int
 	for _, conn := range storageConnectors {
-		if err := s.expiryPolicy.Upsert(conn.ID, conn.Expiry); err != nil {
-			failedCount++
-			if c.ContinueOnConnectorFailure {
-				s.logger.Error("server: invalid connector expiry", "id", conn.ID, "err", err)
-				continue
-			}
-			return fmt.Errorf("server: invalid connector expiry for %s: %v", conn.ID, err)
-		}
-		if conn.Expiry != nil {
-			s.logger.Info("server: connector expiry override installed", "id", conn.ID)
-		}
 		if _, err := s.connectors.Open(conn); err != nil {
 			failedCount++
 			if c.ContinueOnConnectorFailure {

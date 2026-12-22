@@ -47,3 +47,28 @@ func TestLookupRefreshTokenUsesConnectorExpiryOverride(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "r2", got.ID)
 }
+
+func TestLookupRefreshTokenReadsStoredExpiry(t *testing.T) {
+	ctx := t.Context()
+	logger := slog.New(slog.DiscardHandler)
+	store := memory.New(logger)
+
+	t0 := time.Date(2050, 1, 1, 0, 0, 0, 0, time.UTC)
+	now := func() time.Time { return t0.Add(2 * time.Minute) }
+	e := NewExpiryPolicy(time.Hour, NewRefreshStrategy(true, 0, 0, 0, now), logger)
+
+	// The override is only in storage, as if another replica had written it.
+	require.NoError(t, store.CreateConnector(ctx, storage.Connector{
+		ID: "strict",
+		Expiry: &storage.ConnectorExpiry{
+			RefreshTokens: &storage.ConnectorRefreshExpiry{AbsoluteLifetime: "1m"},
+		},
+	}))
+	require.NoError(t, store.CreateRefresh(ctx, storage.RefreshToken{
+		ID: "r1", Token: "token", ClientID: "client", ConnectorID: "strict", CreatedAt: t0, LastUsed: t0,
+	}))
+
+	_, err := LookupRefreshToken(ctx, store, e, logger, nil, &internal.RefreshToken{RefreshId: "r1", Token: "token"})
+	require.ErrorIs(t, err, ErrRefreshTokenExpired)
+	require.Equal(t, time.Minute, e.RefreshStrategy("strict").AbsoluteLifetime())
+}

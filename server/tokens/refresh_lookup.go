@@ -38,6 +38,18 @@ func LookupRefreshToken(ctx context.Context, s storage.Storage, expiry *ExpiryPo
 		logger.InfoContext(ctx, "refresh token not found", "token_id", token.RefreshId)
 		return nil, ErrRefreshTokenInvalid
 	}
+
+	// Introspection never opens the connector and the refresh grant opens it only
+	// after this lookup, so the override is brought up to date here. A connector
+	// deleted since keeps the last known one.
+	conn, err := s.GetConnector(ctx, refresh.ConnectorID)
+	if err == nil {
+		err = expiry.Upsert(conn.ID, conn.Expiry)
+	}
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		logger.ErrorContext(ctx, "failed to load connector expiry", "connector_id", refresh.ConnectorID, "err", err)
+		return nil, fmt.Errorf("load connector expiry: %w", err)
+	}
 	strategy := expiry.RefreshStrategy(refresh.ConnectorID)
 
 	// Only check the client when one was provided (introspection does not).
