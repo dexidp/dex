@@ -89,9 +89,10 @@ func TestDeviceCallback(t *testing.T) {
 		},
 		{
 			testName: "Error During Authorization",
+			// An error response carries no code (RFC 6749 section 4.1.2.1).
 			values: formValues{
 				state: "XXXX-XXXX",
-				code:  "somecode",
+				code:  "",
 				error: "Error Condition",
 			},
 			expectedResponseCode: http.StatusBadRequest,
@@ -440,5 +441,60 @@ func TestDeviceFlowWithPKCEEnforced(t *testing.T) {
 	}
 	if errLoc.Query().Get("error") != "invalid_request" || !strings.Contains(errLoc.Query().Get("error_description"), "PKCE is required") {
 		t.Fatalf("login without code_challenge: expected invalid_request PKCE required, got %s", errLoc)
+	}
+}
+
+// The auth endpoint reports a failed authorization to the device callback with
+// "error" and "state" but no "code". The callback has to treat it as a failed
+// authorization, not as a request with missing parameters.
+func TestDeviceCallbackAuthorizationError(t *testing.T) {
+	ctx := t.Context()
+
+	httpServer, s := newTestServer(t, nil)
+	defer httpServer.Close()
+
+	client := storage.Client{
+		ID:           "testclient",
+		RedirectURIs: []string{s.issuerURL.AbsPath(oauth2.DeviceCallbackURI)},
+		Public:       true,
+	}
+	if err := s.storage.CreateClient(ctx, client); err != nil {
+		t.Fatalf("failed to create client: %v", err)
+	}
+
+	// The device endpoint does not validate scopes, the auth endpoint does.
+	resp, err := http.PostForm(httpServer.URL+"/device/code", url.Values{
+		"client_id": {"testclient"},
+		"scope":     {"openid unknown-scope"},
+	})
+	if err != nil {
+		t.Fatalf("device code request failed: %v", err)
+	}
+	defer resp.Body.Close()
+	var deviceCode device.DeviceCodeResponse
+	if err := json.NewDecoder(resp.Body).Decode(&deviceCode); err != nil {
+		t.Fatalf("failed to decode device code response: %v", err)
+	}
+
+	// Follows the redirects to the auth endpoint and back to the device callback.
+	resp, err = http.PostForm(httpServer.URL+"/device/auth/verify_code", url.Values{"user_code": {deviceCode.UserCode}})
+	if err != nil {
+		t.Fatalf("verify_code request failed: %v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("failed to read verify_code response: %v", err)
+	}
+
+	q := resp.Request.URL.Query()
+	if !strings.HasSuffix(resp.Request.URL.Path, oauth2.DeviceCallbackURI) || q.Get("error") != oauth2.InvalidScope || q.Has("code") {
+		t.Fatalf("expected an invalid_scope error redirect to the device callback, got %s", resp.Request.URL)
+	}
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("expected status %d, got %d", http.StatusBadRequest, resp.StatusCode)
+	}
+	if !strings.Contains(string(body), "Authorization failed. Please try again.") {
+		t.Errorf("expected the authorization failure message, got %q", body)
 	}
 }
