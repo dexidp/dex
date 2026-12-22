@@ -63,6 +63,10 @@ const (
 	// LogoutResponse is only a few kilobytes.
 	maxSAMLLogoutResponseSize = 1 << 20
 	maxSAMLLogoutPOSTBodySize = 2 << 20
+
+	// maxMetadataBodySize caps the SAML metadata document fetched from an
+	// IdP metadata URL.
+	maxMetadataBodySize = 1 << 20
 )
 
 var (
@@ -127,10 +131,11 @@ type Config struct {
 
 	// MetadataURL is the HTTPS URL of the IdP's SAML metadata. When set, dex
 	// fetches and polls this URL hourly to auto-discover the IdP's SSO
-	// endpoint, issuer, and signing certificates. Fields explicitly set in the
-	// config (ssoURL, ssoIssuer, entityIssuer, ca/caData) take precedence over
-	// discovered values. Discovered values only fill in what is not explicitly
-	// set.
+	// endpoint, issuer, and signing certificates. Discovered metadata only
+	// fills in unset ssoURL and ssoIssuer fields; entityIssuer is not affected.
+	// Manually configured ca/caData certificates are not replaced by discovery:
+	// they are combined with discovered signing certificates so assertions
+	// signed by either set are accepted.
 	MetadataURL string `json:"metadataURL"`
 
 	// Requested format of the NameID. The NameID value is is mapped to the ID Token
@@ -400,8 +405,9 @@ var (
 type provider struct {
 	entityIssuer string
 
-	// Manually configured values. These always win over discovered metadata
-	// values. ssoURL/issuer may be empty when metadata discovery is enabled.
+	// Manually configured values. Manual ssoURL/ssoIssuer win over discovered
+	// metadata values. ssoURL may be empty when metadata discovery is enabled;
+	// manual certs are unioned with discovered signing certs.
 	manualSSOURL              string
 	manualSSOIssuer           string
 	manualCerts               []*x509.Certificate
@@ -428,7 +434,12 @@ type provider struct {
 	metadataURL     string
 	refreshInterval time.Duration
 	httpClient      *http.Client
-	cancel          context.CancelFunc
+
+	// lifecycleMu guards cancel and closeSeq, which are updated by Start and
+	// Close so concurrent lifecycle calls cannot race or lose a Close.
+	lifecycleMu sync.Mutex
+	cancel      context.CancelFunc
+	closeSeq    uint64
 
 	// mu guards state.
 	mu    sync.RWMutex
@@ -977,8 +988,11 @@ func (p *provider) applyMetadata(meta *IdPMetadata) error {
 
 	if p.manualSSOURL != "" {
 		newState.ssoURL = p.manualSSOURL
-	} else if url, ok := meta.ssoEndpoint(bindingPOST); ok && url != "" {
-		newState.ssoURL = url
+	} else if ssoURL, ok := meta.ssoEndpoint(bindingPOST); ok && ssoURL != "" {
+		if err := validateDiscoveredSSOURL(ssoURL); err != nil {
+			return err
+		}
+		newState.ssoURL = ssoURL
 	} else {
 		return fmt.Errorf("saml: no SSO endpoint in metadata and ssoURL is not set")
 	}
@@ -996,8 +1010,8 @@ func (p *provider) applyMetadata(meta *IdPMetadata) error {
 }
 
 // fetchMetadata retrieves the IdP metadata document from the metadata URL.
-func (p *provider) fetchMetadata() ([]byte, error) {
-	req, err := http.NewRequest(http.MethodGet, p.metadataURL, nil)
+func (p *provider) fetchMetadata(ctx context.Context) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.metadataURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("saml: build metadata request: %v", err)
 	}
@@ -1010,16 +1024,19 @@ func (p *provider) fetchMetadata() ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("saml: fetch metadata: unexpected status %d", resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxMetadataBodySize+1))
 	if err != nil {
 		return nil, fmt.Errorf("saml: read metadata: %v", err)
+	}
+	if len(data) > maxMetadataBodySize {
+		return nil, fmt.Errorf("saml: metadata document exceeds %d bytes", maxMetadataBodySize)
 	}
 	return data, nil
 }
 
 // refresh fetches and applies the latest IdP metadata.
-func (p *provider) refresh() error {
-	data, err := p.fetchMetadata()
+func (p *provider) refresh(ctx context.Context) error {
+	data, err := p.fetchMetadata(ctx)
 	if err != nil {
 		return err
 	}
@@ -1041,7 +1058,11 @@ func (p *provider) Start(ctx context.Context) error {
 		return nil
 	}
 
-	if err := p.refresh(); err != nil {
+	p.lifecycleMu.Lock()
+	startSeq := p.closeSeq
+	p.lifecycleMu.Unlock()
+
+	if err := p.refresh(ctx); err != nil {
 		if p.manualSSOURL != "" && (len(p.manualCerts) > 0 || p.insecureSkipSigValidation) {
 			p.logger.Warn("failed to fetch SAML metadata; using manual configuration", "err", err)
 		} else {
@@ -1050,7 +1071,22 @@ func (p *provider) Start(ctx context.Context) error {
 	}
 
 	pollCtx, cancel := context.WithCancel(ctx)
+
+	p.lifecycleMu.Lock()
+	if p.closeSeq != startSeq {
+		// Close ran while the initial fetch was in progress; do not start a
+		// poller that nothing will stop.
+		p.lifecycleMu.Unlock()
+		cancel()
+		return nil
+	}
+	prevCancel := p.cancel
 	p.cancel = cancel
+	p.lifecycleMu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
+
 	go func() {
 		defer cancel()
 		ticker := time.NewTicker(p.refreshInterval)
@@ -1060,7 +1096,7 @@ func (p *provider) Start(ctx context.Context) error {
 			case <-pollCtx.Done():
 				return
 			case <-ticker.C:
-				if err := p.refresh(); err != nil {
+				if err := p.refresh(pollCtx); err != nil {
 					p.logger.Warn("failed to refresh SAML metadata; keeping last known configuration", "err", err)
 					continue
 				}
@@ -1073,9 +1109,13 @@ func (p *provider) Start(ctx context.Context) error {
 
 // Close stops the metadata polling goroutine, if any.
 func (p *provider) Close() {
-	if p.cancel != nil {
-		p.cancel()
-		p.cancel = nil
+	p.lifecycleMu.Lock()
+	p.closeSeq++
+	cancel := p.cancel
+	p.cancel = nil
+	p.lifecycleMu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 }
 

@@ -2508,6 +2508,60 @@ func TestApplyMetadataRedirectOnlySSOEndpointRejected(t *testing.T) {
 	}
 }
 
+func TestApplyMetadataRejectsUnsafeDiscoveredSSOURL(t *testing.T) {
+	p := &provider{logger: slog.New(slog.DiscardHandler), insecureSkipSigValidation: true}
+	valid := &IdPMetadata{
+		EntityID: "https://idp.example.com",
+		SSOEndpoints: []SSOEndpoint{
+			{Binding: bindingPOST, Location: "https://idp.example.com/sso"},
+		},
+	}
+	if err := p.applyMetadata(valid); err != nil {
+		t.Fatalf("expected normal HTTPS POST endpoint to be accepted: %v", err)
+	}
+	before := p.stateSnapshot()
+
+	tests := []struct {
+		name     string
+		location string
+	}{
+		{"http scheme", "http://idp.example.com/sso"},
+		{"javascript scheme", "javascript:alert(1)"},
+		{"relative URL", "/sso"},
+		{"missing host", "https:///sso"},
+		{"double quotes", `https://idp.example.com/sso"><script>alert(1)</script>`},
+		{"single quote", `https://idp.example.com/sso'onmouseover='alert(1)`},
+		{"angle brackets", `https://idp.example.com/sso<script>`},
+		{"backtick", "https://idp.example.com/sso`onmouseover=alert(1)"},
+		{"raw whitespace", "https://idp.example.com/sso path"},
+		{"control character", "https://idp.example.com/sso\n"},
+		{"userinfo", "https://user:pass@idp.example.com/sso"},
+		{"backslash", `https://idp.example.com\@evil.example/sso`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			meta := &IdPMetadata{
+				EntityID: "https://evil.example.com",
+				SSOEndpoints: []SSOEndpoint{
+					{Binding: bindingPOST, Location: tc.location},
+				},
+			}
+			err := p.applyMetadata(meta)
+			if err == nil {
+				t.Fatalf("expected discovered SSO Location %q to be rejected", tc.location)
+			}
+			if !strings.Contains(err.Error(), "discovered SSO Location") {
+				t.Errorf("expected a clear discovered SSO Location error, got %v", err)
+			}
+			after := p.stateSnapshot()
+			if after.ssoURL != before.ssoURL || after.ssoIssuer != before.ssoIssuer {
+				t.Errorf("failed applyMetadata changed state: got ssoURL=%q ssoIssuer=%q, want ssoURL=%q ssoIssuer=%q",
+					after.ssoURL, after.ssoIssuer, before.ssoURL, before.ssoIssuer)
+			}
+		})
+	}
+}
+
 func TestConfigValidationWithMetadataURL(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 
@@ -2681,7 +2735,9 @@ func TestMetadataPollerKeepsLastStateOnFailure(t *testing.T) {
 		`<md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="https://idp.example.com/sso"/>`)
 
 	var fail atomic.Bool
+	hits := atomic.Int32{}
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
 		if fail.Load() {
 			http.Error(w, "boom", http.StatusInternalServerError)
 			return
@@ -2718,9 +2774,17 @@ func TestMetadataPollerKeepsLastStateOnFailure(t *testing.T) {
 		t.Fatalf("expected 1 cert, got %d", got)
 	}
 
-	// Subsequent polls fail; the last known validator must be kept.
+	// Subsequent polls fail; the last known validator must be kept. Wait until
+	// at least two failed polls have been served so the poller has processed a
+	// failure before checking the retained state.
 	fail.Store(true)
-	time.Sleep(200 * time.Millisecond)
+	deadline := time.Now().Add(5 * time.Second)
+	for hits.Load() < 3 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if hits.Load() < 3 {
+		t.Fatalf("expected metadata poller to continue polling after failures, got %d requests", hits.Load())
+	}
 	if got := storeCerts(); got != 1 {
 		t.Fatalf("expected last known cert to be retained, got %d", got)
 	}
@@ -3032,13 +3096,117 @@ func TestMetadataRedirectToHTTPRejected(t *testing.T) {
 	}
 	p.httpClient.Transport = tlsSrv.Client().Transport
 
-	if _, err := p.fetchMetadata(); err == nil {
+	if _, err := p.fetchMetadata(context.Background()); err == nil {
 		t.Fatal("expected redirect from https to http to be rejected")
 	} else if !strings.Contains(err.Error(), "non-HTTPS") {
 		t.Fatalf("expected non-HTTPS redirect error, got %v", err)
 	}
 	if hits := plainHits.Load(); hits != 0 {
 		t.Fatalf("expected plain http redirect target not to be requested, got %d hits", hits)
+	}
+}
+
+func TestFetchMetadataRejectsOversizedBody(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(bytes.Repeat([]byte("a"), maxMetadataBodySize+1))
+	}))
+	defer srv.Close()
+
+	p := &provider{
+		metadataURL: srv.URL,
+		httpClient:  &http.Client{Transport: srv.Client().Transport},
+	}
+	if _, err := p.fetchMetadata(context.Background()); err == nil {
+		t.Fatal("expected oversized metadata document to be rejected")
+	} else if !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("expected size limit error, got %v", err)
+	}
+}
+
+func TestFetchMetadataHonorsContextCancellation(t *testing.T) {
+	inFlight := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(inFlight)
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	p := &provider{
+		metadataURL: srv.URL,
+		httpClient:  &http.Client{Transport: srv.Client().Transport},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.fetchMetadata(ctx)
+		done <- err
+	}()
+
+	select {
+	case <-inFlight:
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("timed out waiting for metadata request to start")
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected context cancellation error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("fetchMetadata did not return after context cancellation")
+	}
+}
+
+func TestMetadataPollerCloseAbortsInFlightRequest(t *testing.T) {
+	meta := metadataXML(t, "",
+		`<md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="https://idp.example.com/sso"/>`)
+	var first atomic.Bool
+	inFlight := make(chan struct{})
+	aborted := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !first.Swap(true) {
+			_, _ = w.Write([]byte(meta))
+			return
+		}
+		close(inFlight)
+		<-r.Context().Done()
+		close(aborted)
+	}))
+	defer srv.Close()
+
+	c := Config{
+		InsecureSkipSignatureValidation: true,
+		UsernameAttr:                    "Name",
+		EmailAttr:                       "email",
+		RedirectURI:                     "http://127.0.0.1:5556/dex/callback",
+		MetadataURL:                     srv.URL,
+	}
+	conn, err := c.openConnector(slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := conn
+	p.httpClient.Transport = srv.Client().Transport
+	p.refreshInterval = 20 * time.Millisecond
+	if err := p.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-inFlight:
+	case <-time.After(5 * time.Second):
+		p.Close()
+		t.Fatal("timed out waiting for poll request")
+	}
+	p.Close()
+
+	select {
+	case <-aborted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not abort in-flight metadata request")
 	}
 }
 

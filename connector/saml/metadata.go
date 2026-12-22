@@ -5,7 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/xml"
 	"fmt"
+	"net/url"
 	"strings"
+	"unicode"
 )
 
 // IdPMetadata is the subset of SAML IdP metadata dex consumes.
@@ -64,6 +66,42 @@ type x509Certificate struct {
 type singleSignOnService struct {
 	Binding  string `xml:"Binding,attr"`
 	Location string `xml:"Location,attr"`
+}
+
+// validateDiscoveredSSOURL checks that a SingleSignOnService Location discovered
+// from IdP metadata is safe to use and to render as an HTML form action. It is
+// only applied to discovered locations; manually configured ssoURL values are
+// trusted operator input and keep their existing behavior.
+func validateDiscoveredSSOURL(raw string) error {
+	if raw == "" {
+		return fmt.Errorf("saml: discovered SSO Location is empty")
+	}
+	for _, r := range raw {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return fmt.Errorf("saml: discovered SSO Location %q contains whitespace or control characters", raw)
+		}
+		switch r {
+		case '"', '\'', '<', '>', '`', '\\':
+			return fmt.Errorf("saml: discovered SSO Location %q contains unsafe character %q", raw, r)
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("saml: invalid discovered SSO Location %q: %v", raw, err)
+	}
+	if !u.IsAbs() || !strings.EqualFold(u.Scheme, "https") {
+		return fmt.Errorf("saml: discovered SSO Location %q must be an absolute https URL", raw)
+	}
+	if u.Host == "" || u.Hostname() == "" {
+		return fmt.Errorf("saml: discovered SSO Location %q must have a non-empty host", raw)
+	}
+	if u.User != nil {
+		return fmt.Errorf("saml: discovered SSO Location %q must not contain userinfo", raw)
+	}
+	if u.Opaque != "" {
+		return fmt.Errorf("saml: discovered SSO Location %q must be a hierarchical URL", raw)
+	}
+	return nil
 }
 
 // parseMetadata parses a SAML IdP metadata document and extracts the entity ID,

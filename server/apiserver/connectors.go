@@ -162,6 +162,12 @@ func (d dexAPI) UpdateConnector(ctx context.Context, req *api.UpdateConnectorReq
 		_ = d.expiry.Upsert(req.Id, newExpiry)
 	}
 
+	// Stop any cached lifecycle work for the old configuration so it is
+	// reopened with the updated stored connector on next use.
+	if d.connectors != nil {
+		d.connectors.Close(req.Id)
+	}
+
 	return &api.UpdateConnectorResp{}, nil
 }
 
@@ -186,6 +192,11 @@ func (d dexAPI) DeleteConnector(ctx context.Context, req *api.DeleteConnectorReq
 	// Drop any live override so a connector re-created with the same id
 	// starts fresh. Upsert(_, nil) cannot error.
 	_ = d.expiry.Upsert(req.Id, nil)
+
+	// Stop any cached lifecycle work for the deleted connector.
+	if d.connectors != nil {
+		d.connectors.Close(req.Id)
+	}
 
 	return &api.DeleteConnectorResp{}, nil
 }

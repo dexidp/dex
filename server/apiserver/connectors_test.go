@@ -3,14 +3,25 @@ package apiserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/dexidp/dex/api/v2"
 	"github.com/dexidp/dex/connector"
 	"github.com/dexidp/dex/connector/mock"
 	"github.com/dexidp/dex/server/connectors"
+	"github.com/dexidp/dex/storage"
 	"github.com/dexidp/dex/storage/memory"
 )
+
+// lifecycleStub records Close calls so tests can verify API mutations stop
+// cached lifecycle-managed connectors.
+type lifecycleStub struct {
+	closed int
+}
+
+func (l *lifecycleStub) Start(context.Context) error { return nil }
+func (l *lifecycleStub) Close()                      { l.closed++ }
 
 func TestConnectorCacheInvalidation(t *testing.T) {
 	t.Setenv("DEX_API_CONNECTORS_CRUD", "true")
@@ -133,4 +144,54 @@ func TestConnectorCacheInvalidation(t *testing.T) {
 	if err != nil || !valid3 {
 		t.Errorf("failed to login with third password, UpdateConnector might be missing cache invalidation")
 	}
+}
+
+func TestConnectorAPIUpdateAndDeleteCloseCachedLifecycle(t *testing.T) {
+	t.Setenv("DEX_API_CONNECTORS_CRUD", "true")
+
+	ctx := t.Context()
+	newServer := func(t *testing.T, connID string) (api.DexServer, *lifecycleStub) {
+		t.Helper()
+		logger := newLogger(t)
+		s := memory.New(logger)
+		conns := connectors.NewCache(ctx, s, func(storage.Connector) (connector.Connector, error) {
+			return nil, errors.New("unexpected resolve")
+		})
+		apiServer := NewAPI(s, logger, "test", conns, nil, nil)
+		if err := s.CreateConnector(ctx, storage.Connector{
+			ID: connID, Type: "mock", Name: "Mock", ResourceVersion: "1",
+		}); err != nil {
+			t.Fatalf("failed to create connector in storage: %v", err)
+		}
+		stub := &lifecycleStub{}
+		conns.Set(connID, connectors.Connector{
+			Type:            "mock",
+			ResourceVersion: "1",
+			Connector:       stub,
+		})
+		return apiServer, stub
+	}
+
+	t.Run("update", func(t *testing.T) {
+		apiServer, stub := newServer(t, "update-conn")
+		if _, err := apiServer.UpdateConnector(ctx, &api.UpdateConnectorReq{
+			Id:      "update-conn",
+			NewName: "Updated",
+		}); err != nil {
+			t.Fatalf("failed to update connector: %v", err)
+		}
+		if stub.closed != 1 {
+			t.Fatalf("expected cached lifecycle connector to be closed once on update, got %d", stub.closed)
+		}
+	})
+
+	t.Run("delete", func(t *testing.T) {
+		apiServer, stub := newServer(t, "delete-conn")
+		if _, err := apiServer.DeleteConnector(ctx, &api.DeleteConnectorReq{Id: "delete-conn"}); err != nil {
+			t.Fatalf("failed to delete connector: %v", err)
+		}
+		if stub.closed != 1 {
+			t.Fatalf("expected cached lifecycle connector to be closed once on delete, got %d", stub.closed)
+		}
+	})
 }

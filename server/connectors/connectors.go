@@ -72,9 +72,9 @@ func (c *Cache) openLock(connID string) *sync.Mutex {
 // Open builds the connector for the given stored connector and records it in the
 // cache, replacing any existing entry for the same ID.
 func (c *Cache) Open(conn storage.Connector) (Connector, error) {
-	// Serialize per ID so concurrent opens of the same connector resolve and
-	// start a single instance; otherwise the loser of a concurrent race would
-	// leak its started background work with no handle to stop it.
+	// Serialize per ID so concurrent opens, closes, and sets of the same
+	// connector see a consistent lifecycle; otherwise concurrent opens could
+	// leak a started instance or Close could miss an in-flight Open.
 	lock := c.openLock(conn.ID)
 	lock.Lock()
 	defer lock.Unlock()
@@ -98,16 +98,8 @@ func (c *Cache) Open(conn storage.Connector) (Connector, error) {
 		return Connector{}, fmt.Errorf("failed to open connector: %v", err)
 	}
 
-	// Stop any lifecycle-managed instance previously cached under this ID.
-	c.mu.Lock()
-	prev, hadPrev := c.conns[conn.ID]
-	c.mu.Unlock()
-	if hadPrev {
-		if lc, ok := prev.Connector.(connector.LifecycleConnector); ok {
-			lc.Close()
-		}
-	}
-
+	// Start the replacement before retiring the cached instance. If Start
+	// fails, the old cached/running state is left fully intact.
 	if lc, ok := impl.(connector.LifecycleConnector); ok {
 		if err := lc.Start(c.ctx); err != nil {
 			return Connector{}, fmt.Errorf("failed to start connector %s: %v", conn.ID, err)
@@ -122,8 +114,15 @@ func (c *Cache) Open(conn storage.Connector) (Connector, error) {
 	}
 
 	c.mu.Lock()
+	prev, hadPrev := c.conns[conn.ID]
 	c.conns[conn.ID] = opened
 	c.mu.Unlock()
+
+	if hadPrev {
+		if lc, ok := prev.Connector.(connector.LifecycleConnector); ok {
+			lc.Close()
+		}
+	}
 
 	return opened, nil
 }
@@ -132,9 +131,20 @@ func (c *Cache) Open(conn storage.Connector) (Connector, error) {
 // existing entry. It is used to inject connectors that are not built from stored
 // config (for example the built-in local connector, or mocks in tests).
 func (c *Cache) Set(id string, conn Connector) {
+	lock := c.openLock(id)
+	lock.Lock()
+	defer lock.Unlock()
+
 	c.mu.Lock()
+	prev, hadPrev := c.conns[id]
 	c.conns[id] = conn
 	c.mu.Unlock()
+
+	if hadPrev {
+		if lc, ok := prev.Connector.(connector.LifecycleConnector); ok {
+			lc.Close()
+		}
+	}
 }
 
 // Cached returns the connector currently held for id without consulting storage.
@@ -155,6 +165,10 @@ func (c *Cache) Len() int {
 // Close stops any lifecycle-managed work and removes the connector from the
 // in-memory cache.
 func (c *Cache) Close(id string) {
+	lock := c.openLock(id)
+	lock.Lock()
+	defer lock.Unlock()
+
 	c.mu.Lock()
 	conn, ok := c.conns[id]
 	if ok {
