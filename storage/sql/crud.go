@@ -255,6 +255,7 @@ func getAuthRequest(ctx context.Context, q querier, id string) (a storage.AuthRe
 		}
 		return a, fmt.Errorf("select auth request: %v", err)
 	}
+	a.AuthTime = fromStoredTime(a.AuthTime)
 	return a, nil
 }
 
@@ -310,6 +311,7 @@ func (c *conn) GetAuthCode(ctx context.Context, id string) (a storage.AuthCode, 
 		}
 		return a, fmt.Errorf("select auth code: %v", err)
 	}
+	a.AuthTime = fromStoredTime(a.AuthTime)
 	return a, nil
 }
 
@@ -549,9 +551,10 @@ func (c *conn) UpdateClient(ctx context.Context, id string, updater func(old sto
 				post_logout_redirect_uris = $9,
 				sso_shared_with = $10,
 				backchannel_logout_uri = $11,
-				refresh_token_lifetime = $12
-			where id = $13;
-		`, nc.Secret, encoder(nc.RedirectURIs), encoder(nc.TrustedPeers), nc.Public, nc.Name, nc.LogoURL, encoder(nc.AllowedConnectors), encoder(nc.MFAChain), encoder(nc.PostLogoutRedirectURIs), encoder(nc.SSOSharedWith), nc.BackchannelLogoutURI, nc.RefreshTokenLifetime, id,
+				refresh_token_lifetime = $12,
+				client_credentials_claims = $13
+			where id = $14;
+		`, nc.Secret, encoder(nc.RedirectURIs), encoder(nc.TrustedPeers), nc.Public, nc.Name, nc.LogoURL, encoder(nc.AllowedConnectors), encoder(nc.MFAChain), encoder(nc.PostLogoutRedirectURIs), encoder(nc.SSOSharedWith), nc.BackchannelLogoutURI, nc.RefreshTokenLifetime, encoder(nc.ClientCredentialsClaims), id,
 		)
 		if err != nil {
 			return fmt.Errorf("update client: %v", err)
@@ -563,12 +566,12 @@ func (c *conn) UpdateClient(ctx context.Context, id string, updater func(old sto
 func (c *conn) CreateClient(ctx context.Context, cli storage.Client) error {
 	_, err := c.Exec(`
 		insert into client (
-			id, secret, redirect_uris, trusted_peers, public, name, logo_url, allowed_connectors, mfa_chain, post_logout_redirect_uris, sso_shared_with, backchannel_logout_uri, refresh_token_lifetime
+			id, secret, redirect_uris, trusted_peers, public, name, logo_url, allowed_connectors, mfa_chain, post_logout_redirect_uris, sso_shared_with, backchannel_logout_uri, refresh_token_lifetime, client_credentials_claims
 		)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13);
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14);
 	`,
 		cli.ID, cli.Secret, encoder(cli.RedirectURIs), encoder(cli.TrustedPeers),
-		cli.Public, cli.Name, cli.LogoURL, encoder(cli.AllowedConnectors), encoder(cli.MFAChain), encoder(cli.PostLogoutRedirectURIs), encoder(cli.SSOSharedWith), cli.BackchannelLogoutURI, cli.RefreshTokenLifetime,
+		cli.Public, cli.Name, cli.LogoURL, encoder(cli.AllowedConnectors), encoder(cli.MFAChain), encoder(cli.PostLogoutRedirectURIs), encoder(cli.SSOSharedWith), cli.BackchannelLogoutURI, cli.RefreshTokenLifetime, encoder(cli.ClientCredentialsClaims),
 	)
 	if err != nil {
 		if c.alreadyExistsCheck(err) {
@@ -582,7 +585,7 @@ func (c *conn) CreateClient(ctx context.Context, cli storage.Client) error {
 func getClient(ctx context.Context, q querier, id string) (storage.Client, error) {
 	return scanClient(q.QueryRow(`
 		select
-			id, secret, redirect_uris, trusted_peers, public, name, logo_url, allowed_connectors, mfa_chain, post_logout_redirect_uris, sso_shared_with, backchannel_logout_uri, refresh_token_lifetime
+			id, secret, redirect_uris, trusted_peers, public, name, logo_url, allowed_connectors, mfa_chain, post_logout_redirect_uris, sso_shared_with, backchannel_logout_uri, refresh_token_lifetime, client_credentials_claims
 	    from client where id = $1;
 	`, id))
 }
@@ -594,7 +597,7 @@ func (c *conn) GetClient(ctx context.Context, id string) (storage.Client, error)
 func (c *conn) ListClients(ctx context.Context) ([]storage.Client, error) {
 	rows, err := c.Query(`
 		select
-			id, secret, redirect_uris, trusted_peers, public, name, logo_url, allowed_connectors, mfa_chain, post_logout_redirect_uris, sso_shared_with, backchannel_logout_uri, refresh_token_lifetime
+			id, secret, redirect_uris, trusted_peers, public, name, logo_url, allowed_connectors, mfa_chain, post_logout_redirect_uris, sso_shared_with, backchannel_logout_uri, refresh_token_lifetime, client_credentials_claims
 		from client;
 	`)
 	if err != nil {
@@ -621,9 +624,10 @@ func scanClient(s scanner) (cli storage.Client, err error) {
 	var mfaChain []byte
 	var postLogoutRedirectURIs []byte
 	var ssoSharedWith []byte
+	var clientCredentialsClaims []byte
 	err = s.Scan(
 		&cli.ID, &cli.Secret, decoder(&cli.RedirectURIs), decoder(&cli.TrustedPeers),
-		&cli.Public, &cli.Name, &cli.LogoURL, &allowedConnectors, &mfaChain, &postLogoutRedirectURIs, &ssoSharedWith, &cli.BackchannelLogoutURI, &cli.RefreshTokenLifetime,
+		&cli.Public, &cli.Name, &cli.LogoURL, &allowedConnectors, &mfaChain, &postLogoutRedirectURIs, &ssoSharedWith, &cli.BackchannelLogoutURI, &cli.RefreshTokenLifetime, &clientCredentialsClaims,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -649,6 +653,11 @@ func scanClient(s scanner) (cli storage.Client, err error) {
 	if len(ssoSharedWith) > 0 {
 		if err := json.Unmarshal(ssoSharedWith, &cli.SSOSharedWith); err != nil {
 			return cli, fmt.Errorf("unmarshal client sso shared with: %v", err)
+		}
+	}
+	if len(clientCredentialsClaims) > 0 {
+		if err := json.Unmarshal(clientCredentialsClaims, &cli.ClientCredentialsClaims); err != nil {
+			return cli, fmt.Errorf("unmarshal client credentials claims: %v", err)
 		}
 	}
 	return cli, nil
@@ -996,16 +1005,16 @@ func (c *conn) CreateAuthSession(ctx context.Context, s storage.AuthSession) err
 	_, err := c.Exec(`
 		insert into auth_session (
 			id, secret, user_id, connector_id,
-			client_states,
+			client_states, connector_data,
 			created_at, last_activity,
 			ip_address, user_agent,
 			absolute_expiry, idle_expiry,
 			logout_state
 		)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12);
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13);
 	`,
 		s.ID, s.Secret, s.UserID, s.ConnectorID,
-		encoder(s.ClientStates),
+		encoder(s.ClientStates), s.ConnectorData,
 		s.CreatedAt, s.LastActivity,
 		s.IPAddress, s.UserAgent,
 		s.AbsoluteExpiry, s.IdleExpiry,
@@ -1035,14 +1044,16 @@ func (c *conn) UpdateAuthSession(ctx context.Context, id string, updater func(s 
 			update auth_session
 			set
 				client_states = $1,
-				last_activity = $2,
-				ip_address = $3,
-				user_agent = $4,
-				idle_expiry = $5,
-				logout_state = $6
-			where id = $7;
+				connector_data = $2,
+				last_activity = $3,
+				ip_address = $4,
+				user_agent = $5,
+				idle_expiry = $6,
+				logout_state = $7
+			where id = $8;
 		`,
 			encoder(newSession.ClientStates),
+			newSession.ConnectorData,
 			newSession.LastActivity,
 			newSession.IPAddress, newSession.UserAgent,
 			newSession.IdleExpiry,
@@ -1062,7 +1073,7 @@ func (c *conn) GetAuthSession(ctx context.Context, id string) (storage.AuthSessi
 
 const authSessionColumns = `
 	id, secret, user_id, connector_id,
-	client_states,
+	client_states, connector_data,
 	created_at, last_activity,
 	ip_address, user_agent,
 	absolute_expiry, idle_expiry,
@@ -1081,7 +1092,7 @@ func scanAuthSession(s scanner) (session storage.AuthSession, err error) {
 	var logoutState []byte
 	err = s.Scan(
 		&session.ID, &session.Secret, &session.UserID, &session.ConnectorID,
-		decoder(&session.ClientStates),
+		decoder(&session.ClientStates), &session.ConnectorData,
 		&session.CreatedAt, &session.LastActivity,
 		&session.IPAddress, &session.UserAgent,
 		&session.AbsoluteExpiry, &session.IdleExpiry,
@@ -1263,6 +1274,10 @@ func (c *conn) DeleteAuthRequest(ctx context.Context, id string) error {
 
 func (c *conn) DeleteAuthCode(ctx context.Context, id string) error {
 	return c.delete("auth_code", "id", id)
+}
+
+func (c *conn) DeleteDeviceToken(ctx context.Context, deviceCode string) error {
+	return c.delete("device_token", "device_code", deviceCode)
 }
 
 func (c *conn) DeleteClient(ctx context.Context, id string) error {

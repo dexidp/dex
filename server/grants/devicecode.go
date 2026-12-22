@@ -2,12 +2,14 @@ package grants
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/dexidp/dex/server/connectors"
 	"github.com/dexidp/dex/server/oauth2"
+	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
 )
 
@@ -49,8 +51,12 @@ func (g *deviceCode) Authorize(ctx context.Context, req *Request, client storage
 	if err != nil {
 		if err != storage.ErrNotFound {
 			g.logger.ErrorContext(ctx, "failed to get device code", "err", err)
+			return nil, &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
 		}
-		return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Invalid Device code.", Status: http.StatusBadRequest}
+		// Either the code never existed or it was already redeemed and deleted.
+		// A used-up device code is an invalid grant under RFC 6749 section 5.2,
+		// the same ruling the authorization_code grant makes on a missing code.
+		return nil, &oauth2.Error{Type: oauth2.InvalidGrant, Description: "Invalid or expired device code.", Status: http.StatusBadRequest}
 	}
 	if now.After(deviceToken.Expiry) {
 		return nil, &oauth2.Error{Type: oauth2.DeviceTokenExpired, Status: http.StatusBadRequest}
@@ -86,19 +92,34 @@ func (g *deviceCode) Authorize(ctx context.Context, req *Request, client storage
 		if oerr := verifyPKCE(req.CodeVerifier, deviceToken.PKCE); oerr != nil {
 			return nil, oerr
 		}
-		// The token was minted and stored by the browser callback; relay it verbatim.
-		return storedResponse(deviceToken.Token), nil
+
+		// Spend the code before the response goes out. Deleting it is the atomic
+		// single-use gate, the same one ExchangeAuthCode uses for the authorization
+		// code the browser callback consumed to mint this response: a single DELETE
+		// serializes concurrent redemptions on every backend, so the winner removes
+		// the row and any loser finds it already gone. The stored response is the
+		// access and refresh tokens themselves, so it does not outlive its delivery.
+		// Consuming before decoding means a later failure leaves the code spent,
+		// which is the trade ExchangeAuthCode already makes: replay safety over a
+		// retry.
+		if err := g.storage.DeleteDeviceToken(ctx, req.DeviceCode); err != nil {
+			if err == storage.ErrNotFound {
+				return nil, &oauth2.Error{Type: oauth2.InvalidGrant, Description: "Invalid or expired device code.", Status: http.StatusBadRequest}
+			}
+			g.logger.ErrorContext(ctx, "failed to spend device token", "err", err)
+			return nil, &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
+		}
+
+		// The token was minted by the browser callback and stored as a serialized
+		// tokens.Response. Decode it so it is written like every other grant's response.
+		var resp tokens.Response
+		if err := json.Unmarshal([]byte(deviceToken.Token), &resp); err != nil {
+			g.logger.ErrorContext(ctx, "failed to decode stored device token response", "err", err)
+			return nil, &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
+		}
+		return resp, nil
 
 	default:
-		return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Invalid Device code.", Status: http.StatusBadRequest}
+		return nil, &oauth2.Error{Type: oauth2.InvalidGrant, Description: "Invalid or expired device code.", Status: http.StatusBadRequest}
 	}
-}
-
-// storedResponse writes an already-serialized token response verbatim.
-type storedResponse string
-
-func (s storedResponse) Write(w http.ResponseWriter) error {
-	w.Header().Set("Content-Type", "application/json")
-	_, err := w.Write([]byte(s))
-	return err
 }

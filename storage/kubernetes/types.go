@@ -297,6 +297,8 @@ type Client struct {
 	BackchannelLogoutURI string `json:"backchannelLogoutURI,omitempty"`
 
 	RefreshTokenLifetime string `json:"refreshTokenLifetime,omitempty"`
+
+	ClientCredentialsClaims *storage.ClientCredentialsClaims `json:"clientCredentialsClaims,omitempty"`
 }
 
 // ClientList is a list of Clients.
@@ -316,37 +318,39 @@ func (cli *client) fromStorageClient(c storage.Client) Client {
 			Name:      cli.idToName(c.ID),
 			Namespace: cli.namespace,
 		},
-		ID:                     c.ID,
-		Secret:                 c.Secret,
-		RedirectURIs:           c.RedirectURIs,
-		TrustedPeers:           c.TrustedPeers,
-		Public:                 c.Public,
-		Name:                   c.Name,
-		LogoURL:                c.LogoURL,
-		AllowedConnectors:      c.AllowedConnectors,
-		MFAChain:               c.MFAChain,
-		PostLogoutRedirectURIs: c.PostLogoutRedirectURIs,
-		SSOSharedWith:          c.SSOSharedWith,
-		BackchannelLogoutURI:   c.BackchannelLogoutURI,
-		RefreshTokenLifetime:   c.RefreshTokenLifetime,
+		ID:                      c.ID,
+		Secret:                  c.Secret,
+		RedirectURIs:            c.RedirectURIs,
+		TrustedPeers:            c.TrustedPeers,
+		Public:                  c.Public,
+		Name:                    c.Name,
+		LogoURL:                 c.LogoURL,
+		AllowedConnectors:       c.AllowedConnectors,
+		MFAChain:                c.MFAChain,
+		PostLogoutRedirectURIs:  c.PostLogoutRedirectURIs,
+		SSOSharedWith:           c.SSOSharedWith,
+		BackchannelLogoutURI:    c.BackchannelLogoutURI,
+		RefreshTokenLifetime:    c.RefreshTokenLifetime,
+		ClientCredentialsClaims: c.ClientCredentialsClaims,
 	}
 }
 
 func toStorageClient(c Client) storage.Client {
 	return storage.Client{
-		ID:                     c.ID,
-		Secret:                 c.Secret,
-		RedirectURIs:           c.RedirectURIs,
-		TrustedPeers:           c.TrustedPeers,
-		Public:                 c.Public,
-		Name:                   c.Name,
-		LogoURL:                c.LogoURL,
-		AllowedConnectors:      c.AllowedConnectors,
-		MFAChain:               c.MFAChain,
-		PostLogoutRedirectURIs: c.PostLogoutRedirectURIs,
-		SSOSharedWith:          c.SSOSharedWith,
-		BackchannelLogoutURI:   c.BackchannelLogoutURI,
-		RefreshTokenLifetime:   c.RefreshTokenLifetime,
+		ID:                      c.ID,
+		Secret:                  c.Secret,
+		RedirectURIs:            c.RedirectURIs,
+		TrustedPeers:            c.TrustedPeers,
+		Public:                  c.Public,
+		Name:                    c.Name,
+		LogoURL:                 c.LogoURL,
+		AllowedConnectors:       c.AllowedConnectors,
+		MFAChain:                c.MFAChain,
+		PostLogoutRedirectURIs:  c.PostLogoutRedirectURIs,
+		SSOSharedWith:           c.SSOSharedWith,
+		BackchannelLogoutURI:    c.BackchannelLogoutURI,
+		RefreshTokenLifetime:    c.RefreshTokenLifetime,
+		ClientCredentialsClaims: c.ClientCredentialsClaims,
 	}
 }
 
@@ -1028,6 +1032,7 @@ type AuthSession struct {
 	Nonce          string                              `json:"nonce,omitempty"`
 	Secret         string                              `json:"secret,omitempty"`
 	ClientStates   map[string]*storage.ClientAuthState `json:"clientStates,omitempty"`
+	ConnectorData  []byte                              `json:"connectorData,omitempty"`
 	CreatedAt      time.Time                           `json:"createdAt,omitempty"`
 	LastActivity   time.Time                           `json:"lastActivity,omitempty"`
 	IPAddress      string                              `json:"ipAddress,omitempty"`
@@ -1058,6 +1063,7 @@ func (cli *client) fromStorageAuthSession(s storage.AuthSession) AuthSession {
 		UserID:         s.UserID,
 		ConnectorID:    s.ConnectorID,
 		ClientStates:   s.ClientStates,
+		ConnectorData:  s.ConnectorData,
 		CreatedAt:      s.CreatedAt,
 		LastActivity:   s.LastActivity,
 		IPAddress:      s.IPAddress,
@@ -1075,6 +1081,7 @@ func toStorageAuthSession(s AuthSession) storage.AuthSession {
 		UserID:         s.UserID,
 		ConnectorID:    s.ConnectorID,
 		ClientStates:   s.ClientStates,
+		ConnectorData:  s.ConnectorData,
 		CreatedAt:      s.CreatedAt,
 		LastActivity:   s.LastActivity,
 		IPAddress:      s.IPAddress,
