@@ -388,9 +388,9 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 
 	// go-oidc fetches the issuer's signing keys in the background, on a context
 	// detached from the request, and every verification that needs the keys
-	// waits on that one fetch. httpClient has no overall timeout, so a keys
-	// endpoint that accepts the connection and never answers would stall every
-	// verification. Bound the key fetch, keeping the transport so rootCAs and
+	// waits on that one fetch. A keys endpoint that accepts the connection and
+	// never answers would stall every verification until the client timeout,
+	// so bound the key fetch more tightly, keeping the transport so rootCAs and
 	// proxy settings still apply.
 	keysCtx := context.WithValue(ctx, oauth2.HTTPClient, &http.Client{
 		Transport: httpClient.Transport,
