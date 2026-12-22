@@ -5,13 +5,16 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -569,7 +572,8 @@ func TestRefreshUpstreamRejection(t *testing.T) {
 			ClientSecret: "testSecret",
 			Endpoint:     oauth2.Endpoint{TokenURL: ts.URL + "/token"},
 		},
-		logger: slog.New(slog.DiscardHandler),
+		httpClient: ts.Client(),
+		logger:     slog.New(slog.DiscardHandler),
 	}
 
 	_, err := conn.Refresh(t.Context(), connector.Scopes{OfflineAccess: true}, connector.Identity{
@@ -622,4 +626,82 @@ func TestCreateIdentityNotInRequiredGroups(t *testing.T) {
 	require.ErrorAs(t, err, &groupsErr)
 	require.Equal(t, "user_2@dexidp.com", groupsErr.UserID)
 	require.Equal(t, []string{"groups_0@dexidp.com"}, groupsErr.Groups)
+}
+
+// silentServer accepts connections and never answers. It returns a client with a
+// short timeout, so only a request that goes through it ends in time.
+func silentServer(t *testing.T) (string, *http.Client) {
+	t.Helper()
+
+	stop := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-stop }))
+	t.Cleanup(ts.Close)
+	t.Cleanup(func() { close(stop) })
+
+	return ts.URL, &http.Client{Timeout: 100 * time.Millisecond}
+}
+
+// requireTimeout fails the test if call doesn't end with a client timeout.
+func requireTimeout(t *testing.T, call func() error) {
+	t.Helper()
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- call() }()
+
+	select {
+	case err := <-errCh:
+		require.ErrorContains(t, err, "Client.Timeout exceeded")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request has no timeout")
+	}
+}
+
+func TestSilentTokenEndpoint(t *testing.T) {
+	url, client := silentServer(t)
+	conn := &googleConnector{
+		oauth2Config: &oauth2.Config{Endpoint: oauth2.Endpoint{TokenURL: url}},
+		httpClient:   client,
+		logger:       slog.New(slog.DiscardHandler),
+	}
+
+	t.Run("callback", func(t *testing.T) {
+		requireTimeout(t, func() error {
+			req := httptest.NewRequest(http.MethodGet, "/callback?code=code", nil)
+			_, err := conn.HandleCallback(connector.Scopes{}, nil, req)
+			return err
+		})
+	})
+
+	t.Run("refresh", func(t *testing.T) {
+		requireTimeout(t, func() error {
+			_, err := conn.Refresh(t.Context(), connector.Scopes{}, connector.Identity{ConnectorData: []byte("refresh-token")})
+			return err
+		})
+	})
+}
+
+func TestSilentDirectoryAPI(t *testing.T) {
+	url, client := silentServer(t)
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+	credentials, err := json.Marshal(map[string]string{
+		"type":         "service_account",
+		"client_email": "dex@example.com",
+		"private_key":  string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
+		"token_uri":    url,
+	})
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "service-account.json")
+	require.NoError(t, os.WriteFile(path, credentials, 0o600))
+
+	srv, err := createDirectoryService(client, path, "admin@example.com", slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+
+	requireTimeout(t, func() error {
+		_, err := srv.Groups.List().UserKey("user@example.com").Do()
+		return err
+	})
 }
