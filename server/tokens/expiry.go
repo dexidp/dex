@@ -112,6 +112,9 @@ func (e *ExpiryPolicy) build(ce *storage.ConnectorExpiry) (connectorExpiryOverri
 	if err != nil {
 		return override, err
 	}
+	if ce.IDTokens != "" && d == 0 {
+		return override, fmt.Errorf("expiry.idTokens must be positive, got %v", d)
+	}
 	override.IDTokensValidFor = d
 
 	rt := ce.RefreshTokens

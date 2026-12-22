@@ -32,6 +32,17 @@ func TestExpiryPolicyValidate(t *testing.T) {
 			wantErrContains: "expiry.idTokens (48h0m0s) exceeds the global value",
 		},
 		{
+			name:            "idTokens of zero is rejected",
+			expiry:          &storage.ConnectorExpiry{IDTokens: "0s"},
+			idTokens:        24 * time.Hour,
+			wantErrContains: "expiry.idTokens must be positive",
+		},
+		{
+			name:            "idTokens of zero is rejected even without ceiling",
+			expiry:          &storage.ConnectorExpiry{IDTokens: "0s"},
+			wantErrContains: "expiry.idTokens must be positive",
+		},
+		{
 			name:   "global unset means no ceiling",
 			expiry: &storage.ConnectorExpiry{IDTokens: "48h"},
 		},
@@ -143,6 +154,10 @@ func TestExpiryUpsert(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "exceeds the global value")
 	require.Equal(t, time.Hour, e.IDTokensValidFor("c2"), "rejected override must not be installed")
+
+	// Reject an invalid override; the installed one is left untouched.
+	require.ErrorContains(t, e.Upsert("c1", &storage.ConnectorExpiry{IDTokens: "0s"}), "must be positive")
+	require.Equal(t, 5*time.Minute, e.IDTokensValidFor("c1"))
 
 	// Clearing the override via nil reverts to the global.
 	require.NoError(t, e.Upsert("c1", nil))

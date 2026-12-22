@@ -31,7 +31,7 @@ func TestNewServerRejectsInvalidConnectorExpiry(t *testing.T) {
 
 	store := memory.New(logger)
 	bad := mockConnector("bad")
-	bad.Expiry = &storage.ConnectorExpiry{IDTokens: "48h"} // above the 24h default
+	bad.Expiry = &storage.ConnectorExpiry{IDTokens: "0s"}
 	require.NoError(t, store.CreateConnector(ctx, mockConnector("good")))
 	require.NoError(t, store.CreateConnector(ctx, bad))
 
