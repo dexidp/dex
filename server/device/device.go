@@ -353,19 +353,21 @@ func (h *Handler) handleDeviceCallback(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) completeDeviceAuthorization(w http.ResponseWriter, r *http.Request) (string, *deviceFlowError) {
 	ctx := r.Context()
 
-	userCode := r.FormValue("state")
-	code := r.FormValue("code")
-	if userCode == "" || code == "" {
-		return "", &deviceFlowError{status: http.StatusBadRequest, message: "Request was missing parameters"}
-	}
-
-	// Authorization redirect callback from the OAuth2 auth flow.
+	// Authorization redirect callback from the OAuth2 auth flow. An error
+	// response carries no "code" (RFC 6749 section 4.1.2.1), so it is handled
+	// before the parameters of a successful response are required.
 	if errMsg := r.FormValue("error"); errMsg != "" {
 		// Log the error details but don't expose them to the user.
 		h.Logger.ErrorContext(ctx, "OAuth2 authorization error",
 			"error", errMsg,
 			"error_description", r.FormValue("error_description"))
 		return "", &deviceFlowError{status: http.StatusBadRequest, message: "Authorization failed. Please try again."}
+	}
+
+	userCode := r.FormValue("state")
+	code := r.FormValue("code")
+	if userCode == "" || code == "" {
+		return "", &deviceFlowError{status: http.StatusBadRequest, message: "Request was missing parameters"}
 	}
 
 	authCode, err := h.Storage.GetAuthCode(ctx, code)

@@ -92,7 +92,6 @@ func (c *Config) Open(id string, logger *slog.Logger) (connector.Connector, erro
 			}
 			return nil, fmt.Errorf("gitlab: failed to create HTTP client: %v", err)
 		}
-		httpClient.Timeout = 30 * time.Second
 	}
 	return &gitlabConnector{
 		baseURL:             c.BaseURL,
