@@ -22,6 +22,7 @@ import (
 
 	"github.com/dexidp/dex/connector"
 	pkg_groups "github.com/dexidp/dex/pkg/groups"
+	"github.com/dexidp/dex/pkg/httpclient"
 )
 
 const (
@@ -79,7 +80,15 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 
 		c.DomainToAdminEmail[wildcardDomainToAdminEmail] = c.AdminEmail
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+
+	httpClient, err := httpclient.NewHTTPClient(nil, false)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create HTTP client: %v", err)
+	}
+
+	bgctx, cancel := context.WithCancel(context.Background())
+	// The provider keeps this client for fetching the signing keys too.
+	ctx := context.WithValue(bgctx, oauth2.HTTPClient, httpClient)
 
 	provider, err := oidc.NewProvider(ctx, issuerURL)
 	if err != nil {
@@ -105,7 +114,7 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 
 	if (len(c.DomainToAdminEmail) > 0) || slices.Contains(scopes, "groups") {
 		for domain, adminEmail := range c.DomainToAdminEmail {
-			srv, err := createDirectoryService(c.ServiceAccountFilePath, adminEmail, logger)
+			srv, err := createDirectoryService(httpClient, c.ServiceAccountFilePath, adminEmail, logger)
 			if err != nil {
 				cancel()
 				return nil, fmt.Errorf("could not create directory service: %v", err)
@@ -133,6 +142,7 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 		verifier: provider.Verifier(
 			&oidc.Config{ClientID: clientID},
 		),
+		httpClient:                     httpClient,
 		logger:                         logger,
 		cancel:                         cancel,
 		hostedDomains:                  c.HostedDomains,
@@ -154,6 +164,7 @@ type googleConnector struct {
 	redirectURI                    string
 	oauth2Config                   *oauth2.Config
 	verifier                       *oidc.IDTokenVerifier
+	httpClient                     *http.Client
 	cancel                         context.CancelFunc
 	logger                         *slog.Logger
 	hostedDomains                  []string
@@ -208,15 +219,20 @@ func (c *googleConnector) HandleCallback(s connector.Scopes, connData []byte, r 
 	if errType := q.Get("error"); errType != "" {
 		return identity, &oauth2Error{errType, q.Get("error_description")}
 	}
-	token, err := c.oauth2Config.Exchange(r.Context(), q.Get("code"))
+
+	ctx := context.WithValue(r.Context(), oauth2.HTTPClient, c.httpClient)
+
+	token, err := c.oauth2Config.Exchange(ctx, q.Get("code"))
 	if err != nil {
 		return identity, fmt.Errorf("google: failed to get token: %v", err)
 	}
 
-	return c.createIdentity(r.Context(), identity, s, token)
+	return c.createIdentity(ctx, identity, s, token)
 }
 
 func (c *googleConnector) Refresh(ctx context.Context, s connector.Scopes, identity connector.Identity) (connector.Identity, error) {
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, c.httpClient)
+
 	t := &oauth2.Token{
 		RefreshToken: string(identity.ConnectorData),
 		Expiry:       time.Now().Add(-time.Hour),
@@ -450,11 +466,11 @@ func createServiceWithMetadataServer(ctx context.Context, adminEmail string, log
 
 // createDirectoryService sets up super user impersonation and creates an admin client for calling
 // the google admin api. If no serviceAccountFilePath is defined, the application default credential
-// is used.
-func createDirectoryService(serviceAccountFilePath, email string, logger *slog.Logger) (service *admin.Service, err error) {
+// is used. Both the token requests and the Directory API calls go through httpClient.
+func createDirectoryService(httpClient *http.Client, serviceAccountFilePath, email string, logger *slog.Logger) (service *admin.Service, err error) {
 	var jsonCredentials []byte
 
-	ctx := context.Background()
+	ctx := context.WithValue(context.Background(), oauth2.HTTPClient, httpClient)
 	if serviceAccountFilePath == "" {
 		logger.Warn("the application default credential is used since the service account file path is not used")
 		jsonCredentials, service, err = getCredentialsFromDefault(ctx, email, logger)
