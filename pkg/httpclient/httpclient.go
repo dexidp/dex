@@ -11,6 +11,11 @@ import (
 	"time"
 )
 
+// defaultTimeout bounds every request made with a client from NewHTTPClient.
+// Without it, a server that accepts the connection and never answers hangs
+// logins and refreshes indefinitely.
+const defaultTimeout = 30 * time.Second
+
 func extractCAs(input []string) [][]byte {
 	result := make([][]byte, 0, len(input))
 	for _, ca := range input {
@@ -47,6 +52,7 @@ func NewHTTPClient(rootCAs []string, insecureSkipVerify bool) (*http.Client, err
 	}
 
 	return &http.Client{
+		Timeout: defaultTimeout,
 		Transport: &http.Transport{
 			TLSClientConfig: &tlsConfig,
 			Proxy:           http.ProxyFromEnvironment,
