@@ -10,14 +10,15 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 
-	"github.com/go-jose/go-jose/v4"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/dexidp/dex/pkg/featureflags"
 	"github.com/dexidp/dex/server"
 	"github.com/dexidp/dex/server/connectors"
+	"github.com/dexidp/dex/server/oauth2"
 	"github.com/dexidp/dex/server/signer"
 	"github.com/dexidp/dex/storage"
 	"github.com/dexidp/dex/storage/ent"
@@ -58,7 +59,7 @@ type Config struct {
 
 	// StaticClients cause the server to use this list of clients rather than
 	// querying the storage. Write operations, like creating a client, will fail.
-	StaticClients []storage.Client `json:"staticClients"`
+	StaticClients []staticClient `json:"staticClients"`
 
 	// If enabled, the server will maintain a list of passwords which can be used
 	// to identify a user.
@@ -100,6 +101,7 @@ func (c Config) Validate() error {
 		{c.Web.HTTP == "" && c.Web.HTTPS == "", "must supply a HTTP/HTTPS  address to listen on"},
 		{c.Web.HTTPS != "" && c.Web.TLSCert == "", "no cert specified for HTTPS"},
 		{c.Web.HTTPS != "" && c.Web.TLSKey == "", "no private key specified for HTTPS"},
+		{c.Web.HTTPS == "" && c.Web.TLSClientCA != "", "cannot specify a TLS client CA without HTTPS"},
 		{c.Web.TLSMinVersion != "" && c.Web.TLSMinVersion != "1.2" && c.Web.TLSMinVersion != "1.3", "supported TLS versions are: 1.2, 1.3"},
 		{c.Web.TLSMaxVersion != "" && c.Web.TLSMaxVersion != "1.2" && c.Web.TLSMaxVersion != "1.3", "supported TLS versions are: 1.2, 1.3"},
 		{c.Web.TLSMaxVersion != "" && c.Web.TLSMinVersion != "" && c.Web.TLSMinVersion > c.Web.TLSMaxVersion, "TLSMinVersion greater than TLSMaxVersion"},
@@ -142,6 +144,27 @@ func (c Config) Validate() error {
 	for _, client := range c.StaticClients {
 		if err := storage.ValidateRefreshTokenLifetime(client.RefreshTokenLifetime); err != nil {
 			return fmt.Errorf("staticClients: client %q: %w", client.ID, err)
+		}
+		if client.IDJAGPolicy != nil && !c.OAuth2.TokenExchange.idJAGEnabled() {
+			return fmt.Errorf("staticClients: client %q has idJAGPolicies but %s is not listed in oauth2.tokenExchange.tokenTypes", client.ID, oauth2.TokenTypeIDJAG)
+		}
+		if client.IDJAGPolicy != nil && client.Public {
+			return fmt.Errorf("staticClients: client %q is public and cannot have idJAGPolicies", client.ID)
+		}
+		if client.IDJAGPolicy != nil {
+			for aud, id := range client.IDJAGPolicy.AudienceClientIDs {
+				if !slices.Contains(client.IDJAGPolicy.AllowedAudiences, aud) || id == "" {
+					return fmt.Errorf("staticClients: client %q: idJAGPolicies.audienceClientIDs: %q needs a client ID and must be in allowedAudiences", client.ID, aud)
+				}
+			}
+		}
+	}
+
+	for _, t := range c.OAuth2.TokenExchange.TokenTypes {
+		switch t {
+		case oauth2.TokenTypeID, oauth2.TokenTypeAccess, oauth2.TokenTypeIDJAG:
+		default:
+			return fmt.Errorf("oauth2.tokenExchange.tokenTypes: unsupported token type %q", t)
 		}
 	}
 
@@ -190,6 +213,21 @@ func (c Config) validateMFA() error {
 	}
 
 	return nil
+}
+
+// staticClient is a storage.Client with config-only settings.
+type staticClient struct {
+	storage.Client
+	// IDJAGPolicy lists the audiences and scopes the client may request in an
+	// ID-JAG. A client without it cannot obtain one.
+	IDJAGPolicy *IDJAGPolicy `json:"idJAGPolicies,omitempty"`
+}
+
+// IDJAGPolicy is a client's ID-JAG policy.
+type IDJAGPolicy struct {
+	AllowedAudiences  []string          `json:"allowedAudiences"`
+	AllowedScopes     []string          `json:"allowedScopes"`
+	AudienceClientIDs map[string]string `json:"audienceClientIDs,omitempty"`
 }
 
 type password storage.Password
@@ -260,6 +298,20 @@ type OAuth2 struct {
 	PasswordConnector string `json:"passwordConnector"`
 	// PKCE configuration
 	PKCE PKCE `json:"pkce"`
+	// TokenExchange configuration
+	TokenExchange TokenExchange `json:"tokenExchange"`
+}
+
+// TokenExchange holds the token exchange (RFC 8693) configuration.
+type TokenExchange struct {
+	// TokenTypes lists the token types enabled for exchange. Only
+	// urn:ietf:params:oauth:token-type:id-jag has an effect: listing it enables
+	// ID-JAG issuance. ID and access tokens are always exchangeable.
+	TokenTypes []string `json:"tokenTypes"`
+}
+
+func (t TokenExchange) idJAGEnabled() bool {
+	return slices.Contains(t.TokenTypes, oauth2.TokenTypeIDJAG)
 }
 
 // PKCE holds the PKCE (Proof Key for Code Exchange) configuration.
@@ -277,6 +329,7 @@ type Web struct {
 	Headers             Headers        `json:"headers"`
 	TLSCert             string         `json:"tlsCert"`
 	TLSKey              string         `json:"tlsKey"`
+	TLSClientCA         string         `json:"tlsClientCA"`
 	TLSMinVersion       string         `json:"tlsMinVersion"`
 	TLSMaxVersion       string         `json:"tlsMaxVersion"`
 	TLSCiphers          []string       `json:"tlsCiphers"`
@@ -575,14 +628,12 @@ func (s *Signer) UnmarshalJSON(b []byte) error {
 }
 
 func normalizeLocalSignerConfig(c *signer.LocalConfig) error {
-	if c.Algorithm == "" {
-		c.Algorithm = jose.RS256
-		return nil
+	alg, err := c.SigningAlgorithm()
+	if err != nil {
+		return err
 	}
-	if c.Algorithm == jose.RS256 || c.Algorithm == jose.ES256 {
-		return nil
-	}
-	return fmt.Errorf("unsupported local signer algorithm %q", c.Algorithm)
+	c.Algorithm = alg
+	return nil
 }
 
 // Connector is a magical type that can unmarshal YAML dynamically. The
@@ -675,6 +726,9 @@ type Expiry struct {
 
 	// IdTokens defines the duration of time for which the IdTokens will be valid.
 	IDTokens string `json:"idTokens"`
+
+	// IDJAGTokens defines the duration of time for which ID-JAGs will be valid.
+	IDJAGTokens string `json:"idJAGTokens"`
 
 	// AuthRequests defines the duration of time for which the AuthRequests will be valid.
 	AuthRequests string `json:"authRequests"`
