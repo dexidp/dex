@@ -233,7 +233,10 @@ func (c *openshiftConnector) identity(ctx context.Context, s connector.Scopes,
 		validGroups := validateAllowedGroups(user.Groups, c.groups)
 
 		if !validGroups {
-			return identity, fmt.Errorf("openshift: user %q is not in any of the required groups", user.Name)
+			return identity, &connector.UserNotInRequiredGroupsError{
+				UserID: user.Name,
+				Groups: c.groups,
+			}
 		}
 	}
 

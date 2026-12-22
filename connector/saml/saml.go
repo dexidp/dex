@@ -630,7 +630,7 @@ func (p *provider) HandlePOST(s connector.Scopes, samlResponse, inResponseTo str
 
 	if len(groupMatches) == 0 {
 		// No group membership matches found, disallowing
-		return ident, fmt.Errorf("user not a member of allowed groups")
+		return ident, &connector.UserNotInRequiredGroupsError{UserID: ident.UserID, Groups: p.allowedGroups}
 	}
 
 	if p.filterGroups {

@@ -59,7 +59,7 @@ func (i *Issuer) VerifyIDToken(ctx context.Context, rawIDToken, clientID string)
 	verifier := oidc.NewVerifier(i.issuerURL.String(), &signer.KeySet{Signer: i.signer}, &oidc.Config{
 		ClientID:             clientID,
 		Now:                  i.now,
-		SupportedSigningAlgs: []string{oidc.RS256, oidc.RS384, oidc.RS512, oidc.ES256, oidc.ES384, oidc.ES512},
+		SupportedSigningAlgs: signer.SupportedSigningAlgs(),
 	})
 	idToken, err := verifier.Verify(ctx, rawIDToken)
 	if err != nil {
