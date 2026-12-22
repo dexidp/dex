@@ -6,7 +6,10 @@
 [![Go Report Card](https://goreportcard.com/badge/github.com/dexidp/dex?style=flat-square)](https://goreportcard.com/report/github.com/dexidp/dex)
 [![LFX Health Score](https://insights.linuxfoundation.org/api/badge/health-score?project=dex)](https://insights.linuxfoundation.org/project/dex/contributors)
 
-![logo](docs/logos/dex-horizontal-color.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logos/dex-horizontal-color-white.svg">
+  <img alt="Dex" src="docs/logos/dex-horizontal-color.svg" width="600">
+</picture>
 
 Dex is an identity service that uses [OpenID Connect][openid-connect] to drive authentication for other apps.
 
