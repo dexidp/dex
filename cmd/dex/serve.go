@@ -43,6 +43,7 @@ import (
 	"github.com/dexidp/dex/server/apiserver"
 	"github.com/dexidp/dex/server/authflow"
 	"github.com/dexidp/dex/server/connectors"
+	"github.com/dexidp/dex/server/grants"
 	"github.com/dexidp/dex/server/mfa"
 	"github.com/dexidp/dex/server/session"
 	"github.com/dexidp/dex/server/signer"
@@ -221,8 +222,11 @@ func runServe(options serveOptions) error {
 
 	logger.Info("config storage", "storage_type", c.Storage.Type)
 
+	idJAGPolicies := make(map[string]grants.IDJAGPolicy)
 	if len(c.StaticClients) > 0 {
-		for i, client := range c.StaticClients {
+		clients := make([]storage.Client, len(c.StaticClients))
+		for i, sc := range c.StaticClients {
+			client := sc.Client
 			if client.Name == "" {
 				return fmt.Errorf("invalid config: Name field is required for a client")
 			}
@@ -233,7 +237,7 @@ func runServe(options serveOptions) error {
 				if client.ID != "" {
 					return fmt.Errorf("invalid config: ID and IDEnv fields are exclusive for client %q", client.ID)
 				}
-				c.StaticClients[i].ID = os.Getenv(client.IDEnv)
+				client.ID = os.Getenv(client.IDEnv)
 			}
 			if client.Secret == "" && client.SecretEnv == "" && !client.Public {
 				return fmt.Errorf("invalid config: Secret or SecretEnv field is required for client %q", client.ID)
@@ -242,11 +246,19 @@ func runServe(options serveOptions) error {
 				if client.Secret != "" {
 					return fmt.Errorf("invalid config: Secret and SecretEnv fields are exclusive for client %q", client.ID)
 				}
-				c.StaticClients[i].Secret = os.Getenv(client.SecretEnv)
+				client.Secret = os.Getenv(client.SecretEnv)
+			}
+			if sc.IDJAGPolicy != nil {
+				idJAGPolicies[client.ID] = grants.IDJAGPolicy{
+					AllowedAudiences:  sc.IDJAGPolicy.AllowedAudiences,
+					AllowedScopes:     sc.IDJAGPolicy.AllowedScopes,
+					AudienceClientIDs: sc.IDJAGPolicy.AudienceClientIDs,
+				}
 			}
 			logger.Info("config static client", "client_name", client.Name)
+			clients[i] = client
 		}
-		s = storage.WithStaticClients(s, c.StaticClients)
+		s = storage.WithStaticClients(s, clients)
 	}
 	if len(c.StaticPasswords) > 0 {
 		passwords := make([]storage.Password, len(c.StaticPasswords))
@@ -413,6 +425,17 @@ func runServe(options serveOptions) error {
 		logger.Info("config device requests", "valid_for", deviceRequests)
 		serverConfig.DeviceRequestsValidFor = deviceRequests
 	}
+	if c.OAuth2.TokenExchange.idJAGEnabled() {
+		serverConfig.IDJAG = &grants.IDJAGConfig{Policies: idJAGPolicies}
+		if c.Expiry.IDJAGTokens != "" {
+			idJAGTokens, err := time.ParseDuration(c.Expiry.IDJAGTokens)
+			if err != nil {
+				return fmt.Errorf("invalid config value %q for ID-JAG expiry: %v", c.Expiry.IDJAGTokens, err)
+			}
+			logger.Info("config ID-JAG tokens", "valid_for", idJAGTokens)
+			serverConfig.IDJAG.ValidFor = idJAGTokens
+		}
+	}
 	refreshTokenPolicy, err := tokens.NewRefreshTokenPolicy(
 		logger,
 		c.Expiry.RefreshTokens.DisableRotation,
@@ -573,7 +596,7 @@ func runServe(options serveOptions) error {
 			return fmt.Errorf("invalid config: %v", err)
 		}
 
-		tlsConfig, err := newTLSReloader(logger, c.Web.TLSCert, c.Web.TLSKey, "", baseTLSConfig)
+		tlsConfig, err := newWebTLSConfig(logger, c.Web, baseTLSConfig)
 		if err != nil {
 			return fmt.Errorf("invalid config: get HTTP TLS: %v", err)
 		}
@@ -637,12 +660,17 @@ func runServe(options serveOptions) error {
 
 	group.Add(run.SignalHandler(context.Background(), os.Interrupt, syscall.SIGTERM))
 	if err := group.Run(); err != nil {
-		if _, ok := err.(run.SignalError); !ok {
+		if !errors.Is(err, run.ErrSignal) {
 			return fmt.Errorf("run groups: %w", err)
 		}
 		logger.Info("shutdown now", "err", err)
 	}
 	return nil
+}
+
+// newWebTLSConfig returns the reloading TLS config for the web HTTPS endpoint.
+func newWebTLSConfig(logger *slog.Logger, web Web, baseConfig *tls.Config) (*tls.Config, error) {
+	return newTLSReloader(logger, web.TLSCert, web.TLSKey, web.TLSClientCA, baseConfig)
 }
 
 // applyWebTLSPreferences sets the cipher suites and curve preferences configured in web on cfg.
@@ -750,7 +778,7 @@ func pprofHandler(router *http.ServeMux) {
 }
 
 // newTLSReloader returns a [tls.Config] with GetCertificate or GetConfigForClient set
-// to reload certificates from the given paths on SIGHUP or on file creates (atomic update via rename).
+// to reload certificates from the given paths on SIGHUP, file writes, or atomic file and projected volume updates.
 func newTLSReloader(logger *slog.Logger, certFile, keyFile, caFile string, baseConfig *tls.Config) (*tls.Config, error) {
 	// trigger reload on channel
 	sigc := make(chan os.Signal, 1)
@@ -807,7 +835,10 @@ func newTLSReloader(logger *slog.Logger, certFile, keyFile, caFile string, baseC
 			case sig := <-sigc:
 				logger.Debug("reloading cert from signal", "signal", sig)
 			case evt := <-watcher.Events:
-				if _, ok := watchFiles[evt.Name]; !ok || !evt.Has(fsnotify.Create) {
+				_, watchedFile := watchFiles[evt.Name]
+				_, watchedDir := watchDirs[filepath.Dir(evt.Name)]
+				projectedUpdate := watchedDir && filepath.Base(evt.Name) == "..data" && evt.Has(fsnotify.Create)
+				if !projectedUpdate && (!watchedFile || !evt.Has(fsnotify.Create|fsnotify.Write)) {
 					continue loop
 				}
 				logger.Debug("reloading cert from fsnotify", "event", evt.Name, "operation", evt.Op.String())

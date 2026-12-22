@@ -9,11 +9,17 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/dexidp/dex/connector"
 )
+
+// httpTimeout bounds every request to Keystone: with http.DefaultClient, a
+// Keystone that accepts the connection and never answers hangs logins and
+// refreshes indefinitely.
+const httpTimeout = 30 * time.Second
 
 var (
 	_ connector.PasswordConnector = (*conn)(nil)
@@ -130,7 +136,7 @@ func (c *Config) Open(id string, logger *slog.Logger) (connector.Connector, erro
 		AdminUsername: c.AdminUsername,
 		AdminPassword: c.AdminPassword,
 		Logger:        logger.With(slog.Group("connector", "type", "keystone", "id", id)),
-		client:        http.DefaultClient,
+		client:        &http.Client{Timeout: httpTimeout},
 	}, nil
 }
 
@@ -171,6 +177,10 @@ func (p *conn) Login(ctx context.Context, scopes connector.Scopes, username, pas
 	user, err := p.getUser(ctx, tokenResp.Token.User.ID, token)
 	if err != nil {
 		return identity, false, err
+	}
+	// getUser returns no user and no error when Keystone does not answer 200.
+	if user == nil {
+		return identity, false, fmt.Errorf("keystone: failed to get user %q", tokenResp.Token.User.ID)
 	}
 	if user.User.Email != "" {
 		identity.Email = user.User.Email

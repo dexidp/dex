@@ -1,7 +1,7 @@
 package oauth2
 
 // Error codes returned in OAuth2/OIDC error responses (RFC 6749 §5.2, the OIDC
-// Core spec, and RFC 7662 for token introspection).
+// Core spec, RFC 6750 for bearer token use, and RFC 7662 for token introspection).
 const (
 	InvalidRequest          = "invalid_request"
 	UnauthorizedClient      = "unauthorized_client"
@@ -14,7 +14,9 @@ const (
 	UnsupportedGrantType    = "unsupported_grant_type"
 	InvalidGrant            = "invalid_grant"
 	InvalidClient           = "invalid_client"
+	InvalidTarget           = "invalid_target"
 	InactiveToken           = "inactive_token"
+	InvalidToken            = "invalid_token"
 	LoginRequired           = "login_required"
 	InteractionRequired     = "interaction_required"
 	ConsentRequired         = "consent_required"
@@ -39,7 +41,13 @@ const (
 	TokenTypeSAML1   = "urn:ietf:params:oauth:token-type:saml1"
 	TokenTypeSAML2   = "urn:ietf:params:oauth:token-type:saml2"
 	TokenTypeJWT     = "urn:ietf:params:oauth:token-type:jwt"
+	// TokenTypeIDJAG is the Identity Assertion JWT Authorization Grant
+	// (draft-ietf-oauth-identity-assertion-authz-grant).
+	TokenTypeIDJAG = "urn:ietf:params:oauth:token-type:id-jag"
 )
+
+// JWTTypeIDJAG is the JWT "typ" header of an ID-JAG.
+const JWTTypeIDJAG = "oauth-id-jag+jwt"
 
 // Response types for the authorization endpoint.
 const (
