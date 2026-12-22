@@ -3,6 +3,7 @@ package tokens
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -29,6 +30,7 @@ type connectorExpiryOverride struct {
 type ExpiryPolicy struct {
 	idTokensValidFor time.Duration
 	refreshStrategy  *RefreshStrategy
+	logger           *slog.Logger
 
 	mu        sync.Mutex
 	overrides map[string]connectorExpiryOverride
@@ -38,10 +40,11 @@ type ExpiryPolicy struct {
 // until per-connector overrides are installed. The same global values are the
 // ceilings an override may not loosen, and override refresh strategies run on
 // the global strategy's clock, so both age tokens identically.
-func NewExpiryPolicy(idTokensValidFor time.Duration, refresh *RefreshStrategy) *ExpiryPolicy {
+func NewExpiryPolicy(idTokensValidFor time.Duration, refresh *RefreshStrategy, logger *slog.Logger) *ExpiryPolicy {
 	return &ExpiryPolicy{
 		idTokensValidFor: idTokensValidFor,
 		refreshStrategy:  refresh,
+		logger:           logger,
 		overrides:        make(map[string]connectorExpiryOverride),
 	}
 }
@@ -74,99 +77,107 @@ func (e *ExpiryPolicy) RefreshStrategy(connID string) *RefreshStrategy {
 // without installing it. The gRPC API uses it to fail a write before anything
 // is persisted.
 func (e *ExpiryPolicy) Validate(ce *storage.ConnectorExpiry) error {
-	_, err := e.build(ce)
-	return err
+	_, loosened, err := e.build(ce)
+	return errors.Join(err, loosened)
 }
 
-// Upsert validates the given storage.ConnectorExpiry and, on success, updates
-// the in-memory override map; nil clears the connector's override. Every code
-// path that can change a connector's expiry must go through this method so the
-// live token-issuance path reflects the change.
+// Upsert installs the given storage.ConnectorExpiry as the connector's override;
+// nil clears it. A field looser than the global value, which happens when the
+// global is lowered after the override was stored, is clamped to it with a
+// warning. An invalid field is an error and leaves the installed override alone.
 func (e *ExpiryPolicy) Upsert(connID string, ce *storage.ConnectorExpiry) error {
-	override, err := e.build(ce)
-	if err != nil {
-		return err
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if ce == nil {
 		delete(e.overrides, connID)
 		return nil
 	}
+	override, loosened, err := e.build(ce)
+	if err != nil {
+		return err
+	}
+	if loosened != nil {
+		e.logger.Warn("connector expiry override is looser than the global config, using the global value", "connector_id", connID, "err", loosened)
+	}
 	e.overrides[connID] = override
 	return nil
 }
 
-// build validates a per-connector override against the global values and
-// parses it into a connectorExpiryOverride. The globals serve as both the
-// inheritance defaults for fields left unset and the ceilings an override may
-// not loosen; each field is checked against the global before replacing it.
-func (e *ExpiryPolicy) build(ce *storage.ConnectorExpiry) (connectorExpiryOverride, error) {
-	var override connectorExpiryOverride
+// build parses a per-connector override into a connectorExpiryOverride. The
+// globals serve as both the inheritance defaults for fields left unset and the
+// ceilings an override may not loosen: a looser field keeps the global value and
+// is reported in loosened, while a malformed one fails the build.
+func (e *ExpiryPolicy) build(ce *storage.ConnectorExpiry) (override connectorExpiryOverride, loosened, err error) {
 	if ce == nil {
-		return override, nil
-	}
-
-	// idTokens="" means "inherit", resolved by IDTokensValidFor.
-	d, err := checkCeiling("expiry.idTokens", ce.IDTokens, e.idTokensValidFor, false)
-	if err != nil {
-		return override, err
-	}
-	if ce.IDTokens != "" && d == 0 {
-		return override, fmt.Errorf("expiry.idTokens must be positive, got %v", d)
-	}
-	override.IDTokensValidFor = d
-
-	rt := ce.RefreshTokens
-	if rt == nil {
-		return override, nil
+		return override, nil, nil
 	}
 
 	rotate := true
 	now := time.Now
+	idTokens := e.idTokensValidFor
 	var absolute, valid, reuse time.Duration
 	if g := e.refreshStrategy; g != nil {
 		rotate, absolute, valid, reuse, now = g.rotate, g.absoluteLifetime, g.validIfNotUsedFor, g.reuseInterval, g.now
 	}
+
+	type field struct {
+		name  string
+		value string
+		zero  zeroMeaning
+		dst   *time.Duration
+	}
+	fields := []field{{"expiry.idTokens", ce.IDTokens, zeroInvalid, &idTokens}}
+	rt := ce.RefreshTokens
+	if rt != nil {
+		fields = append(fields,
+			field{"expiry.refreshTokens.absoluteLifetime", rt.AbsoluteLifetime, zeroUnlimited, &absolute},
+			field{"expiry.refreshTokens.validIfNotUsedFor", rt.ValidIfNotUsedFor, zeroUnlimited, &valid},
+			field{"expiry.refreshTokens.reuseInterval", rt.ReuseInterval, zeroStrictest, &reuse},
+		)
+	}
+	for _, f := range fields {
+		if f.value == "" {
+			continue
+		}
+		d, err := parseOverride(f.name, f.value, f.zero)
+		if err != nil {
+			return connectorExpiryOverride{}, nil, err
+		}
+		if err := checkCeiling(f.name, d, *f.dst, f.zero); err != nil {
+			loosened = errors.Join(loosened, err)
+			continue
+		}
+		*f.dst = d
+	}
+	override.IDTokensValidFor = idTokens
+	if rt == nil {
+		return override, loosened, nil
+	}
+
 	if rt.DisableRotation != nil {
 		// Rotation-enabled is the stricter policy: an override may enable
 		// rotation the global disabled, never the reverse.
 		if *rt.DisableRotation && rotate {
-			return override, errors.New("expiry.refreshTokens.disableRotation cannot disable rotation when it is enabled globally")
-		}
-		rotate = !*rt.DisableRotation
-	}
-	for _, f := range []struct {
-		name         string
-		value        string
-		zeroDisables bool // RefreshStrategy treats 0 as "expiration disabled" for this field
-		dst          *time.Duration
-	}{
-		{"expiry.refreshTokens.absoluteLifetime", rt.AbsoluteLifetime, true, &absolute},
-		{"expiry.refreshTokens.validIfNotUsedFor", rt.ValidIfNotUsedFor, true, &valid},
-		{"expiry.refreshTokens.reuseInterval", rt.ReuseInterval, false, &reuse},
-	} {
-		d, err := checkCeiling(f.name, f.value, *f.dst, f.zeroDisables)
-		if err != nil {
-			return override, err
-		}
-		if f.value != "" {
-			*f.dst = d
+			loosened = errors.Join(loosened, errors.New("expiry.refreshTokens.disableRotation cannot disable rotation when it is enabled globally"))
+		} else {
+			rotate = !*rt.DisableRotation
 		}
 	}
 	override.RefreshStrategy = NewRefreshStrategy(rotate, absolute, valid, reuse, now)
-	return override, nil
+	return override, loosened, nil
 }
 
-// checkCeiling parses a per-connector duration and enforces that it is at
-// least as strict as the global ceiling, returning 0 for an unset value. When
-// zeroDisables is true, an override of 0 is rejected in the presence of a
-// positive ceiling because RefreshStrategy treats 0 as "no expiration" for
-// that field — strictly looser than any positive global.
-func checkCeiling(field, value string, ceiling time.Duration, zeroDisables bool) (time.Duration, error) {
-	if value == "" {
-		return 0, nil
-	}
+// zeroMeaning is what an explicit zero duration means for an override field.
+type zeroMeaning int
+
+const (
+	zeroStrictest zeroMeaning = iota // an ordinary value, the lowest one
+	zeroUnlimited                    // RefreshStrategy treats 0 as "expiration disabled"
+	zeroInvalid
+)
+
+// parseOverride parses a per-connector duration.
+func parseOverride(field, value string, zero zeroMeaning) (time.Duration, error) {
 	d, err := time.ParseDuration(value)
 	if err != nil {
 		return 0, fmt.Errorf("parse %s: %v", field, err)
@@ -174,14 +185,23 @@ func checkCeiling(field, value string, ceiling time.Duration, zeroDisables bool)
 	if d < 0 {
 		return 0, fmt.Errorf("%s must not be negative, got %v", field, d)
 	}
-	if ceiling <= 0 {
-		return d, nil
-	}
-	if d > ceiling {
-		return 0, fmt.Errorf("%s (%s) exceeds the global value (%s)", field, d, ceiling)
-	}
-	if zeroDisables && d == 0 {
-		return 0, fmt.Errorf("%s cannot be 0 (disables expiration) when the global value (%s) is set", field, ceiling)
+	if zero == zeroInvalid && d == 0 {
+		return 0, fmt.Errorf("%s must be positive, got %v", field, d)
 	}
 	return d, nil
+}
+
+// checkCeiling enforces that a per-connector duration is at least as strict as
+// the global ceiling. A ceiling of 0 means the global sets none.
+func checkCeiling(field string, d, ceiling time.Duration, zero zeroMeaning) error {
+	if ceiling <= 0 {
+		return nil
+	}
+	if d > ceiling {
+		return fmt.Errorf("%s (%s) exceeds the global value (%s)", field, d, ceiling)
+	}
+	if zero == zeroUnlimited && d == 0 {
+		return fmt.Errorf("%s cannot be 0 (disables expiration) when the global value (%s) is set", field, ceiling)
+	}
+	return nil
 }

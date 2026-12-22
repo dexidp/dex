@@ -29,7 +29,7 @@ func NewAPI(s storage.Storage, logger *slog.Logger, version string, conns *conne
 	apiLogger := logger.With("component", "api")
 	if expiry == nil {
 		// Tests may omit the policy; default to one with no ceilings.
-		expiry = tokens.NewExpiryPolicy(0, nil)
+		expiry = tokens.NewExpiryPolicy(0, nil, apiLogger)
 	}
 	return dexAPI{
 		s:           s,

@@ -1,6 +1,7 @@
 package tokens
 
 import (
+	"log/slog"
 	"testing"
 	"time"
 
@@ -92,7 +93,7 @@ func TestExpiryPolicyValidate(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := NewExpiryPolicy(tc.idTokens, tc.global).Validate(tc.expiry)
+			err := NewExpiryPolicy(tc.idTokens, tc.global, slog.New(slog.DiscardHandler)).Validate(tc.expiry)
 			if tc.wantErrContains == "" {
 				require.NoError(t, err)
 				return
@@ -104,7 +105,7 @@ func TestExpiryPolicyValidate(t *testing.T) {
 }
 
 func TestExpiryIDTokensValidFor(t *testing.T) {
-	e := NewExpiryPolicy(time.Hour, nil)
+	e := NewExpiryPolicy(time.Hour, nil, slog.New(slog.DiscardHandler))
 	require.NoError(t, e.Upsert("shortlived", &storage.ConnectorExpiry{IDTokens: "5m"}))
 	require.NoError(t, e.Upsert("refreshonly", &storage.ConnectorExpiry{
 		RefreshTokens: &storage.ConnectorRefreshExpiry{AbsoluteLifetime: "1h"},
@@ -121,7 +122,7 @@ func TestExpiryIDTokensValidFor(t *testing.T) {
 func TestExpiryRefreshStrategy(t *testing.T) {
 	global := NewRefreshStrategy(true, 0, 30*time.Minute, 3*time.Second, nil)
 
-	e := NewExpiryPolicy(time.Hour, global)
+	e := NewExpiryPolicy(time.Hour, global, slog.New(slog.DiscardHandler))
 	require.NoError(t, e.Upsert("custom", &storage.ConnectorExpiry{
 		RefreshTokens: &storage.ConnectorRefreshExpiry{AbsoluteLifetime: "1h"},
 	}))
@@ -143,17 +144,11 @@ func TestExpiryRefreshStrategy(t *testing.T) {
 }
 
 func TestExpiryUpsert(t *testing.T) {
-	e := NewExpiryPolicy(time.Hour, nil)
+	e := NewExpiryPolicy(time.Hour, nil, slog.New(slog.DiscardHandler))
 
 	// Accept a tighter override.
 	require.NoError(t, e.Upsert("c1", &storage.ConnectorExpiry{IDTokens: "5m"}))
 	require.Equal(t, 5*time.Minute, e.IDTokensValidFor("c1"))
-
-	// Reject a looser override; map is left untouched.
-	err := e.Upsert("c2", &storage.ConnectorExpiry{IDTokens: "48h"})
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "exceeds the global value")
-	require.Equal(t, time.Hour, e.IDTokensValidFor("c2"), "rejected override must not be installed")
 
 	// Reject an invalid override; the installed one is left untouched.
 	require.ErrorContains(t, e.Upsert("c1", &storage.ConnectorExpiry{IDTokens: "0s"}), "must be positive")
@@ -170,7 +165,7 @@ func TestExpiryOverrideUsesGlobalClock(t *testing.T) {
 	t0 := time.Date(2050, 1, 1, 0, 0, 0, 0, time.UTC)
 	now := func() time.Time { return t0.Add(2 * time.Minute) }
 
-	e := NewExpiryPolicy(time.Hour, NewRefreshStrategy(true, 0, 0, 0, now))
+	e := NewExpiryPolicy(time.Hour, NewRefreshStrategy(true, 0, 0, 0, now), slog.New(slog.DiscardHandler))
 	require.NoError(t, e.Upsert("c", &storage.ConnectorExpiry{
 		RefreshTokens: &storage.ConnectorRefreshExpiry{ValidIfNotUsedFor: "1m"},
 	}))
@@ -179,4 +174,25 @@ func TestExpiryOverrideUsesGlobalClock(t *testing.T) {
 	require.True(t, s.ExpiredBecauseUnused(t0),
 		"override strategy must age tokens on the global strategy's clock")
 	require.False(t, s.ExpiredBecauseUnused(t0.Add(90*time.Second)))
+}
+
+func TestExpiryUpsertClampsToGlobal(t *testing.T) {
+	disableRotation := true
+	e := NewExpiryPolicy(time.Hour, NewRefreshStrategy(true, 24*time.Hour, 2*time.Hour, 3*time.Second, nil), slog.New(slog.DiscardHandler))
+	require.NoError(t, e.Upsert("c", &storage.ConnectorExpiry{
+		IDTokens: "48h",
+		RefreshTokens: &storage.ConnectorRefreshExpiry{
+			DisableRotation:   &disableRotation,
+			AbsoluteLifetime:  "0s", // would disable expiration
+			ValidIfNotUsedFor: "1h",
+			ReuseInterval:     "10s",
+		},
+	}))
+
+	require.Equal(t, time.Hour, e.IDTokensValidFor("c"))
+	s := e.RefreshStrategy("c")
+	require.True(t, s.RotationEnabled())
+	require.Equal(t, 24*time.Hour, s.absoluteLifetime)
+	require.Equal(t, time.Hour, s.validIfNotUsedFor, "a stricter field must survive")
+	require.Equal(t, 3*time.Second, s.reuseInterval)
 }

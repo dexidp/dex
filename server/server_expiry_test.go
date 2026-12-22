@@ -55,3 +55,16 @@ func TestNewServerRejectsInvalidConnectorExpiry(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 24*time.Hour, srv.expiryPolicy.IDTokensValidFor("bad"))
 }
+
+func TestNewServerClampsLooserConnectorExpiry(t *testing.T) {
+	conn := mockConnector("mock")
+	conn.Expiry = &storage.ConnectorExpiry{
+		IDTokens:      "48h", // above the 24h default
+		RefreshTokens: &storage.ConnectorRefreshExpiry{AbsoluteLifetime: "1h"},
+	}
+
+	_, srv := newTestServerWith(t, []storage.Connector{conn}, nil)
+	require.Equal(t, 24*time.Hour, srv.expiryPolicy.IDTokensValidFor("mock"))
+	require.Equal(t, time.Hour, srv.expiryPolicy.RefreshStrategy("mock").AbsoluteLifetime(),
+		"the stricter fields of the override must survive")
+}

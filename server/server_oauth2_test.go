@@ -155,7 +155,7 @@ func TestSignIDTokenWithMLDSALocalSigner(t *testing.T) {
 
 	issuerURL, err := url.Parse("https://issuer.example.com")
 	require.NoError(t, err)
-	issuer := tokens.NewIssuer(store, sig, *issuerURL, tokens.NewExpiryPolicy(time.Hour, nil), time.Now, logger)
+	issuer := tokens.NewIssuer(store, sig, *issuerURL, tokens.NewExpiryPolicy(time.Hour, nil, logger), time.Now, logger)
 
 	accessToken := "test-access-token"
 	idToken, _, err := issuer.SignIDToken(ctx, tokens.Authorization{
@@ -221,7 +221,7 @@ func TestNewIDTokenUsesStoredAlgorithmUntilNextRotation(t *testing.T) {
 	require.NoError(t, err)
 
 	clock := func() time.Time { return now }
-	issuer := tokens.NewIssuer(store, sig, *issuerURL, tokens.NewExpiryPolicy(time.Hour, nil), clock, logger)
+	issuer := tokens.NewIssuer(store, sig, *issuerURL, tokens.NewExpiryPolicy(time.Hour, nil, logger), clock, logger)
 
 	accessToken := "test-access-token"
 	code := "test-auth-code"
@@ -301,7 +301,7 @@ func TestNewIDTokenContainsJTI(t *testing.T) {
 	require.NoError(t, err)
 
 	clock := func() time.Time { return now }
-	issuer := tokens.NewIssuer(store, sig, *issuerURL, tokens.NewExpiryPolicy(time.Hour, nil), clock, logger)
+	issuer := tokens.NewIssuer(store, sig, *issuerURL, tokens.NewExpiryPolicy(time.Hour, nil, logger), clock, logger)
 
 	keys, err := sig.ValidationKeys(ctx)
 	require.NoError(t, err)

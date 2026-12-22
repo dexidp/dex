@@ -22,7 +22,7 @@ func TestLookupRefreshTokenUsesConnectorExpiryOverride(t *testing.T) {
 	t0 := time.Date(2050, 1, 1, 0, 0, 0, 0, time.UTC)
 	now := func() time.Time { return t0.Add(2 * time.Minute) }
 
-	e := NewExpiryPolicy(time.Hour, NewRefreshStrategy(true, 0, 0, 0, now))
+	e := NewExpiryPolicy(time.Hour, NewRefreshStrategy(true, 0, 0, 0, now), logger)
 	require.NoError(t, e.Upsert("strict", &storage.ConnectorExpiry{
 		RefreshTokens: &storage.ConnectorRefreshExpiry{ValidIfNotUsedFor: "1m"},
 	}))
