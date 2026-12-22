@@ -120,9 +120,6 @@ func LoadWebConfig(c Config) (http.Handler, http.Handler, http.HandlerFunc, *Tem
 	if c.Issuer == "" {
 		c.Issuer = "dex"
 	}
-	if c.LogoURL == "" {
-		c.LogoURL = "theme/logo.png"
-	}
 
 	staticFiles, err := fs.Sub(c.WebFS, "static")
 	if err != nil {
@@ -131,6 +128,14 @@ func LoadWebConfig(c Config) (http.Handler, http.Handler, http.HandlerFunc, *Tem
 	themeFiles, err := fs.Sub(c.WebFS, path.Join("themes", c.Theme))
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("read themes dir: %v", err)
+	}
+	if c.LogoURL == "" {
+		// Themes ship an SVG logo. A theme that only has a PNG one, as older
+		// custom themes do, keeps working.
+		c.LogoURL = "theme/logo.png"
+		if _, err := fs.Stat(themeFiles, "logo.svg"); err == nil {
+			c.LogoURL = "theme/logo.svg"
+		}
 	}
 	robotsContent, err := fs.ReadFile(c.WebFS, "robots.txt")
 	if err != nil {

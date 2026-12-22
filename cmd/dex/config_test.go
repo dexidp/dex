@@ -70,6 +70,28 @@ func TestInvalidConfiguration(t *testing.T) {
 	}
 }
 
+func TestWebTLSClientCARequiresHTTPS(t *testing.T) {
+	configuration := Config{
+		Issuer:  "http://127.0.0.1:5556/dex",
+		Storage: Storage{Type: "sqlite3", Config: &sql.SQLite3{File: "examples/dex.db"}},
+		Web:     Web{HTTP: "127.0.0.1:5556", TLSClientCA: "/etc/dex/client-ca.crt"},
+	}
+	err := configuration.Validate()
+	if err == nil || !strings.Contains(err.Error(), "cannot specify a TLS client CA without HTTPS") {
+		t.Fatalf("expected a TLS client CA without HTTPS to be invalid, got %v", err)
+	}
+
+	configuration.Web = Web{
+		HTTPS:       "127.0.0.1:5554",
+		TLSCert:     "/etc/dex/tls.crt",
+		TLSKey:      "/etc/dex/tls.key",
+		TLSClientCA: "/etc/dex/client-ca.crt",
+	}
+	if err := configuration.Validate(); err != nil {
+		t.Fatalf("this configuration should have been valid: %v", err)
+	}
+}
+
 // TestInvalidRefreshTokenLifetime: a misspelled lifetime must not read as the
 // default, leaving tokens the client wanted bound outliving the session.
 func TestInvalidRefreshTokenLifetime(t *testing.T) {

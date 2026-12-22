@@ -53,6 +53,8 @@ web:
   # https: 127.0.0.1:5554
   # tlsCert: /etc/dex/tls.crt
   # tlsKey: /etc/dex/tls.key
+  # Require client certificates signed by this CA on the HTTPS endpoint (mutual TLS).
+  # tlsClientCA: /etc/dex/client-ca.crt
   # headers:
   #   X-Frame-Options: "DENY"
   #   X-Content-Type-Options: "nosniff"
@@ -85,9 +87,9 @@ web:
 # Configuration for dex appearance
 # frontend:
 #   issuer: dex
-#   logoURL: theme/logo.png
+#   logoURL: theme/logo.svg
 #   dir: web/
-#   Allowed values: light, dark
+#   Allowed values: light, dark, system
 #   theme: light
 
 # Configuration for telemetry

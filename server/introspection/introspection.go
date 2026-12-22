@@ -182,11 +182,12 @@ func (h *Handler) Mount(m router.Mux) {
 }
 
 func (h *Handler) guessTokenType(ctx context.Context, token string) (TokenTypeEnum, error) {
-	// We skip every checks, we only want to know if it's a valid JWT
+	// go-oidc checks the algorithm even when we skip signature verification.
 	verifierConfig := oidc.Config{
-		SkipClientIDCheck: true,
-		SkipExpiryCheck:   true,
-		SkipIssuerCheck:   true,
+		SupportedSigningAlgs: signer.SupportedSigningAlgs(),
+		SkipClientIDCheck:    true,
+		SkipExpiryCheck:      true,
+		SkipIssuerCheck:      true,
 
 		// We skip signature checks to avoid database calls;
 		InsecureSkipSignatureCheck: true,
@@ -313,7 +314,10 @@ func (h *Handler) sessionAlive(ctx context.Context, client storage.Client, subje
 }
 
 func (h *Handler) introspectAccessToken(ctx context.Context, token string) (*Introspection, error) {
-	verifier := oidc.NewVerifier(h.Issuer, &signer.KeySet{Signer: h.Signer, AcceptAccessTokens: true}, &oidc.Config{SkipClientIDCheck: true})
+	verifier := oidc.NewVerifier(h.Issuer, &signer.KeySet{Signer: h.Signer, AcceptAccessTokens: true}, &oidc.Config{
+		SupportedSigningAlgs: signer.SupportedSigningAlgs(),
+		SkipClientIDCheck:    true,
+	})
 	idToken, err := verifier.Verify(ctx, token)
 	if err != nil {
 		return nil, newIntrospectInactiveTokenError()

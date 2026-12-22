@@ -11,11 +11,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
 	"github.com/stretchr/testify/require"
 
 	"github.com/dexidp/dex/server/grants"
 	"github.com/dexidp/dex/server/internal"
 	"github.com/dexidp/dex/server/introspection"
+	"github.com/dexidp/dex/server/signer"
 	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
 )
@@ -338,6 +340,11 @@ func TestHandleIntrospectRefreshTokenWithoutAbsoluteLifetime(t *testing.T) {
 // accept the at+jwt access token of a client with an ID-JAG policy.
 func TestHandleIntrospectTypedAccessToken(t *testing.T) {
 	httpServer, s := newTestServer(t, func(c *Config) {
+		// Exercise both endpoints with an algorithm other than go-oidc's default RS256.
+		localConfig := signer.LocalConfig{KeysRotationPeriod: "1h", Algorithm: jose.ES256}
+		sig, err := localConfig.Open(t.Context(), c.Storage, time.Hour, time.Now, c.Logger)
+		require.NoError(t, err)
+		c.Signer = sig
 		c.IDJAG = &grants.IDJAGConfig{Policies: map[string]grants.IDJAGPolicy{"test": {}}}
 	})
 	defer httpServer.Close()

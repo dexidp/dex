@@ -101,6 +101,7 @@ func (c Config) Validate() error {
 		{c.Web.HTTP == "" && c.Web.HTTPS == "", "must supply a HTTP/HTTPS  address to listen on"},
 		{c.Web.HTTPS != "" && c.Web.TLSCert == "", "no cert specified for HTTPS"},
 		{c.Web.HTTPS != "" && c.Web.TLSKey == "", "no private key specified for HTTPS"},
+		{c.Web.HTTPS == "" && c.Web.TLSClientCA != "", "cannot specify a TLS client CA without HTTPS"},
 		{c.Web.TLSMinVersion != "" && c.Web.TLSMinVersion != "1.2" && c.Web.TLSMinVersion != "1.3", "supported TLS versions are: 1.2, 1.3"},
 		{c.Web.TLSMaxVersion != "" && c.Web.TLSMaxVersion != "1.2" && c.Web.TLSMaxVersion != "1.3", "supported TLS versions are: 1.2, 1.3"},
 		{c.Web.TLSMaxVersion != "" && c.Web.TLSMinVersion != "" && c.Web.TLSMinVersion > c.Web.TLSMaxVersion, "TLSMinVersion greater than TLSMaxVersion"},
@@ -328,6 +329,7 @@ type Web struct {
 	Headers             Headers        `json:"headers"`
 	TLSCert             string         `json:"tlsCert"`
 	TLSKey              string         `json:"tlsKey"`
+	TLSClientCA         string         `json:"tlsClientCA"`
 	TLSMinVersion       string         `json:"tlsMinVersion"`
 	TLSMaxVersion       string         `json:"tlsMaxVersion"`
 	TLSCiphers          []string       `json:"tlsCiphers"`
