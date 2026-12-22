@@ -511,37 +511,11 @@ func (r responseTest) run(t *testing.T) {
 
 func TestConfigMetadataFields(t *testing.T) {
 	cfg := Config{}
-	if err := json.Unmarshal([]byte(`{"metadataURL":"https://idp.example.com/metadata","metadataRefreshInterval":"30m"}`), &cfg); err != nil {
+	if err := json.Unmarshal([]byte(`{"metadataURL":"https://idp.example.com/metadata"}`), &cfg); err != nil {
 		t.Fatal(err)
 	}
 	if cfg.MetadataURL != "https://idp.example.com/metadata" {
 		t.Errorf("expected metadataURL to be parsed, got %q", cfg.MetadataURL)
-	}
-	if time.Duration(cfg.MetadataRefreshInterval) != 30*time.Minute {
-		t.Errorf("expected 30m refresh interval, got %v", time.Duration(cfg.MetadataRefreshInterval))
-	}
-}
-
-func TestMetadataRefreshIntervalRoundTrip(t *testing.T) {
-	cfg := Config{MetadataRefreshInterval: duration(90 * time.Minute)}
-	data, err := json.Marshal(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got Config
-	if err := json.Unmarshal(data, &got); err != nil {
-		t.Fatal(err)
-	}
-	if time.Duration(got.MetadataRefreshInterval) != 90*time.Minute {
-		t.Errorf("expected round-trip to preserve 90m, got %v", time.Duration(got.MetadataRefreshInterval))
-	}
-}
-
-func TestMetadataRefreshIntervalInvalid(t *testing.T) {
-	cfg := Config{}
-	err := json.Unmarshal([]byte(`{"metadataRefreshInterval":"nope"}`), &cfg)
-	if err == nil {
-		t.Error("expected an error for an invalid duration string")
 	}
 }
 
@@ -2507,6 +2481,33 @@ func TestApplyMetadataNoSSOEndpoint(t *testing.T) {
 	}
 }
 
+func TestApplyMetadataRedirectOnlySSOEndpointRejected(t *testing.T) {
+	p := &provider{logger: slog.New(slog.DiscardHandler), insecureSkipSigValidation: true}
+	meta := &IdPMetadata{
+		EntityID: "https://idp.example.com",
+		SSOEndpoints: []SSOEndpoint{
+			{Binding: bindingRedirect, Location: "https://idp.example.com/sso/redirect"},
+		},
+		SigningCerts: []*x509.Certificate{},
+	}
+	if err := p.applyMetadata(meta); err == nil {
+		t.Error("expected an error when only an HTTP-Redirect SSO endpoint exists and ssoURL is not set")
+	}
+
+	// A manually configured ssoURL still wins when metadata only offers HTTP-Redirect.
+	p = &provider{
+		manualSSOURL:              "https://manual.example.com/sso",
+		logger:                    slog.New(slog.DiscardHandler),
+		insecureSkipSigValidation: true,
+	}
+	if err := p.applyMetadata(meta); err != nil {
+		t.Fatalf("expected manual ssoURL to work with redirect-only metadata: %v", err)
+	}
+	if got := p.stateSnapshot().ssoURL; got != "https://manual.example.com/sso" {
+		t.Errorf("expected manual ssoURL, got %q", got)
+	}
+}
+
 func TestConfigValidationWithMetadataURL(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 
@@ -2546,6 +2547,30 @@ func TestConfigValidationWithMetadataURL(t *testing.T) {
 		}
 	})
 
+	t.Run("https metadataURL accepted", func(t *testing.T) {
+		c := Config{
+			UsernameAttr: "Name",
+			EmailAttr:    "email",
+			RedirectURI:  "http://127.0.0.1:5556/dex/callback",
+			MetadataURL:  "https://idp.example.com/metadata",
+		}
+		if _, err := c.openConnector(logger); err != nil {
+			t.Fatalf("expected https metadataURL to be accepted: %v", err)
+		}
+	})
+
+	t.Run("http metadataURL rejected", func(t *testing.T) {
+		c := Config{
+			UsernameAttr: "Name",
+			EmailAttr:    "email",
+			RedirectURI:  "http://127.0.0.1:5556/dex/callback",
+			MetadataURL:  "http://idp.example.com/metadata",
+		}
+		if _, err := c.openConnector(logger); err == nil {
+			t.Fatal("expected http metadataURL to be rejected")
+		}
+	})
+
 	t.Run("metadataURL with explicit ca still works", func(t *testing.T) {
 		c := Config{
 			CA:           "testdata/ca.crt",
@@ -2557,21 +2582,6 @@ func TestConfigValidationWithMetadataURL(t *testing.T) {
 		}
 		if _, err := c.openConnector(logger); err != nil {
 			t.Fatalf("expected connector to open: %v", err)
-		}
-	})
-
-	t.Run("sub-minute refresh interval rejected", func(t *testing.T) {
-		c := Config{
-			CA:                      "testdata/ca.crt",
-			UsernameAttr:            "Name",
-			EmailAttr:               "email",
-			RedirectURI:             "http://127.0.0.1:5556/dex/callback",
-			SSOURL:                  "http://foo.bar/",
-			MetadataURL:             "https://idp.example.com/metadata",
-			MetadataRefreshInterval: duration(30 * time.Second),
-		}
-		if _, err := c.openConnector(logger); err == nil {
-			t.Fatal("expected error for sub-minute refresh interval")
 		}
 	})
 }
@@ -2599,7 +2609,7 @@ func TestMetadataPollerRefreshesCerts(t *testing.T) {
 
 	var current atomic.Value
 	current.Store([]byte(metadataXML(t, keyDescriptor(ca), ssoServices)))
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(current.Load().([]byte))
 	}))
 	defer srv.Close()
@@ -2615,8 +2625,8 @@ func TestMetadataPollerRefreshesCerts(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := conn
-	// Override the validated interval so the test runs quickly. Production
-	// validation (>= 1 minute) is exercised by TestConfigValidationWithMetadataURL.
+	p.httpClient.Transport = srv.Client().Transport
+	// Override the fixed production interval so the test runs quickly.
 	p.refreshInterval = 50 * time.Millisecond
 
 	if err := p.Start(context.Background()); err != nil {
@@ -2671,7 +2681,7 @@ func TestMetadataPollerKeepsLastStateOnFailure(t *testing.T) {
 		`<md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="https://idp.example.com/sso"/>`)
 
 	var fail atomic.Bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if fail.Load() {
 			http.Error(w, "boom", http.StatusInternalServerError)
 			return
@@ -2691,6 +2701,7 @@ func TestMetadataPollerKeepsLastStateOnFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := conn
+	p.httpClient.Transport = srv.Client().Transport
 	p.refreshInterval = 50 * time.Millisecond
 
 	if err := p.Start(context.Background()); err != nil {
@@ -2745,7 +2756,7 @@ func TestMetadataPollerHandlesKeyRotation(t *testing.T) {
 
 	var current atomic.Value
 	current.Store([]byte(metadataXMLWithEntity(t, entityID, keyDescriptor(ca), ssoServices)))
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(current.Load().([]byte))
 	}))
 	defer srv.Close()
@@ -2761,6 +2772,7 @@ func TestMetadataPollerHandlesKeyRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := conn
+	p.httpClient.Transport = srv.Client().Transport
 	p.refreshInterval = 50 * time.Millisecond
 	// Pin certificate validity checks to a time where both test certificates
 	// (including okta-ca.pem, which expired in December 2026) are valid.
@@ -2869,7 +2881,7 @@ func TestApplyMetadataUnionsManualAndDiscoveredCerts(t *testing.T) {
 }
 
 func TestMetadataPollerFirstFetchFailsWithoutFallback(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 	}))
 	defer srv.Close()
@@ -2885,6 +2897,7 @@ func TestMetadataPollerFirstFetchFailsWithoutFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := conn
+	p.httpClient.Transport = srv.Client().Transport
 	if err := p.Start(context.Background()); err == nil {
 		t.Fatal("expected Start to fail when the first fetch fails without manual certs")
 	}
@@ -2892,7 +2905,7 @@ func TestMetadataPollerFirstFetchFailsWithoutFallback(t *testing.T) {
 }
 
 func TestMetadataPollerFirstFetchFailsWithManualFallback(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 	}))
 	defer srv.Close()
@@ -2910,10 +2923,123 @@ func TestMetadataPollerFirstFetchFailsWithManualFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := conn
+	p.httpClient.Transport = srv.Client().Transport
 	if err := p.Start(context.Background()); err != nil {
 		t.Fatalf("expected Start to tolerate a failing first fetch when manual certs exist: %v", err)
 	}
 	p.Close()
+}
+
+func TestMetadataPollerFirstFetchFailsManualCAWithoutSSOURL(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	c := Config{
+		CA:           "testdata/ca.crt",
+		UsernameAttr: "Name",
+		EmailAttr:    "email",
+		RedirectURI:  "http://127.0.0.1:5556/dex/callback",
+		MetadataURL:  srv.URL,
+	}
+	conn, err := c.openConnector(slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := conn
+	p.httpClient.Transport = srv.Client().Transport
+	if err := p.Start(context.Background()); err == nil {
+		t.Fatal("expected Start to fail when the first fetch fails and no manual ssoURL is set")
+	}
+	p.Close()
+}
+
+func TestMetadataPollerFirstFetchFailsInsecureSkipWithoutSSOURL(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	c := Config{
+		InsecureSkipSignatureValidation: true,
+		UsernameAttr:                    "Name",
+		EmailAttr:                       "email",
+		RedirectURI:                     "http://127.0.0.1:5556/dex/callback",
+		MetadataURL:                     srv.URL,
+	}
+	conn, err := c.openConnector(slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := conn
+	p.httpClient.Transport = srv.Client().Transport
+	if err := p.Start(context.Background()); err == nil {
+		t.Fatal("expected Start to fail when the first fetch fails and no manual ssoURL is set")
+	}
+	p.Close()
+}
+
+func TestMetadataPollerRedirectOnlySSOFailsStart(t *testing.T) {
+	meta := metadataXML(t, "",
+		`<md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://idp.example.com/sso/redirect"/>`)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(meta))
+	}))
+	defer srv.Close()
+
+	c := Config{
+		InsecureSkipSignatureValidation: true,
+		UsernameAttr:                    "Name",
+		EmailAttr:                       "email",
+		RedirectURI:                     "http://127.0.0.1:5556/dex/callback",
+		MetadataURL:                     srv.URL,
+	}
+	conn, err := c.openConnector(slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := conn
+	p.httpClient.Transport = srv.Client().Transport
+	if err := p.Start(context.Background()); err == nil {
+		t.Fatal("expected Start to fail when metadata only advertises an HTTP-Redirect SSO endpoint")
+	}
+	p.Close()
+}
+
+func TestMetadataRedirectToHTTPRejected(t *testing.T) {
+	var plainHits atomic.Int32
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		plainHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer httpSrv.Close()
+
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, httpSrv.URL+"/metadata", http.StatusFound)
+	}))
+	defer tlsSrv.Close()
+
+	c := Config{
+		UsernameAttr: "Name",
+		EmailAttr:    "email",
+		RedirectURI:  "http://127.0.0.1:5556/dex/callback",
+		MetadataURL:  tlsSrv.URL,
+	}
+	p, err := c.openConnector(slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.httpClient.Transport = tlsSrv.Client().Transport
+
+	if _, err := p.fetchMetadata(); err == nil {
+		t.Fatal("expected redirect from https to http to be rejected")
+	} else if !strings.Contains(err.Error(), "non-HTTPS") {
+		t.Fatalf("expected non-HTTPS redirect error, got %v", err)
+	}
+	if hits := plainHits.Load(); hits != 0 {
+		t.Fatalf("expected plain http redirect target not to be requested, got %d hits", hits)
+	}
 }
 
 // TestGroupsWhitelistDisallowedErrorType verifies that a response from a user

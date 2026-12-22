@@ -82,31 +82,6 @@ var (
 	lookupOnce sync.Once
 )
 
-// duration is a JSON duration string (e.g. "1h", "30m"). It exists so
-// connector configs can express refresh intervals the same way the server
-// config does.
-type duration time.Duration
-
-// UnmarshalJSON accepts a Go duration string.
-func (d *duration) UnmarshalJSON(b []byte) error {
-	var s string
-	if err := json.Unmarshal(b, &s); err != nil {
-		return fmt.Errorf("parse duration: %v", err)
-	}
-	v, err := time.ParseDuration(s)
-	if err != nil {
-		return fmt.Errorf("parse duration %q: %v", s, err)
-	}
-	*d = duration(v)
-	return nil
-}
-
-// MarshalJSON serializes the duration as a string so config round-trips
-// (yaml -> json -> storage -> json) keep a stable representation.
-func (d duration) MarshalJSON() ([]byte, error) {
-	return json.Marshal(time.Duration(d).String())
-}
-
 // Config represents configuration options for the SAML provider.
 type Config struct {
 	// TODO(ericchiang): A bunch of these fields could be auto-filled if
@@ -150,16 +125,13 @@ type Config struct {
 	FilterGroups  bool     `json:"filterGroups"`
 	RedirectURI   string   `json:"redirectURI"`
 
-	// MetadataURL is the URL of the IdP's SAML metadata. When set, dex fetches
-	// and polls this URL to auto-discover the IdP's SSO endpoint(s), issuer,
-	// and signing certificates. Fields explicitly set in the config (ssoURL,
-	// ssoIssuer, entityIssuer, ca/caData) take precedence over discovered
-	// values. Discovered values only fill in what is not explicitly set.
+	// MetadataURL is the HTTPS URL of the IdP's SAML metadata. When set, dex
+	// fetches and polls this URL hourly to auto-discover the IdP's SSO
+	// endpoint, issuer, and signing certificates. Fields explicitly set in the
+	// config (ssoURL, ssoIssuer, entityIssuer, ca/caData) take precedence over
+	// discovered values. Discovered values only fill in what is not explicitly
+	// set.
 	MetadataURL string `json:"metadataURL"`
-
-	// MetadataRefreshInterval is how often dex re-fetches MetadataURL.
-	// Defaults to 1 hour. Must be >= 1 minute if set.
-	MetadataRefreshInterval duration `json:"metadataRefreshInterval"`
 
 	// Requested format of the NameID. The NameID value is is mapped to the ID Token
 	// 'sub' claim.
@@ -278,12 +250,27 @@ func (c *Config) openConnector(logger *slog.Logger) (*provider, error) {
 	p.state.ssoIssuer = c.SSOIssuer
 
 	if c.MetadataURL != "" {
-		p.metadataURL = c.MetadataURL
-		p.refreshInterval = value(time.Duration(c.MetadataRefreshInterval), time.Hour)
-		if p.refreshInterval < time.Minute {
-			return nil, fmt.Errorf("metadataRefreshInterval must be at least 1 minute")
+		metadataURL, err := url.Parse(c.MetadataURL)
+		if err != nil {
+			return nil, fmt.Errorf("invalid metadataURL: %v", err)
 		}
-		p.httpClient = &http.Client{Timeout: 10 * time.Second}
+		if metadataURL.Scheme != "https" || metadataURL.Host == "" {
+			return nil, fmt.Errorf("metadataURL must be an https URL with a host, got %q", c.MetadataURL)
+		}
+		p.metadataURL = c.MetadataURL
+		p.refreshInterval = time.Hour
+		p.httpClient = &http.Client{
+			Timeout: 10 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if req.URL.Scheme != "https" || req.URL.Host == "" {
+					return fmt.Errorf("saml: refusing metadata redirect to non-HTTPS URL %q", req.URL.String())
+				}
+				if len(via) >= 10 {
+					return errors.New("saml: stopped after 10 redirects")
+				}
+				return nil
+			},
+		}
 	}
 
 	if p.nameIDPolicyFormat == "" {
@@ -372,13 +359,6 @@ func parsePEMCerts(data []byte) ([]*x509.Certificate, error) {
 		certs = append(certs, cert)
 	}
 	return certs, nil
-}
-
-func value(val, defaultValue time.Duration) time.Duration {
-	if val == 0 {
-		return defaultValue
-	}
-	return val
 }
 
 // parseRSAPrivateKeyPEM loads the first RSA private key from PEM data (PKCS#1 or PKCS#8).
@@ -999,8 +979,6 @@ func (p *provider) applyMetadata(meta *IdPMetadata) error {
 		newState.ssoURL = p.manualSSOURL
 	} else if url, ok := meta.ssoEndpoint(bindingPOST); ok && url != "" {
 		newState.ssoURL = url
-	} else if url, ok := meta.ssoEndpoint(bindingRedirect); ok && url != "" {
-		newState.ssoURL = url
 	} else {
 		return fmt.Errorf("saml: no SSO endpoint in metadata and ssoURL is not set")
 	}
@@ -1053,16 +1031,18 @@ func (p *provider) refresh() error {
 }
 
 // Start implements connector.LifecycleConnector. It performs an immediate
-// metadata fetch and then polls on MetadataRefreshInterval until Close is
-// called or ctx is canceled. The first fetch is critical: when it fails and
-// no manual certificates are configured, Start returns an error.
+// metadata fetch and then polls hourly until Close is called or ctx is
+// canceled. A failed first fetch is tolerated only when both a manual SSO URL
+// and usable signature configuration (manual certificates or
+// insecureSkipSignatureValidation) are configured; otherwise Start returns an
+// error.
 func (p *provider) Start(ctx context.Context) error {
 	if p.metadataURL == "" {
 		return nil
 	}
 
 	if err := p.refresh(); err != nil {
-		if len(p.manualCerts) > 0 || p.insecureSkipSigValidation {
+		if p.manualSSOURL != "" && (len(p.manualCerts) > 0 || p.insecureSkipSigValidation) {
 			p.logger.Warn("failed to fetch SAML metadata; using manual configuration", "err", err)
 		} else {
 			return fmt.Errorf("saml: failed to fetch metadata: %v", err)
