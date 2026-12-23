@@ -179,7 +179,7 @@ func (p *conn) Login(ctx context.Context, scopes connector.Scopes, username, pas
 	if err != nil {
 		return identity, false, err
 	}
-	// getUser returns no user and no error when Keystone does not answer 200.
+	// getUser returns no user and no error only on a 404 from Keystone.
 	if user == nil {
 		return identity, false, fmt.Errorf("keystone: failed to get user %q", tokenResp.Token.User.ID)
 	}
