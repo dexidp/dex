@@ -43,7 +43,7 @@ RUN mkdir -p /var/dex
 RUN mkdir -p /etc/dex
 COPY config.docker.yaml /etc/dex/
 
-FROM ghcr.io/hairyhenderson/gomplate:v5.3.2@sha256:c68d6d93b7c569ea1b8fdf6b62e6cb1e45c5c92f1ce733119af4265b734ae24d AS gomplate
+FROM ghcr.io/hairyhenderson/gomplate:v5.3.3@sha256:f1c803d28b9b5952d566b38d8cc3e6a6ebcbbe04d1523b5146e3fdde857c9b57 AS gomplate
 
 # For Dependabot to detect base image versions
 FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS alpine
