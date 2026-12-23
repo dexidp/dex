@@ -2,7 +2,7 @@
 package conformance
 
 import (
-	"crypto/ecdsa"
+	"crypto/mldsa"
 	"reflect"
 	"sort"
 	"testing"
@@ -61,6 +61,7 @@ func RunTests(t *testing.T, newStorage func(t *testing.T) storage.Storage) {
 		{"AuthSessionCRUD", testAuthSessionCRUD},
 		{"AuthSessionLogoutState", testAuthSessionLogoutState},
 		{"UnsetAuthTime", testUnsetAuthTime},
+		{"UnsetBlockedUntil", testUnsetBlockedUntil},
 	})
 }
 
@@ -90,23 +91,10 @@ func mustBeErrAlreadyExists(t *testing.T, kind string, err error) {
 	}
 }
 
-func isES256JWK(jwk *jose.JSONWebKey) bool {
-	if jwk == nil {
-		return false
-	}
-
-	switch jwk.Key.(type) {
-	case *ecdsa.PrivateKey, *ecdsa.PublicKey:
-		return jose.SignatureAlgorithm(jwk.Algorithm) == jose.ES256
-	default:
-		return false
-	}
-}
-
 func requireSigningKeyRoundTripUsable(t *testing.T, keys storage.Keys) {
 	t.Helper()
 
-	if !isES256JWK(keys.SigningKey) {
+	if keys.SigningKey == nil || keys.SigningKey.Algorithm == "" {
 		return
 	}
 	require.NotNil(t, keys.SigningKeyPub)
@@ -329,6 +317,9 @@ func testClientCRUD(t *testing.T, s storage.Storage) {
 		BackchannelLogoutURI:   "https://auth.example.com/backchannel-logout",
 		PostLogoutRedirectURIs: []string{"https://auth.example.com/"},
 		RefreshTokenLifetime:   storage.RefreshTokenLifetimeSession,
+		ClientCredentialsClaims: &storage.ClientCredentialsClaims{
+			Groups: []string{"admins", "developers"},
+		},
 	}
 	err := s.DeleteClient(ctx, id1)
 	mustBeErrNotFound(t, "client", err)
@@ -382,6 +373,7 @@ func testClientCRUD(t *testing.T, s storage.Storage) {
 	err = s.UpdateClient(ctx, id1, func(old storage.Client) (storage.Client, error) {
 		old.RefreshTokenLifetime = storage.RefreshTokenLifetimeStandalone
 		old.BackchannelLogoutURI = "https://auth.example.com/logout-2"
+		old.ClientCredentialsClaims = &storage.ClientCredentialsClaims{Groups: []string{"operators"}}
 		return old, nil
 	})
 	if err != nil {
@@ -389,6 +381,18 @@ func testClientCRUD(t *testing.T, s storage.Storage) {
 	}
 	c1.RefreshTokenLifetime = storage.RefreshTokenLifetimeStandalone
 	c1.BackchannelLogoutURI = "https://auth.example.com/logout-2"
+	c1.ClientCredentialsClaims = &storage.ClientCredentialsClaims{Groups: []string{"operators"}}
+	getAndCompare(id1, c1)
+
+	// Clearing ClientCredentialsClaims reads back as nil.
+	err = s.UpdateClient(ctx, id1, func(old storage.Client) (storage.Client, error) {
+		old.ClientCredentialsClaims = nil
+		return old, nil
+	})
+	if err != nil {
+		t.Errorf("update client: %v", err)
+	}
+	c1.ClientCredentialsClaims = nil
 	getAndCompare(id1, c1)
 
 	// Verify SSOSharedWith nil vs empty slice roundtrip.
@@ -794,6 +798,13 @@ func testConnectorCRUD(t *testing.T, s storage.Storage) {
 		Type:   "Mock",
 		Name:   "Mock",
 		Config: config2,
+		Expiry: &storage.ConnectorExpiry{
+			IDTokens: "5m",
+			RefreshTokens: &storage.ConnectorRefreshExpiry{
+				DisableRotation:  boolPtr(true),
+				AbsoluteLifetime: "24h",
+			},
+		},
 	}
 
 	if err := s.CreateConnector(ctx, c2); err != nil {
@@ -818,6 +829,7 @@ func testConnectorCRUD(t *testing.T, s storage.Storage) {
 	if err := s.UpdateConnector(ctx, c1.ID, func(old storage.Connector) (storage.Connector, error) {
 		old.Type = "oidc"
 		old.GrantTypes = []string{"urn:ietf:params:oauth:grant-type:token-exchange"}
+		old.Expiry = &storage.ConnectorExpiry{IDTokens: "10m"}
 		return old, nil
 	}); err != nil {
 		t.Fatalf("failed to update Connector: %v", err)
@@ -825,6 +837,17 @@ func testConnectorCRUD(t *testing.T, s storage.Storage) {
 
 	c1.Type = "oidc"
 	c1.GrantTypes = []string{"urn:ietf:params:oauth:grant-type:token-exchange"}
+	c1.Expiry = &storage.ConnectorExpiry{IDTokens: "10m"}
+	getAndCompare(id1, c1)
+
+	// Roundtrip clearing the expiry override.
+	if err := s.UpdateConnector(ctx, c1.ID, func(old storage.Connector) (storage.Connector, error) {
+		old.Expiry = nil
+		return old, nil
+	}); err != nil {
+		t.Fatalf("failed to clear connector expiry: %v", err)
+	}
+	c1.Expiry = nil
 	getAndCompare(id1, c1)
 
 	connectorList := []storage.Connector{c1, c2}
@@ -865,6 +888,11 @@ func testKeysCRUD(t *testing.T, s storage.Storage) {
 	// Postgres isn't as accurate with nano seconds as we'd like
 	n := time.Now().UTC().Round(time.Second)
 
+	mldsaKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	require.NoError(t, err)
+	mldsaPriv := &jose.JSONWebKey{Key: mldsaKey, KeyID: "mldsa", Algorithm: string(jose.MLDSA65), Use: "sig"}
+	mldsaPub := &jose.JSONWebKey{Key: mldsaKey.PublicKey(), KeyID: "mldsa", Algorithm: string(jose.MLDSA65), Use: "sig"}
+
 	tests := []struct {
 		name string
 		keys storage.Keys
@@ -883,6 +911,20 @@ func testKeysCRUD(t *testing.T, s storage.Storage) {
 				SigningKey:    jsonWebKeys[5].Private,
 				SigningKeyPub: jsonWebKeys[5].Public,
 				NextRotation:  n.Add(time.Hour),
+			},
+		},
+		{
+			name: "ml-dsa signing key",
+			keys: storage.Keys{
+				SigningKey:    mldsaPriv,
+				SigningKeyPub: mldsaPub,
+				NextRotation:  n.Add(time.Hour),
+				VerificationKeys: []storage.VerificationKey{
+					{
+						PublicKey: jsonWebKeys[5].Public,
+						Expiry:    n.Add(2 * time.Hour),
+					},
+				},
 			},
 		},
 		{
@@ -1347,6 +1389,19 @@ func testDeviceTokenCRUD(t *testing.T, s storage.Storage) {
 	if !reflect.DeepEqual(got.PKCE, codeChallenge) {
 		t.Fatalf("storage does not support PKCE, wanted challenge=%#v got %#v", codeChallenge, got.PKCE)
 	}
+
+	// Delete is the atomic single-use gate the device_code grant redeems through,
+	// so deleting the token once must succeed and a second delete of the same code
+	// must report it already gone. That ErrNotFound is what lets a concurrent loser
+	// be told the code is spent rather than handed the token a second time.
+	if err := s.DeleteDeviceToken(ctx, d1.DeviceCode); err != nil {
+		t.Fatalf("failed to delete device token: %v", err)
+	}
+	err = s.DeleteDeviceToken(ctx, d1.DeviceCode)
+	mustBeErrNotFound(t, "device token", err)
+
+	_, err = s.GetDeviceToken(ctx, d1.DeviceCode)
+	mustBeErrNotFound(t, "device token", err)
 }
 
 func testUserIdentityCRUD(t *testing.T, s storage.Storage) {
@@ -1612,6 +1667,81 @@ func testUnsetAuthTime(t *testing.T, s storage.Storage) {
 	}
 	if !gotCode.AuthTime.IsZero() {
 		t.Errorf("auth code: expected zero auth time, got %v", gotCode.AuthTime)
+	}
+}
+
+// testUnsetBlockedUntil checks that a user identity can be stored with a zero
+// BlockedUntil, which is how the server creates every identity, and that a
+// block can be set and cleared again.
+func testUnsetBlockedUntil(t *testing.T, s storage.Storage) {
+	ctx := t.Context()
+
+	now := time.Now().UTC().Round(time.Millisecond)
+
+	// The sql storage keeps the zero time as the Unix epoch on MySQL, so
+	// anything up to the epoch counts as unset.
+	mustBeUnset := func(when string) {
+		t.Helper()
+		got, err := s.GetUserIdentity(ctx, "user1", "conn1")
+		if err != nil {
+			t.Fatalf("%s: get user identity: %v", when, err)
+		}
+		if got.BlockedUntil.After(time.Unix(0, 0)) {
+			t.Errorf("%s: expected unset blocked until, got %v", when, got.BlockedUntil)
+		}
+	}
+
+	u := storage.UserIdentity{
+		UserID:      "user1",
+		ConnectorID: "conn1",
+		Claims: storage.Claims{
+			UserID:   "user1",
+			Username: "jane",
+			Email:    "jane@example.com",
+		},
+		Consents:  make(map[string][]string),
+		CreatedAt: now,
+		LastLogin: now,
+	}
+	if err := s.CreateUserIdentity(ctx, u); err != nil {
+		t.Fatalf("failed creating user identity with unset blocked until: %v", err)
+	}
+	mustBeUnset("created")
+
+	// Every later login updates the identity and leaves BlockedUntil alone.
+	if err := s.UpdateUserIdentity(ctx, u.UserID, u.ConnectorID, func(old storage.UserIdentity) (storage.UserIdentity, error) {
+		old.LastLogin = now.Add(time.Minute)
+		return old, nil
+	}); err != nil {
+		t.Fatalf("failed updating user identity with unset blocked until: %v", err)
+	}
+	mustBeUnset("updated")
+
+	blockedUntil := now.Add(time.Hour)
+	if err := s.UpdateUserIdentity(ctx, u.UserID, u.ConnectorID, func(old storage.UserIdentity) (storage.UserIdentity, error) {
+		old.BlockedUntil = blockedUntil
+		return old, nil
+	}); err != nil {
+		t.Fatalf("failed blocking user identity: %v", err)
+	}
+	got, err := s.GetUserIdentity(ctx, u.UserID, u.ConnectorID)
+	if err != nil {
+		t.Fatalf("failed getting user identity: %v", err)
+	}
+	if gotBlockedUntil := got.BlockedUntil.UTC().Round(time.Millisecond); !gotBlockedUntil.Equal(blockedUntil) {
+		t.Errorf("blocked: expected blocked until %v, got %v", blockedUntil, gotBlockedUntil)
+	}
+
+	if err := s.UpdateUserIdentity(ctx, u.UserID, u.ConnectorID, func(old storage.UserIdentity) (storage.UserIdentity, error) {
+		old.BlockedUntil = time.Time{}
+		return old, nil
+	}); err != nil {
+		t.Fatalf("failed unblocking user identity: %v", err)
+	}
+	mustBeUnset("unblocked")
+
+	if err := s.DeleteUserIdentity(ctx, u.UserID, u.ConnectorID); err != nil {
+		t.Fatalf("failed deleting user identity: %v", err)
 	}
 }
 

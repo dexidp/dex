@@ -3,6 +3,7 @@ package grants
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -27,7 +28,7 @@ type refresh struct {
 	sessions        *session.Manager
 	storage         storage.Storage
 	issuer          *tokens.Issuer
-	policy          *tokens.RefreshStrategy
+	expiry          *tokens.ExpiryPolicy
 	sessionsEnabled bool
 	now             func() time.Time
 	logger          *slog.Logger
@@ -58,7 +59,7 @@ func (g *refresh) ConnectorID(ctx context.Context, req *Request, client storage.
 		return "", oerr
 	}
 
-	refreshToken, err := tokens.LookupRefreshToken(ctx, g.storage, g.policy, g.logger, &client.ID, token)
+	refreshToken, err := tokens.LookupRefreshToken(ctx, g.storage, g.expiry, g.logger, &client.ID, token)
 	if err != nil {
 		return "", refreshLookupError(err)
 	}
@@ -109,6 +110,11 @@ func (g *refresh) Authorize(ctx context.Context, req *Request, client storage.Cl
 			return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Status: http.StatusInternalServerError}
 		}
 		userIdent = &ui
+		if !ui.BlockedUntil.IsZero() && g.now().Before(ui.BlockedUntil) {
+			g.logger.WarnContext(ctx, "refresh: refused, account is locked",
+				"client_id", refreshToken.ClientID, "user_id", refreshToken.Claims.UserID, "blocked_until", ui.BlockedUntil)
+			return nil, &oauth2.Error{Type: oauth2.InvalidGrant, Description: fmt.Sprintf("Account is locked until %s.", ui.BlockedUntil.Format(time.RFC3339)), Status: http.StatusBadRequest}
+		}
 	}
 
 	authTime := time.Time{}
@@ -136,7 +142,7 @@ func (g *refresh) Authorize(ctx context.Context, req *Request, client storage.Cl
 		return g.refreshWithConnector(ctx, conn, connectorData, scopes, tokens.IdentityFromClaims(refreshToken.Claims))
 	}
 
-	rawNewToken, ident, err := g.issuer.Refresh.Rotate(ctx, refreshToken, req.refreshID, g.policy, freshIdentity)
+	rawNewToken, ident, err := g.issuer.Refresh.Rotate(ctx, refreshToken, req.refreshID, g.expiry.RefreshStrategy(refreshToken.ConnectorID), freshIdentity)
 	if err != nil {
 		if upstreamRejected(err) {
 			g.logger.InfoContext(ctx, "failed to rotate refresh token", "err", err)

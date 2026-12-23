@@ -28,6 +28,7 @@ type IDJAGClaims struct {
 	Resource string `json:"resource,omitempty"`
 	Scope    string `json:"scope,omitempty"`
 	Email    string `json:"email,omitempty"`
+	AuthTime int64  `json:"auth_time,omitempty"`
 }
 
 // SignIDJAG fills in iss, jti, iat and exp and signs the claims as an ID-JAG.
@@ -58,7 +59,7 @@ func (i *Issuer) VerifyIDToken(ctx context.Context, rawIDToken, clientID string)
 	verifier := oidc.NewVerifier(i.issuerURL.String(), &signer.KeySet{Signer: i.signer}, &oidc.Config{
 		ClientID:             clientID,
 		Now:                  i.now,
-		SupportedSigningAlgs: []string{oidc.RS256, oidc.RS384, oidc.RS512, oidc.ES256, oidc.ES384, oidc.ES512},
+		SupportedSigningAlgs: signer.SupportedSigningAlgs(),
 	})
 	idToken, err := verifier.Verify(ctx, rawIDToken)
 	if err != nil {
