@@ -1,8 +1,10 @@
 package templates
 
 import (
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -192,7 +194,7 @@ func TestAssetsCacheControl(t *testing.T) {
 		{
 			name:       "asset without a version",
 			handler:    theme,
-			target:     "/logo.png",
+			target:     "/logo.svg",
 			wantStatus: http.StatusOK,
 		},
 		{
@@ -208,6 +210,56 @@ func TestAssetsCacheControl(t *testing.T) {
 			tt.handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tt.target, nil))
 			assert.Equal(t, tt.wantStatus, w.Code)
 			assert.Equal(t, tt.wantCacheControl, w.Header().Get("Cache-Control"))
+		})
+	}
+}
+
+// webFSWithLogo returns a copy of the built-in web assets in which the logos of
+// the theme are the given files only.
+func webFSWithLogo(t *testing.T, theme string, logos ...string) fs.FS {
+	t.Helper()
+
+	files := fstest.MapFS{}
+	err := fs.WalkDir(web.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || strings.HasPrefix(name, "themes/"+theme+"/logo.") {
+			return err
+		}
+		data, err := fs.ReadFile(web.FS(), name)
+		files[name] = &fstest.MapFile{Data: data}
+		return err
+	})
+	require.NoError(t, err)
+	for _, logo := range logos {
+		files["themes/"+theme+"/"+logo] = &fstest.MapFile{Data: []byte("logo")}
+	}
+
+	return files
+}
+
+func TestDefaultLogo(t *testing.T) {
+	tests := []struct {
+		name    string
+		webFS   fs.FS
+		theme   string
+		logoURL string
+		want    string
+	}{
+		{name: "built-in light theme", webFS: web.FS(), theme: "light", want: "theme/logo.svg"},
+		{name: "built-in dark theme", webFS: web.FS(), theme: "dark", want: "theme/logo.svg"},
+		{name: "theme with a png logo only", webFS: webFSWithLogo(t, "light", "logo.png"), theme: "light", want: "theme/logo.png"},
+		{name: "theme with both logos", webFS: webFSWithLogo(t, "light", "logo.png", "logo.svg"), theme: "light", want: "theme/logo.svg"},
+		{name: "logo set in the config", webFS: web.FS(), theme: "light", logoURL: "https://example.com/logo.png", want: "https://example.com/logo.png"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, _, tmpls, err := LoadWebConfig(Config{WebFS: tc.webFS, Theme: tc.theme, LogoURL: tc.logoURL, IssuerURL: "https://dex.example.com"})
+			require.NoError(t, err)
+
+			w := httptest.NewRecorder()
+			require.NoError(t, tmpls.Login(httptest.NewRequest(http.MethodGet, "/auth", nil), w, []ConnectorInfo{{ID: "local", Name: "Email"}}))
+
+			assert.Contains(t, w.Body.String(), `<img class="theme-navbar__logo" src="`+tc.want+`">`)
 		})
 	}
 }

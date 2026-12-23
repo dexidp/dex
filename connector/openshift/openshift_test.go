@@ -3,6 +3,7 @@ package openshift
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -552,4 +553,62 @@ func expectNotNil(t *testing.T, a interface{}) {
 	if a == nil {
 		t.Errorf("Expected %+v to not equal nil", a)
 	}
+}
+
+func TestCallbackNotInRequiredGroups(t *testing.T) {
+	s := newTestServer(map[string]interface{}{
+		"/apis/user.openshift.io/v1/users/~": user{
+			ObjectMeta: k8sapi.ObjectMeta{
+				Name: "jdoe",
+				UID:  "12345",
+			},
+			FullName: "John Doe",
+			Groups:   []string{"users"},
+		},
+		"/oauth/token": map[string]interface{}{
+			"access_token": "oRzxVjCnohYRHEYEhZshkmakKmoyVoTjfUGC",
+			"expires_in":   "30",
+		},
+	})
+	defer s.Close()
+
+	hostURL, err := url.Parse(s.URL)
+	expectNil(t, err)
+
+	req, err := http.NewRequest("GET", hostURL.String(), nil)
+	expectNil(t, err)
+
+	h, err := httpclient.NewHTTPClient(nil, true)
+	expectNil(t, err)
+
+	newConnector := func(groups []string) *openshiftConnector {
+		return &openshiftConnector{apiURL: s.URL, httpClient: h, groups: groups, oauth2Config: &oauth2.Config{
+			Endpoint: oauth2.Endpoint{
+				AuthURL:  fmt.Sprintf("%s/oauth/authorize", s.URL),
+				TokenURL: fmt.Sprintf("%s/oauth/token", s.URL),
+			},
+		}}
+	}
+
+	t.Run("denied", func(t *testing.T) {
+		oc := newConnector([]string{"admins", "operators"})
+		_, err := oc.HandleCallback(connector.Scopes{Groups: true}, nil, req)
+
+		expectNotNil(t, err)
+		var groupsErr *connector.UserNotInRequiredGroupsError
+		if !errors.As(err, &groupsErr) {
+			t.Fatalf("Expected %T, got %T: %v", groupsErr, err, err)
+		}
+		expectEquals(t, groupsErr.UserID, "jdoe")
+		expectEquals(t, groupsErr.Groups, []string{"admins", "operators"})
+	})
+
+	t.Run("allowed", func(t *testing.T) {
+		oc := newConnector([]string{"users"})
+		identity, err := oc.HandleCallback(connector.Scopes{Groups: true}, nil, req)
+
+		expectNil(t, err)
+		expectEquals(t, identity.Username, "jdoe")
+		expectEquals(t, identity.Groups, []string{"users"})
+	})
 }

@@ -64,7 +64,7 @@ web:
 # Dex UI configuration
 # frontend:
 #   issuer: dex
-#   logoURL: theme/logo.png
+#   logoURL: theme/logo.svg
 #   dir: ""
 #   theme: light
 
