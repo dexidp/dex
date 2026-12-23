@@ -391,6 +391,14 @@ type AuthCode struct {
 	PKCE PKCE
 }
 
+// RefreshRotation coordinates a single connector refresh across replicas.
+// A ready result belongs to a caller that disconnected before publication.
+type RefreshRotation struct {
+	ID        string    `json:"id"`
+	StartedAt time.Time `json:"startedAt"`
+	Ready     bool      `json:"ready,omitempty"`
+}
+
 // RefreshToken is an OAuth2 refresh token which allows a client to request new
 // tokens on the end user's behalf.
 type RefreshToken struct {
@@ -401,6 +409,7 @@ type RefreshToken struct {
 	// May be empty.
 	Token         string
 	ObsoleteToken string
+	Rotation      *RefreshRotation
 
 	CreatedAt time.Time
 	LastUsed  time.Time

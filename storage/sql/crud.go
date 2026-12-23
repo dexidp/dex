@@ -322,16 +322,16 @@ func (c *conn) CreateRefresh(ctx context.Context, r storage.RefreshToken) error 
 			claims_user_id, claims_username, claims_preferred_username,
 			claims_email, claims_email_verified, claims_groups,
 			connector_id, connector_data,
-			token, obsolete_token, created_at, last_used
+			token, obsolete_token, created_at, last_used, rotation
 		)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16);
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17);
 	`,
 		r.ID, r.ClientID, encoder(r.Scopes), r.Nonce,
 		r.Claims.UserID, r.Claims.Username, r.Claims.PreferredUsername,
 		r.Claims.Email, r.Claims.EmailVerified,
 		encoder(r.Claims.Groups),
 		r.ConnectorID, r.ConnectorData,
-		r.Token, r.ObsoleteToken, r.CreatedAt, r.LastUsed,
+		r.Token, r.ObsoleteToken, r.CreatedAt, r.LastUsed, encoder(r.Rotation),
 	)
 	if err != nil {
 		if c.alreadyExistsCheck(err) {
@@ -344,7 +344,13 @@ func (c *conn) CreateRefresh(ctx context.Context, r storage.RefreshToken) error 
 
 func (c *conn) UpdateRefreshToken(ctx context.Context, id string, updater func(old storage.RefreshToken) (storage.RefreshToken, error)) error {
 	return c.ExecTx(func(tx *trans) error {
-		r, err := getRefresh(ctx, tx, id)
+		query := selectRefresh
+		// MySQL's default isolation permits two readers to see the same
+		// unreserved row. Serialize the read with the following update.
+		if c.flavor == &flavorMySQL {
+			query += " FOR UPDATE"
+		}
+		r, err := scanRefresh(tx.QueryRow(query, id))
 		if err != nil {
 			return err
 		}
@@ -366,18 +372,19 @@ func (c *conn) UpdateRefreshToken(ctx context.Context, id string, updater func(o
 				connector_id = $10,
 				connector_data = $11,
 				token = $12,
-                obsolete_token = $13,
+				obsolete_token = $13,
 				created_at = $14,
-				last_used = $15
+				last_used = $15,
+				rotation = $16
 			where
-				id = $16
+				id = $17
 		`,
 			r.ClientID, encoder(r.Scopes), r.Nonce,
 			r.Claims.UserID, r.Claims.Username, r.Claims.PreferredUsername,
 			r.Claims.Email, r.Claims.EmailVerified,
 			encoder(r.Claims.Groups),
 			r.ConnectorID, r.ConnectorData,
-			r.Token, r.ObsoleteToken, r.CreatedAt, r.LastUsed, id,
+			r.Token, r.ObsoleteToken, r.CreatedAt, r.LastUsed, encoder(r.Rotation), id,
 		)
 		if err != nil {
 			return fmt.Errorf("update refresh token: %v", err)
@@ -387,21 +394,18 @@ func (c *conn) UpdateRefreshToken(ctx context.Context, id string, updater func(o
 }
 
 func (c *conn) GetRefresh(ctx context.Context, id string) (storage.RefreshToken, error) {
-	return getRefresh(ctx, c, id)
+	return scanRefresh(c.QueryRow(selectRefresh, id))
 }
 
-func getRefresh(ctx context.Context, q querier, id string) (storage.RefreshToken, error) {
-	return scanRefresh(q.QueryRow(`
+const selectRefresh = `
 		select
 			id, client_id, scopes, nonce,
 			claims_user_id, claims_username, claims_preferred_username,
 			claims_email, claims_email_verified,
 			claims_groups,
 			connector_id, connector_data,
-			token, obsolete_token, created_at, last_used
-		from refresh_token where id = $1;
-	`, id))
-}
+			token, obsolete_token, created_at, last_used, rotation
+		from refresh_token where id = $1`
 
 func (c *conn) ListRefreshTokens(ctx context.Context) ([]storage.RefreshToken, error) {
 	rows, err := c.Query(`
@@ -410,7 +414,7 @@ func (c *conn) ListRefreshTokens(ctx context.Context) ([]storage.RefreshToken, e
 			claims_user_id, claims_username, claims_preferred_username,
 			claims_email, claims_email_verified, claims_groups,
 			connector_id, connector_data,
-			token, obsolete_token, created_at, last_used
+			token, obsolete_token, created_at, last_used, rotation
 		from refresh_token;
 	`)
 	if err != nil {
@@ -433,19 +437,25 @@ func (c *conn) ListRefreshTokens(ctx context.Context) ([]storage.RefreshToken, e
 }
 
 func scanRefresh(s scanner) (r storage.RefreshToken, err error) {
+	var rotation []byte
 	err = s.Scan(
 		&r.ID, &r.ClientID, decoder(&r.Scopes), &r.Nonce,
 		&r.Claims.UserID, &r.Claims.Username, &r.Claims.PreferredUsername,
 		&r.Claims.Email, &r.Claims.EmailVerified,
 		decoder(&r.Claims.Groups),
 		&r.ConnectorID, &r.ConnectorData,
-		&r.Token, &r.ObsoleteToken, &r.CreatedAt, &r.LastUsed,
+		&r.Token, &r.ObsoleteToken, &r.CreatedAt, &r.LastUsed, &rotation,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return r, storage.ErrNotFound
 		}
 		return r, fmt.Errorf("scan refresh_token: %v", err)
+	}
+	if rotation != nil {
+		if err := json.Unmarshal(rotation, &r.Rotation); err != nil {
+			return r, fmt.Errorf("decode refresh rotation: %w", err)
+		}
 	}
 	return r, nil
 }

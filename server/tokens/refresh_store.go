@@ -142,167 +142,314 @@ func ClaimsFromIdentity(identity connector.Identity) storage.Claims {
 	}
 }
 
-// Rotate advances the stored refresh token according to the rotation strategy and
-// syncs the offline session. It returns the marshaled token to hand back to the
-// client and the identity its claims were refreshed to.
-//
-// Rotation runs as two storage transactions around the identity resolution: the
-// claim reuses the token or rotates it, the finalize writes the refreshed claims.
-// The updaters never read storage, so backends that serialize on one connection
-// or lock (SQLite, memory) cannot deadlock. A concurrent refresh that lands
-// between the two reuses the new token. A failed resolve, finalize or offline
-// session update undoes the claim.
-func (rt *RefreshStore) Rotate(ctx context.Context, storageToken *storage.RefreshToken, requestToken *internal.RefreshToken, strategy *RefreshStrategy, freshIdentity func(context.Context) (connector.Identity, error)) (string, connector.Identity, error) {
-	newToken := &internal.RefreshToken{
-		Token:     requestToken.Token,
-		RefreshId: requestToken.RefreshId,
+// The lease outlives both the provider call and the bounded storage writes.
+// A crashed replica cannot hold a refresh indefinitely. A late writer must
+// still match the operation ID, even after the lease has expired.
+const (
+	rotationWriteTimeout = 5 * time.Second
+	rotationLease        = defaultIdentityTimeout + 2*rotationWriteTimeout
+	rotationPollInterval = 10 * time.Millisecond
+)
+
+var (
+	errRotationPending = errors.New("refresh in progress")
+	errRotationLost    = errors.New("refresh rotation is no longer current")
+)
+
+// Rotate reserves a refresh without making its replacement visible. Only the
+// owner calls the connector. Other replicas can reuse the completed result
+// within the configured window, but must never return the pending token.
+func (rt *RefreshStore) Rotate(ctx context.Context, stored *storage.RefreshToken, request *internal.RefreshToken, strategy *RefreshStrategy, freshIdentity func(context.Context) (connector.Identity, error)) (string, connector.Identity, error) {
+	var empty connector.Identity
+	row, owned, err := rt.reserve(ctx, stored.ID, request.Token, strategy)
+	if err != nil {
+		return "", empty, err
+	}
+	if !owned {
+		return rt.reuse(ctx, row, strategy)
 	}
 
-	ident := IdentityFromClaims(storageToken.Claims)
-	now := rt.now()
-	lastUsed := now
-	mint := false
-	var claimedFrom time.Time
-	var prevObsolete string
+	// The provider may already have consumed its input when the client
+	// disconnects. Finish this one call and persist its result independently.
+	detached := context.WithoutCancel(ctx)
+	call, cancel := context.WithTimeout(detached, rt.identityTimeout)
+	ident, err := freshIdentity(call)
+	callErr := call.Err()
+	cancel()
+	if err != nil {
+		rt.releaseRotation(detached, row, nil)
+		return "", empty, err
+	}
+	if callErr != nil {
+		// A connector can finish after its deadline and still return new data.
+		rt.releaseRotation(detached, row, ident.ConnectorData)
+		return "", empty, callErr
+	}
+	write, stop := context.WithTimeout(detached, rotationWriteTimeout)
+	defer stop()
+	if err := rt.saveRotation(write, row, ident); err != nil {
+		rt.releaseRotation(detached, row, ident.ConnectorData)
+		return "", empty, err
+	}
 
-	// Claim: decide reuse or rotation from the live row.
-	claim := func(old storage.RefreshToken) (storage.RefreshToken, error) {
-		// Reset per execution: a backend that retries the updater (kubernetes,
-		// on conflict) must not carry a stale decision from an earlier run.
-		mint = false
-		newToken.Token = requestToken.Token
-		ident = IdentityFromClaims(storageToken.Claims)
-		lastUsed = now
-
-		rotationEnabled := strategy.RotationEnabled()
-		reusingAllowed := strategy.AllowedToReuse(old.LastUsed)
-
-		switch {
-		case !rotationEnabled && reusingAllowed:
-			// Rotation disabled and the token was used recently: nothing to advance.
-			ident = IdentityFromClaims(old.Claims)
-			old.ConnectorData = nil
-			return old, nil
-
-		case rotationEnabled && reusingAllowed:
-			if old.Token != requestToken.Token && old.ObsoleteToken != requestToken.Token {
-				return old, errors.New("refresh token claimed twice")
-			}
-
-			// Return the previously generated token for requests carrying an obsolete one.
-			if old.ObsoleteToken == requestToken.Token {
-				newToken.Token = old.Token
-			}
-
-			// Read claims from the live row rather than the pre-update snapshot.
-			ident = IdentityFromClaims(old.Claims)
-
-			// Do not advance last-used while the token may still be reused.
-			lastUsed = old.LastUsed
-			old.ConnectorData = nil
-			return old, nil
-
-		case rotationEnabled && !reusingAllowed:
-			if old.Token != requestToken.Token {
-				return old, errors.New("refresh token claimed twice")
-			}
+	// Publication is the point of no return. An ambiguous write failure must
+	// not roll a completed token back: cleanup also checks the operation ID.
+	var result storage.RefreshToken
+	publish := func(old storage.RefreshToken) (storage.RefreshToken, error) {
+		if !rt.ownsRotation(old, row) {
+			return old, errRotationLost
 		}
-
-		// Rotate the token here, not in the finalize, so a concurrent refresh
-		// reuses the new token instead of resolving the connector again.
-		claimedFrom = old.LastUsed
-		prevObsolete = old.ObsoleteToken
-		old.LastUsed = lastUsed
-		if strategy.RotationEnabled() {
-			old.ObsoleteToken = old.Token
-			newToken.Token = storage.NewID()
-			old.Token = newToken.Token
+		if strategy.CompletelyExpired(old.CreatedAt) || strategy.ExpiredBecauseUnused(old.LastUsed) {
+			return old, ErrRefreshTokenExpired
 		}
-		old.ConnectorData = nil
-		mint = true
+		old.ConnectorData = nil // the offline session now has the updated data
+		if ctx.Err() != nil {
+			// The client still has its original token. A waiter can use the saved
+			// identity without sending a second request to the provider.
+			old.Rotation = &storage.RefreshRotation{ID: row.Rotation.ID, StartedAt: row.Rotation.StartedAt, Ready: true}
+		} else {
+			old = publishRotation(old, strategy)
+		}
+		result = old
 		return old, nil
 	}
-
-	if err := rt.storage.UpdateRefreshToken(ctx, storageToken.ID, claim); err != nil {
-		rt.logger.ErrorContext(ctx, "failed to claim refresh token rotation", "err", err)
-		return "", ident, err
+	if err := rt.storage.UpdateRefreshToken(write, row.ID, publish); err != nil {
+		rt.releaseRotation(detached, row, ident.ConnectorData)
+		return "", empty, err
 	}
-
-	if mint {
-		// From here on the work does not stop when the client goes away. The
-		// connector may rotate the upstream refresh token, and the provider then
-		// has spent the old one: a call or a write cut short by a canceled request
-		// would lose the new one, and the next refresh would present a spent token.
-		// The identity resolution gets a bound of its own instead.
-		ctx = context.WithoutCancel(ctx)
-
-		// Resolve the identity outside any transaction: the connector may read
-		// storage (the password DB does) or contact an upstream provider.
-		identityCtx, cancel := context.WithTimeout(ctx, rt.identityTimeout)
-		var idErr error
-		ident, idErr = freshIdentity(identityCtx)
-		cancel()
-		if idErr != nil {
-			rt.undoClaim(ctx, storageToken.ID, strategy.RotationEnabled(), newToken.Token, prevObsolete, lastUsed, claimedFrom)
-			return "", ident, idErr
-		}
-
-		// Finalize: write the refreshed claims.
-		finalize := func(old storage.RefreshToken) (storage.RefreshToken, error) {
-			if old.Token != newToken.Token {
-				return old, errors.New("refresh token claimed twice")
-			}
-
-			// Refresh the stored claims. UserID intentionally left untouched.
-			old.Claims.Username = ident.Username
-			old.Claims.PreferredUsername = ident.PreferredUsername
-			old.Claims.Email = ident.Email
-			old.Claims.EmailVerified = ident.EmailVerified
-			old.Claims.Groups = ident.Groups
-
-			old.ConnectorData = nil
-			return old, nil
-		}
-
-		if err := rt.storage.UpdateRefreshToken(ctx, storageToken.ID, finalize); err != nil {
-			rt.logger.ErrorContext(ctx, "failed to finalize refresh token rotation", "err", err)
-			rt.undoClaim(ctx, storageToken.ID, strategy.RotationEnabled(), newToken.Token, prevObsolete, lastUsed, claimedFrom)
-			return "", ident, err
-		}
+	if result.Rotation != nil {
+		return "", empty, ctx.Err()
 	}
-
-	if err := rt.updateOfflineSession(ctx, storageToken, ident, lastUsed); err != nil {
-		if mint {
-			rt.undoClaim(ctx, storageToken.ID, strategy.RotationEnabled(), newToken.Token, prevObsolete, lastUsed, claimedFrom)
-		}
-		return "", ident, err
-	}
-
-	rawToken, err := internal.Marshal(newToken)
-	if err != nil {
-		return "", ident, fmt.Errorf("marshal refresh token: %w", err)
-	}
-
-	return rawToken, ident, nil
+	return marshalRefresh(result, ident)
 }
 
-// undoClaim rolls a claim back after a failed resolution, finalize or offline
-// session update. The guard applies only to a row still showing our own claim;
-// an undo that itself fails is logged and otherwise ignored.
-func (rt *RefreshStore) undoClaim(ctx context.Context, id string, rotate bool, mintedToken, prevObsolete string, lastUsed, claimedFrom time.Time) {
-	err := rt.storage.UpdateRefreshToken(ctx, id, func(old storage.RefreshToken) (storage.RefreshToken, error) {
-		if old.Token != mintedToken || old.LastUsed.Before(lastUsed) {
+func marshalRefresh(row storage.RefreshToken, ident connector.Identity) (string, connector.Identity, error) {
+	raw, err := internal.Marshal(&internal.RefreshToken{RefreshId: row.ID, Token: row.Token})
+	if err != nil {
+		return "", connector.Identity{}, fmt.Errorf("marshal refresh token: %w", err)
+	}
+	return raw, ident, nil
+}
+
+func publishRotation(row storage.RefreshToken, strategy *RefreshStrategy) storage.RefreshToken {
+	if strategy.RotationEnabled() {
+		row.ObsoleteToken = row.Token
+		row.Token = storage.NewID()
+	}
+	row.LastUsed = row.Rotation.StartedAt
+	row.Rotation = nil
+	return row
+}
+
+func (rt *RefreshStore) ownsRotation(old, claim storage.RefreshToken) bool {
+	return old.ID == claim.ID && old.Token == claim.Token && old.Rotation != nil &&
+		!old.Rotation.Ready && old.Rotation.ID == claim.Rotation.ID &&
+		rt.now().Before(old.Rotation.StartedAt.Add(rotationLease))
+}
+
+// reserve performs no network or nested storage operations inside an updater.
+// On a retry the decision must always be based on the latest row.
+func (rt *RefreshStore) reserve(ctx context.Context, id, token string, strategy *RefreshStrategy) (storage.RefreshToken, bool, error) {
+	var row storage.RefreshToken
+	var owner bool
+	claim := func(old storage.RefreshToken) (storage.RefreshToken, error) {
+		row, owner = old, false
+		if err := ctx.Err(); err != nil {
+			return old, err
+		}
+		if old.ID != id {
+			return old, ErrRefreshTokenInvalid
+		}
+		if strategy.CompletelyExpired(old.CreatedAt) || strategy.ExpiredBecauseUnused(old.LastUsed) {
+			return old, ErrRefreshTokenExpired
+		}
+		if strategy.AllowedToReuse(old.LastUsed) && old.Rotation == nil {
+			if old.Token != token && (old.ObsoleteToken == "" || old.ObsoleteToken != token) {
+				return old, ErrRefreshTokenInvalid
+			}
 			return old, nil
 		}
-		if rotate {
-			old.Token = old.ObsoleteToken
-			old.ObsoleteToken = prevObsolete
+		if old.Token != token {
+			return old, ErrRefreshTokenInvalid
 		}
-		old.LastUsed = claimedFrom
+		if op := old.Rotation; op != nil {
+			if op.Ready && strategy.AllowedToReuse(op.StartedAt) {
+				return old, nil
+			}
+			if !op.Ready && rt.now().Before(op.StartedAt.Add(rotationLease)) {
+				if !strategy.AllowedToReuse(op.StartedAt) {
+					return old, ErrRefreshTokenInvalid
+				}
+				return old, errRotationPending
+			}
+		}
+		row.Rotation = &storage.RefreshRotation{ID: storage.NewID(), StartedAt: rt.now().UTC()}
+		owner = true
+		return row, nil
+	}
+	err := rt.storage.UpdateRefreshToken(ctx, id, claim)
+	if err != nil && owner && strategy.AllowedToReuse(row.Rotation.StartedAt) {
+		// Two transactions may both read an idle row and only one commit.
+		// Join a proven winner, without retrying an ambiguous write or
+		// invoking the provider on behalf of a failed transaction.
+		return rt.joinAfterConflict(ctx, row, strategy, err)
+	}
+	if !errors.Is(err, errRotationPending) {
+		return row, owner, err
+	}
+	// This caller was admitted within the reuse window. Waiting must not
+	// extend that window for subsequent requests or issue a second refresh.
+	row, err = rt.waitForRotation(ctx, row, strategy)
+	return row, false, err
+}
+
+func (rt *RefreshStore) joinAfterConflict(ctx context.Context, attempted storage.RefreshToken, strategy *RefreshStrategy, conflict error) (storage.RefreshToken, bool, error) {
+	// SQLite may report a busy writer just before it commits.
+	select {
+	case <-ctx.Done():
+		return storage.RefreshToken{}, false, ctx.Err()
+	case <-time.After(rotationPollInterval):
+	}
+	current, err := rt.storage.GetRefresh(ctx, attempted.ID)
+	if err != nil || strategy.CompletelyExpired(current.CreatedAt) || strategy.ExpiredBecauseUnused(current.LastUsed) {
+		return storage.RefreshToken{}, false, conflict
+	}
+	if op := current.Rotation; op != nil {
+		if op.ID == attempted.Rotation.ID || current.Token != attempted.Token || !strategy.AllowedToReuse(op.StartedAt) {
+			return storage.RefreshToken{}, false, conflict
+		}
+		if op.Ready {
+			return current, false, nil
+		}
+		current, err = rt.waitForRotation(ctx, current, strategy)
+		return current, false, err
+	}
+	if completedRotation(current, attempted, strategy) && strategy.AllowedToReuse(current.LastUsed) {
+		return current, false, nil
+	}
+	return storage.RefreshToken{}, false, conflict
+}
+
+// waitForRotation only polls the shared store. Never hold a transaction or
+// process-local lock while a connector call is in flight.
+func (rt *RefreshStore) waitForRotation(ctx context.Context, claim storage.RefreshToken, strategy *RefreshStrategy) (storage.RefreshToken, error) {
+	ctx, cancel := context.WithTimeout(ctx, rotationLease)
+	defer cancel()
+	delay := rotationPollInterval
+	for {
+		select {
+		case <-ctx.Done():
+			return storage.RefreshToken{}, ctx.Err()
+		case <-time.After(delay):
+		}
+		delay = min(2*delay, 250*time.Millisecond)
+		row, err := rt.storage.GetRefresh(ctx, claim.ID)
+		if err != nil {
+			return row, err
+		}
+		if strategy.CompletelyExpired(row.CreatedAt) || strategy.ExpiredBecauseUnused(row.LastUsed) {
+			return row, ErrRefreshTokenExpired
+		}
+		if row.Rotation == nil {
+			if completedRotation(row, claim, strategy) {
+				return row, nil
+			}
+			return row, errRotationLost
+		}
+		if row.Rotation.ID != claim.Rotation.ID {
+			return row, errRotationLost
+		}
+		if row.Rotation.Ready {
+			return row, nil
+		}
+		if !rt.now().Before(row.Rotation.StartedAt.Add(rotationLease)) {
+			return row, errRotationLost
+		}
+	}
+}
+
+// A canceled owner can leave a resolved identity without issuing a new
+// token. Check the offline reference before one of the waiters publishes it.
+func (rt *RefreshStore) reuse(ctx context.Context, row storage.RefreshToken, strategy *RefreshStrategy) (string, connector.Identity, error) {
+	ident := IdentityFromClaims(row.Claims)
+	lastUsed := row.LastUsed
+	if row.Rotation != nil {
+		lastUsed = row.Rotation.StartedAt
+	}
+	if err := rt.updateOfflineSession(ctx, &row, ident, lastUsed); err != nil {
+		return "", connector.Identity{}, err
+	}
+	if row.Rotation == nil {
+		return marshalRefresh(row, ident)
+	}
+
+	var result storage.RefreshToken
+	err := rt.storage.UpdateRefreshToken(ctx, row.ID, func(old storage.RefreshToken) (storage.RefreshToken, error) {
+		if err := ctx.Err(); err != nil {
+			return old, err
+		}
+		if strategy.CompletelyExpired(old.CreatedAt) || strategy.ExpiredBecauseUnused(old.LastUsed) {
+			return old, ErrRefreshTokenExpired
+		}
+		if old.Rotation == nil && completedRotation(old, row, strategy) {
+			result = old
+			return old, nil
+		}
+		if old.Token != row.Token || old.Rotation == nil || !old.Rotation.Ready || old.Rotation.ID != row.Rotation.ID {
+			return old, errRotationLost
+		}
+		result = publishRotation(old, strategy)
+		return result, nil
+	})
+	if err != nil {
+		return "", connector.Identity{}, err
+	}
+	return marshalRefresh(result, IdentityFromClaims(result.Claims))
+}
+
+func completedRotation(row, claim storage.RefreshToken, strategy *RefreshStrategy) bool {
+	if strategy.RotationEnabled() {
+		return row.Token != claim.Token && row.ObsoleteToken == claim.Token
+	}
+	return row.Token == claim.Token && row.LastUsed.After(claim.LastUsed)
+}
+
+// saveRotation stages updated provider data on the reserved row first. If
+// syncing the offline session fails, a subsequent request can still read it.
+func (rt *RefreshStore) saveRotation(ctx context.Context, claim storage.RefreshToken, ident connector.Identity) error {
+	err := rt.storage.UpdateRefreshToken(ctx, claim.ID, func(old storage.RefreshToken) (storage.RefreshToken, error) {
+		if !rt.ownsRotation(old, claim) {
+			return old, errRotationLost
+		}
+		claims := ClaimsFromIdentity(ident)
+		claims.UserID = old.Claims.UserID
+		old.Claims = claims
+		if len(ident.ConnectorData) > 0 {
+			old.ConnectorData = ident.ConnectorData
+		}
 		return old, nil
 	})
 	if err != nil {
-		rt.logger.ErrorContext(ctx, "failed to undo refresh token claim", "err", err)
+		return err
+	}
+	return rt.updateOfflineSession(ctx, &claim, ident, claim.Rotation.StartedAt)
+}
+
+func (rt *RefreshStore) releaseRotation(ctx context.Context, claim storage.RefreshToken, data []byte) {
+	ctx, cancel := context.WithTimeout(ctx, rotationWriteTimeout)
+	defer cancel()
+	err := rt.storage.UpdateRefreshToken(ctx, claim.ID, func(old storage.RefreshToken) (storage.RefreshToken, error) {
+		if !rt.ownsRotation(old, claim) {
+			return old, errRotationLost
+		}
+		if len(data) > 0 {
+			old.ConnectorData = data
+		}
+		old.Rotation = nil
+		return old, nil
+	})
+	if err != nil && !errors.Is(err, errRotationLost) && !errors.Is(err, storage.ErrNotFound) {
+		rt.logger.ErrorContext(ctx, "failed to release refresh rotation", "err", err)
 	}
 }
 
@@ -315,6 +462,18 @@ func (rt *RefreshStore) updateOfflineSession(ctx context.Context, refresh *stora
 			return old, errors.New("refresh token invalid")
 		}
 
+		if refresh.Rotation != nil && !refresh.Rotation.Ready &&
+			!rt.now().Before(refresh.Rotation.StartedAt.Add(rotationLease)) {
+			return old, errRotationLost
+		}
+		if ref.LastUsed.After(lastUsed) {
+			// A read-only reuse may see a timestamp rounded by the SQL
+			// backend. Do not move the reference backwards.
+			if len(ident.ConnectorData) > 0 {
+				return old, errRotationLost
+			}
+			return old, nil
+		}
 		ref.LastUsed = lastUsed
 		if len(ident.ConnectorData) > 0 {
 			old.ConnectorData = ident.ConnectorData

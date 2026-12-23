@@ -522,4 +522,9 @@ var migrations = []migration{
 			`alter table connector add column expiry bytea;`,
 		},
 	},
+	{
+		stmts: []string{
+			`alter table refresh_token add column rotation bytea;`,
+		},
+	},
 }

@@ -5,6 +5,8 @@ import (
 
 	"entgo.io/ent"
 	"entgo.io/ent/schema/field"
+
+	"github.com/dexidp/dex/storage"
 )
 
 /* Original SQL table:
@@ -76,6 +78,8 @@ func (RefreshToken) Fields() []ent.Field {
 		field.Text("obsolete_token").
 			SchemaType(textSchema).
 			Default(""),
+		field.JSON("rotation", &storage.RefreshRotation{}).
+			Optional(),
 
 		field.Time("created_at").
 			SchemaType(timeSchema).

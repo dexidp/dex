@@ -125,21 +125,22 @@ func (g *refresh) Authorize(ctx context.Context, req *Request, client storage.Cl
 	// When sessions are enabled, downstream refresh is disconnected from the
 	// upstream provider: use the claims cached in UserIdentity at the last login
 	// instead of contacting the connector (which may fail if the upstream token
-	// has expired). Otherwise re-read the identity from the connector, with the
-	// connector data resolved before Rotate starts.
-	var connectorData []byte
-	var connectorDataErr error
-	if userIdent == nil {
-		connectorData, connectorDataErr = g.refreshConnectorData(ctx, refreshToken)
-	}
+	// has expired). Otherwise read connector data after reserving the rotation.
+	// An earlier canceled request may have saved a new provider token while
+	// leaving the client's token unchanged.
 	freshIdentity := func(ctx context.Context) (connector.Identity, error) {
 		if userIdent != nil {
 			return tokens.IdentityFromClaims(userIdent.Claims), nil
 		}
-		if connectorDataErr != nil {
-			return connector.Identity{}, connectorDataErr
+		current, err := g.storage.GetRefresh(ctx, refreshToken.ID)
+		if err != nil {
+			return connector.Identity{}, err
 		}
-		return g.refreshWithConnector(ctx, conn, connectorData, scopes, tokens.IdentityFromClaims(refreshToken.Claims))
+		connectorData, err := g.refreshConnectorData(ctx, &current)
+		if err != nil {
+			return connector.Identity{}, err
+		}
+		return g.refreshWithConnector(ctx, conn, connectorData, scopes, tokens.IdentityFromClaims(current.Claims))
 	}
 
 	rawNewToken, ident, err := g.issuer.Refresh.Rotate(ctx, refreshToken, req.refreshID, g.expiry.RefreshStrategy(refreshToken.ConnectorID), freshIdentity)
@@ -345,6 +346,9 @@ func refreshLookupError(err error) *oauth2.Error {
 // is a server error.
 // https://datatracker.ietf.org/doc/html/rfc6749#section-5.2
 func rotateError(err error) *oauth2.Error {
+	if errors.Is(err, tokens.ErrRefreshTokenInvalid) || errors.Is(err, tokens.ErrRefreshTokenExpired) {
+		return refreshLookupError(err)
+	}
 	if upstreamRejected(err) {
 		return &oauth2.Error{Type: oauth2.InvalidGrant, Description: "The upstream identity provider rejected the refresh token.", Status: http.StatusBadRequest}
 	}

@@ -155,8 +155,8 @@ func seedRefreshToken(t *testing.T, store storage.Storage, lastUsed time.Time) {
 	}))
 }
 
-// blockingStorage parks the second UpdateRefreshToken call, the finalize of the
-// first rotation, until released. Every other call passes through.
+// blockingStorage parks the second UpdateRefreshToken call, when the first
+// rotation saves its identity. Every other call passes through.
 type blockingStorage struct {
 	storage.Storage
 	inGap   chan struct{}
@@ -250,12 +250,18 @@ func TestRefreshStoreRotateConcurrentRefreshReusesClaimedToken(t *testing.T) {
 	}()
 	blocked.waitInGap(t)
 
-	// The concurrent refresh, still holding the pre-rotation token, takes the
-	// reuse path the claim opened and receives the token being minted.
-	racerRaw, _, racerErr := rt.Rotate(ctx, &stored, req, strategy, fresh)
+	// A concurrent refresh can only return once the identity is final.
+	var racerRaw string
+	var racerErr error
+	racerDone := make(chan struct{})
+	go func() {
+		defer close(racerDone)
+		racerRaw, _, racerErr = rt.Rotate(ctx, &stored, req, strategy, fresh)
+	}()
 
 	close(blocked.release)
 	<-winnerDone
+	<-racerDone
 
 	require.NoError(t, winnerErr)
 	require.NoError(t, racerErr)
@@ -299,8 +305,7 @@ func TestRefreshStoreRotateConcurrentRefreshWithoutReuseWindow(t *testing.T) {
 	}()
 	blocked.waitInGap(t)
 
-	// Without a reuse window there is no path back onto the token: the claim
-	// already rotated it, so the concurrent refresh is denied before resolving.
+	// Without a reuse window, a concurrent caller cannot join the rotation.
 	_, _, racerErr := rt.Rotate(ctx, &stored, req, strategy, fresh)
 
 	close(blocked.release)
@@ -699,7 +704,7 @@ func TestRefreshStoreRotateOutlivesCanceledRequest(t *testing.T) {
 	stored, err := store.GetRefresh(t.Context(), "r1")
 	require.NoError(t, err)
 	_, _, err = rt.Rotate(ctx, &stored, &internal.RefreshToken{RefreshId: "r1", Token: "t1"}, strategy, fresh)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, context.Canceled)
 
 	offline, err := store.GetOfflineSessions(t.Context(), "u1", "mock")
 	require.NoError(t, err)
