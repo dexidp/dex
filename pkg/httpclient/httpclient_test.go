@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 
@@ -80,4 +81,10 @@ func NewLocalHTTPSTestServer(handler http.Handler) (*httptest.Server, error) {
 	ts.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
 	ts.StartTLS()
 	return ts, nil
+}
+
+func TestNewHTTPClientSetsTimeout(t *testing.T) {
+	client, err := httpclient.NewHTTPClient(nil, false)
+	assert.NoError(t, err)
+	assert.Equal(t, 30*time.Second, client.Timeout)
 }

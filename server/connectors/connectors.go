@@ -30,6 +30,12 @@ type Cache struct {
 	conns   map[string]Connector
 	storage storage.Storage
 	resolve ResolveFunc
+
+	// OnLoad, when set, runs on every connector read from storage before it is
+	// used, whether or not it is reopened. An error fails the read. The server
+	// uses it to keep per-connector expiry overrides current. Set it before the
+	// cache is used.
+	OnLoad func(storage.Connector) error
 }
 
 // NewCache returns an empty cache backed by the given storage and resolver.
@@ -44,6 +50,10 @@ func NewCache(storage storage.Storage, resolve ResolveFunc) *Cache {
 // Open builds the connector for the given stored connector and records it in the
 // cache, replacing any existing entry for the same ID.
 func (c *Cache) Open(conn storage.Connector) (Connector, error) {
+	if err := c.load(conn); err != nil {
+		return Connector{}, err
+	}
+
 	impl, err := c.resolve(conn)
 	if err != nil {
 		return Connector{}, fmt.Errorf("failed to open connector: %v", err)
@@ -111,5 +121,15 @@ func (c *Cache) Get(ctx context.Context, id string) (Connector, error) {
 		return c.Open(storageConnector)
 	}
 
+	if err := c.load(storageConnector); err != nil {
+		return Connector{}, err
+	}
 	return conn, nil
+}
+
+func (c *Cache) load(conn storage.Connector) error {
+	if c.OnLoad == nil {
+		return nil
+	}
+	return c.OnLoad(conn)
 }

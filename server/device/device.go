@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/dexidp/dex/server/connectors"
 	"github.com/dexidp/dex/server/grants"
@@ -234,6 +235,7 @@ func (h *Handler) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
 
 	// Issue a code only to a client that can complete the flow.
 	if _, oerr := grants.AuthenticateClient(r.Context(), h.Storage, h.Logger, req.clientID, req.clientSecret); oerr != nil {
+		grants.SetClientChallenge(w, r, oerr)
 		h.writeFlowError(r, w, oauth2FlowError(oerr))
 		return
 	}
@@ -255,6 +257,23 @@ func writeDeviceCodeResponse(w http.ResponseWriter, resp *DeviceCodeResponse) {
 	json.NewEncoder(w).Encode(resp)
 }
 
+// normalizeUserCode turns what the user typed into the stored "XXXX-XXXX" form.
+// User codes are case-insensitive, and RFC 8628 §6.1 asks the server to ignore
+// the separator and whitespace, so "bcdf ghjk" and "BCDFGHJK" both match
+// "BCDF-GHJK".
+func normalizeUserCode(userCode string) string {
+	code := []rune(strings.Map(func(r rune) rune {
+		if r == '-' || unicode.IsSpace(r) {
+			return -1
+		}
+		return unicode.ToUpper(r)
+	}, userCode))
+	if len(code) != 8 {
+		return strings.ToUpper(userCode)
+	}
+	return string(code[:4]) + "-" + string(code[4:])
+}
+
 func (h *Handler) verifyUserCode(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		h.renderError(r, w, http.StatusBadRequest, "Requested resource does not exist.")
@@ -273,7 +292,7 @@ func (h *Handler) verifyUserCode(w http.ResponseWriter, r *http.Request) {
 		h.renderError(r, w, http.StatusBadRequest, "No user code received")
 		return
 	}
-	userCode = strings.ToUpper(userCode)
+	userCode = normalizeUserCode(userCode)
 
 	// Find the user code among the outstanding requests.
 	deviceRequest, err := h.Storage.GetDeviceRequest(ctx, userCode)
@@ -334,19 +353,21 @@ func (h *Handler) handleDeviceCallback(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) completeDeviceAuthorization(w http.ResponseWriter, r *http.Request) (string, *deviceFlowError) {
 	ctx := r.Context()
 
-	userCode := r.FormValue("state")
-	code := r.FormValue("code")
-	if userCode == "" || code == "" {
-		return "", &deviceFlowError{status: http.StatusBadRequest, message: "Request was missing parameters"}
-	}
-
-	// Authorization redirect callback from the OAuth2 auth flow.
+	// Authorization redirect callback from the OAuth2 auth flow. An error
+	// response carries no "code" (RFC 6749 section 4.1.2.1), so it is handled
+	// before the parameters of a successful response are required.
 	if errMsg := r.FormValue("error"); errMsg != "" {
 		// Log the error details but don't expose them to the user.
 		h.Logger.ErrorContext(ctx, "OAuth2 authorization error",
 			"error", errMsg,
 			"error_description", r.FormValue("error_description"))
 		return "", &deviceFlowError{status: http.StatusBadRequest, message: "Authorization failed. Please try again."}
+	}
+
+	userCode := r.FormValue("state")
+	code := r.FormValue("code")
+	if userCode == "" || code == "" {
+		return "", &deviceFlowError{status: http.StatusBadRequest, message: "Request was missing parameters"}
 	}
 
 	authCode, err := h.Storage.GetAuthCode(ctx, code)
