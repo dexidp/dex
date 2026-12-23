@@ -1,10 +1,24 @@
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"io"
+	"log"
 	"log/slog"
+	"math/big"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -217,4 +231,154 @@ func TestParseCipherSuites(t *testing.T) {
 			tt.validate(t, got)
 		})
 	}
+}
+
+// TestWebHTTPSClientCA performs real HTTPS handshakes against a server using
+// the TLS config runServe builds for the web HTTPS endpoint.
+func TestWebHTTPSClientCA(t *testing.T) {
+	dir := t.TempDir()
+
+	serverCA, serverCAKey := newTestCA(t, "server CA")
+	serverCert, serverKey := newTestLeaf(t, serverCA, serverCAKey, "127.0.0.1", x509.ExtKeyUsageServerAuth)
+	certFile := writeTestPEM(t, dir, "tls.crt", "CERTIFICATE", serverCert.Raw)
+	keyFile := writeTestKey(t, dir, "tls.key", serverKey)
+
+	clientCA, clientCAKey := newTestCA(t, "client CA")
+	clientCAFile := writeTestPEM(t, dir, "client-ca.crt", "CERTIFICATE", clientCA.Raw)
+	trustedCert, trustedKey := newTestLeaf(t, clientCA, clientCAKey, "trusted client", x509.ExtKeyUsageClientAuth)
+
+	otherCA, otherCAKey := newTestCA(t, "other CA")
+	untrustedCert, untrustedKey := newTestLeaf(t, otherCA, otherCAKey, "untrusted client", x509.ExtKeyUsageClientAuth)
+
+	serve := func(t *testing.T, caFile string) string {
+		t.Helper()
+		web := Web{TLSCert: certFile, TLSKey: keyFile, TLSClientCA: caFile}
+		tlsConfig, err := newWebTLSConfig(slog.New(slog.DiscardHandler), web, &tls.Config{MinVersion: tls.VersionTLS12})
+		require.NoError(t, err)
+
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		server := &http.Server{
+			Handler:   http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
+			TLSConfig: tlsConfig,
+			ErrorLog:  log.New(io.Discard, "", 0),
+		}
+		go server.ServeTLS(l, "", "")
+		t.Cleanup(func() { server.Close() })
+		return "https://" + l.Addr().String()
+	}
+
+	get := func(url string, clientCert *tls.Certificate) error {
+		roots := x509.NewCertPool()
+		roots.AddCert(serverCA)
+		client := &http.Client{
+			Timeout: 10 * time.Second,
+			Transport: &http.Transport{TLSClientConfig: &tls.Config{
+				RootCAs: roots,
+				// Send the certificate even if it isn't from a CA the server asks for.
+				GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+					if clientCert == nil {
+						return &tls.Certificate{}, nil
+					}
+					return clientCert, nil
+				},
+			}},
+		}
+		resp, err := client.Get(url)
+		if err != nil {
+			return err
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("unexpected status %d", resp.StatusCode)
+		}
+		return nil
+	}
+
+	trusted := tls.Certificate{Certificate: [][]byte{trustedCert.Raw}, PrivateKey: trustedKey}
+	untrusted := tls.Certificate{Certificate: [][]byte{untrustedCert.Raw}, PrivateKey: untrustedKey}
+
+	t.Run("client CA configured", func(t *testing.T) {
+		url := serve(t, clientCAFile)
+		assert.NoError(t, get(url, &trusted), "client certificate signed by the client CA")
+		assert.Error(t, get(url, nil), "no client certificate")
+		assert.Error(t, get(url, &untrusted), "client certificate signed by another CA")
+	})
+
+	t.Run("client CA reloaded", func(t *testing.T) {
+		caFile := writeTestPEM(t, t.TempDir(), "client-ca.crt", "CERTIFICATE", clientCA.Raw)
+		url := serve(t, caFile)
+		require.NoError(t, get(url, &trusted))
+		require.Error(t, get(url, &untrusted))
+
+		// Replace the CA file the way a rename into place (e.g. a Kubernetes secret update) does.
+		newCAFile := writeTestPEM(t, t.TempDir(), "client-ca.crt", "CERTIFICATE", otherCA.Raw)
+		require.NoError(t, os.Rename(newCAFile, caFile))
+
+		require.Eventually(t, func() bool {
+			return get(url, &untrusted) == nil
+		}, 10*time.Second, 50*time.Millisecond, "client certificate signed by the new CA")
+		assert.Error(t, get(url, &trusted), "client certificate signed by the old CA")
+	})
+
+	t.Run("no client CA", func(t *testing.T) {
+		url := serve(t, "")
+		assert.NoError(t, get(url, nil), "no client certificate")
+	})
+}
+
+func newTestCA(t *testing.T, name string) (*x509.Certificate, *ecdsa.PrivateKey) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: name},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert, key
+}
+
+func newTestLeaf(t *testing.T, ca *x509.Certificate, caKey *ecdsa.PrivateKey, name string, usage x509.ExtKeyUsage) (*x509.Certificate, *ecdsa.PrivateKey) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: name},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{usage},
+	}
+	if ip := net.ParseIP(name); ip != nil {
+		tmpl.IPAddresses = []net.IP{ip}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, &key.PublicKey, caKey)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert, key
+}
+
+func writeTestPEM(t *testing.T, dir, name, blockType string, der []byte) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	require.NoError(t, os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: blockType, Bytes: der}), 0o600))
+	return path
+}
+
+func writeTestKey(t *testing.T, dir, name string, key *ecdsa.PrivateKey) string {
+	t.Helper()
+	der, err := x509.MarshalECPrivateKey(key)
+	require.NoError(t, err)
+	return writeTestPEM(t, dir, name, "EC PRIVATE KEY", der)
 }
