@@ -2,16 +2,26 @@ package google
 
 import (
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/go-jose/go-jose/v4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
@@ -35,14 +45,17 @@ var (
 		"groups_0@dexidp.com": {},
 	}
 	callCounter = make(map[string]int)
+	// domain query parameter of the last groups.list call per userKey
+	domainParams = make(map[string]string)
 )
 
 func testSetup() *httptest.Server {
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("/admin/directory/v1/groups/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/admin/directory/v1/groups", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Content-Type", "application/json")
 		userKey := r.URL.Query().Get("userKey")
+		domainParams[userKey] = r.URL.Query().Get("domain")
 		if groups, ok := testGroups[userKey]; ok {
 			json.NewEncoder(w).Encode(admin.Groups{Groups: groups})
 			callCounter[userKey]++
@@ -298,6 +311,94 @@ func TestDomainToAdminEmailConfig(t *testing.T) {
 	}
 }
 
+func TestGetGroupsDomainParam(t *testing.T) {
+	ts := testSetup()
+	defer ts.Close()
+
+	serviceAccountFilePath, err := tempServiceAccountKey()
+	assert.Nil(t, err)
+
+	os.Setenv("GOOGLE_APPLICATION_CREDENTIALS", serviceAccountFilePath)
+
+	type testCase struct {
+		domainToAdminEmail map[string]string
+		userKey            string
+		expectedDomains    map[string]string
+	}
+
+	for name, testCase := range map[string]testCase{
+		"impersonation_omits_domain": {
+			domainToAdminEmail: map[string]string{"*": "admin@dexidp.com"},
+			userKey:            "user_1@dexidp.com",
+			expectedDomains: map[string]string{
+				"user_1@dexidp.com":   "",
+				"groups_1@dexidp.com": "",
+				"groups_2@dexidp.com": "",
+				"groups_0@dexidp.com": "",
+			},
+		},
+		"no_impersonation_sets_domain": {
+			domainToAdminEmail: map[string]string{"*": ""},
+			userKey:            "user_1@dexidp.com",
+			expectedDomains: map[string]string{
+				"user_1@dexidp.com":   "dexidp.com",
+				"groups_1@dexidp.com": "dexidp.com",
+				"groups_2@dexidp.com": "dexidp.com",
+				"groups_0@dexidp.com": "dexidp.com",
+			},
+		},
+		"no_impersonation_invalid_email_omits_domain": {
+			domainToAdminEmail: map[string]string{"*": ""},
+			userKey:            "user_1_foo.bar",
+			expectedDomains: map[string]string{
+				"user_1_foo.bar": "",
+			},
+		},
+		"exact_domain_without_impersonation_overrides_wildcard": {
+			domainToAdminEmail: map[string]string{"dexidp.com": "", "*": "admin@dexidp.com"},
+			userKey:            "user_2@dexidp.com",
+			expectedDomains: map[string]string{
+				"user_2@dexidp.com":   "dexidp.com",
+				"groups_1@dexidp.com": "dexidp.com",
+				"groups_0@dexidp.com": "dexidp.com",
+			},
+		},
+		"exact_domain_with_impersonation_overrides_wildcard": {
+			domainToAdminEmail: map[string]string{"dexidp.com": "admin@dexidp.com", "*": ""},
+			userKey:            "user_2@dexidp.com",
+			expectedDomains: map[string]string{
+				"user_2@dexidp.com":   "",
+				"groups_1@dexidp.com": "",
+				"groups_0@dexidp.com": "",
+			},
+		},
+	} {
+		testCase := testCase
+		domainParams = map[string]string{}
+		t.Run(name, func(t *testing.T) {
+			assert := assert.New(t)
+
+			conn, err := newConnector(&Config{
+				ClientID:           "testClient",
+				ClientSecret:       "testSecret",
+				RedirectURI:        ts.URL + "/callback",
+				Scopes:             []string{"openid", "groups"},
+				DomainToAdminEmail: testCase.domainToAdminEmail,
+			})
+			assert.Nil(err)
+
+			for domain := range testCase.domainToAdminEmail {
+				conn.adminSrv[domain], err = admin.NewService(context.Background(), option.WithoutAuthentication(), option.WithEndpoint(ts.URL))
+				assert.Nil(err)
+			}
+
+			// The mock returns no body for unknown keys, so only the request matters here.
+			_, _ = conn.getGroups(testCase.userKey, true, make(map[string]struct{}))
+			assert.Equal(testCase.expectedDomains, domainParams)
+		})
+	}
+}
+
 var gceMetadataFlags = map[string]bool{
 	"failOnEmailRequest": false,
 }
@@ -472,7 +573,8 @@ func TestRefreshUpstreamRejection(t *testing.T) {
 			ClientSecret: "testSecret",
 			Endpoint:     oauth2.Endpoint{TokenURL: ts.URL + "/token"},
 		},
-		logger: slog.New(slog.DiscardHandler),
+		httpClient: ts.Client(),
+		logger:     slog.New(slog.DiscardHandler),
 	}
 
 	_, err := conn.Refresh(t.Context(), connector.Scopes{OfflineAccess: true}, connector.Identity{
@@ -482,4 +584,226 @@ func TestRefreshUpstreamRejection(t *testing.T) {
 	var retrieveErr *oauth2.RetrieveError
 	require.ErrorAs(t, err, &retrieveErr)
 	require.Equal(t, "invalid_grant", retrieveErr.ErrorCode)
+}
+
+func TestCreateIdentityNotInRequiredGroups(t *testing.T) {
+	ts := testSetup()
+	defer ts.Close()
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, nil)
+	require.NoError(t, err)
+	payload, err := json.Marshal(map[string]any{
+		"iss":   "https://accounts.google.com",
+		"aud":   "testClient",
+		"sub":   "user_2",
+		"exp":   time.Now().Add(time.Hour).Unix(),
+		"email": "user_2@dexidp.com",
+		"name":  "User Two",
+	})
+	require.NoError(t, err)
+	jws, err := signer.Sign(payload)
+	require.NoError(t, err)
+	rawIDToken, err := jws.CompactSerialize()
+	require.NoError(t, err)
+
+	adminSrv, err := admin.NewService(t.Context(), option.WithoutAuthentication(), option.WithEndpoint(ts.URL))
+	require.NoError(t, err)
+
+	conn := &googleConnector{
+		verifier: oidc.NewVerifier("https://accounts.google.com",
+			&oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{key.Public()}},
+			&oidc.Config{ClientID: "testClient"}),
+		groups:   []string{"groups_0@dexidp.com"},
+		adminSrv: map[string]*admin.Service{wildcardDomainToAdminEmail: adminSrv},
+		logger:   slog.New(slog.DiscardHandler),
+	}
+	token := (&oauth2.Token{}).WithExtra(map[string]any{"id_token": rawIDToken})
+
+	_, err = conn.createIdentity(t.Context(), connector.Identity{}, connector.Scopes{Groups: true}, token)
+
+	var groupsErr *connector.UserNotInRequiredGroupsError
+	require.ErrorAs(t, err, &groupsErr)
+	require.Equal(t, "user_2@dexidp.com", groupsErr.UserID)
+	require.Equal(t, []string{"groups_0@dexidp.com"}, groupsErr.Groups)
+}
+
+// silentServer accepts connections and never answers. It returns a client with a
+// short timeout, so only a request that goes through it ends in time.
+func silentServer(t *testing.T) (string, *http.Client) {
+	t.Helper()
+
+	stop := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-stop }))
+	t.Cleanup(ts.Close)
+	t.Cleanup(func() { close(stop) })
+
+	return ts.URL, &http.Client{Timeout: 100 * time.Millisecond}
+}
+
+// requireTimeout fails the test if call doesn't end with a client timeout.
+func requireTimeout(t *testing.T, call func() error) {
+	t.Helper()
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- call() }()
+
+	select {
+	case err := <-errCh:
+		require.ErrorContains(t, err, "Client.Timeout exceeded")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request has no timeout")
+	}
+}
+
+func TestSilentTokenEndpoint(t *testing.T) {
+	url, client := silentServer(t)
+	conn := &googleConnector{
+		oauth2Config: &oauth2.Config{Endpoint: oauth2.Endpoint{TokenURL: url}},
+		httpClient:   client,
+		logger:       slog.New(slog.DiscardHandler),
+	}
+
+	t.Run("callback", func(t *testing.T) {
+		requireTimeout(t, func() error {
+			req := httptest.NewRequest(http.MethodGet, "/callback?code=code", nil)
+			_, err := conn.HandleCallback(connector.Scopes{}, nil, req)
+			return err
+		})
+	})
+
+	t.Run("refresh", func(t *testing.T) {
+		requireTimeout(t, func() error {
+			_, err := conn.Refresh(t.Context(), connector.Scopes{}, connector.Identity{ConnectorData: []byte("refresh-token")})
+			return err
+		})
+	})
+}
+
+func TestSilentDirectoryAPI(t *testing.T) {
+	url, client := silentServer(t)
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+	credentials, err := json.Marshal(map[string]string{
+		"type":         "service_account",
+		"client_email": "dex@example.com",
+		"private_key":  string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
+		"token_uri":    url,
+	})
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "service-account.json")
+	require.NoError(t, os.WriteFile(path, credentials, 0o600))
+
+	srv, err := createDirectoryService(client, path, "admin@example.com", slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+
+	requireTimeout(t, func() error {
+		_, err := srv.Groups.List().UserKey("user@example.com").Do()
+		return err
+	})
+}
+
+// The provider's error response on the callback redirect maps to the typed
+// error the server renders with a matching status.
+func TestHandleCallbackErrorParam(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		query  string
+		target any
+	}{
+		{"access denied", "error=access_denied&error_description=the+user+denied+access", new(*connector.AccessDeniedError)},
+		{"provider server error", "error=server_error", new(*connector.UpstreamUnavailableError)},
+		{"provider temporarily unavailable", "error=temporarily_unavailable", new(*connector.UpstreamUnavailableError)},
+		{"other error code", "error=invalid_request", new(*connector.OAuth2Error)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest("GET", "/?"+tc.query, nil)
+			require.NoError(t, err)
+
+			c := &googleConnector{}
+			_, err = c.HandleCallback(connector.Scopes{}, nil, req)
+			require.Error(t, err)
+			require.ErrorAs(t, err, tc.target)
+		})
+	}
+}
+
+// A failed code exchange keeps its upstream error classified: a rejected
+// authorization code is an InvalidGrantError, a provider outage is an
+// UpstreamUnavailableError, and anything else stays a server fault.
+func TestHandleCallbackExchangeErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		statusCode int
+		body       map[string]string
+		target     any // nil means the error must stay unclassified
+	}{
+		{"invalid grant", http.StatusBadRequest, map[string]string{"error": "invalid_grant"}, new(*connector.InvalidGrantError)},
+		{"provider server error", http.StatusBadRequest, map[string]string{"error": "server_error"}, new(*connector.UpstreamUnavailableError)},
+		{"provider 5xx", http.StatusBadGateway, nil, new(*connector.UpstreamUnavailableError)},
+		{"unclassified provider rejection", http.StatusUnauthorized, map[string]string{"error": "invalid_client"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.statusCode)
+				json.NewEncoder(w).Encode(tc.body)
+			}))
+			defer s.Close()
+
+			c := &googleConnector{
+				oauth2Config: &oauth2.Config{
+					ClientID:     "client-id",
+					ClientSecret: "client-secret",
+					Endpoint:     oauth2.Endpoint{TokenURL: s.URL},
+				},
+				httpClient: s.Client(),
+			}
+
+			req, err := http.NewRequest("GET", "/?code=some-code", nil)
+			require.NoError(t, err)
+
+			_, err = c.HandleCallback(connector.Scopes{}, nil, req)
+			require.Error(t, err)
+
+			if tc.target == nil {
+				var grantErr *connector.InvalidGrantError
+				var unavailableErr *connector.UpstreamUnavailableError
+				require.False(t, errors.As(err, &grantErr))
+				require.False(t, errors.As(err, &unavailableErr))
+				return
+			}
+			require.ErrorAs(t, err, tc.target)
+		})
+	}
+}
+
+// A token endpoint Dex cannot reach is an upstream outage, not an internal
+// fault.
+func TestHandleCallbackExchangeUnreachable(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	tokenURL := s.URL
+	s.Close()
+
+	c := &googleConnector{
+		oauth2Config: &oauth2.Config{
+			ClientID:     "client-id",
+			ClientSecret: "client-secret",
+			Endpoint:     oauth2.Endpoint{TokenURL: tokenURL},
+		},
+		httpClient: http.DefaultClient,
+	}
+
+	req, err := http.NewRequest("GET", "/?code=some-code", nil)
+	require.NoError(t, err)
+
+	_, err = c.HandleCallback(connector.Scopes{}, nil, req)
+	require.Error(t, err)
+
+	var unavailableErr *connector.UpstreamUnavailableError
+	require.ErrorAs(t, err, &unavailableErr)
 }
