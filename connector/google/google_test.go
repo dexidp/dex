@@ -832,11 +832,17 @@ func tokenExchangeSetup(t *testing.T) (*googleConnector, func(claims map[string]
 
 	mux := http.NewServeMux()
 	// tokeninfo knows two access tokens: one issued to the connector's client
-	// and one issued to some other client.
+	// and one issued to some other client. "tokeninfo-down" makes it fail and
+	// "userinfo-down" is a valid token that makes userinfo fail.
 	mux.HandleFunc("/tokeninfo", func(w http.ResponseWriter, r *http.Request) {
+		if r.PostFormValue("access_token") == "tokeninfo-down" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		aud := map[string]string{
 			"valid-access-token":        "testClient",
 			"other-client-access-token": "other-client",
+			"userinfo-down":             "testClient",
 		}[r.PostFormValue("access_token")]
 		if r.Method != http.MethodPost || aud == "" {
 			w.WriteHeader(http.StatusBadRequest)
@@ -846,6 +852,10 @@ func tokenExchangeSetup(t *testing.T) (*googleConnector, func(claims map[string]
 		json.NewEncoder(w).Encode(map[string]any{"aud": aud, "azp": aud, "sub": "userinfo-subject"})
 	})
 	mux.HandleFunc("/userinfo", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer userinfo-down" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		if auth := r.Header.Get("Authorization"); auth != "Bearer valid-access-token" && auth != "Bearer other-client-access-token" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -859,7 +869,7 @@ func tokenExchangeSetup(t *testing.T) (*googleConnector, func(claims map[string]
 			"hd":             "dexidp.com",
 		})
 	})
-	mux.HandleFunc("/admin/directory/v1/groups/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/admin/directory/v1/groups", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(admin.Groups{Groups: testGroups[r.URL.Query().Get("userKey")]})
 	})
@@ -877,6 +887,7 @@ func tokenExchangeSetup(t *testing.T) (*googleConnector, func(claims map[string]
 		provider:     provider,
 		verifier:     oidc.NewVerifier(issuerURL, keySet, &oidc.Config{ClientID: "testClient"}),
 		tokenInfoURL: ts.URL + "/tokeninfo",
+		httpClient:   ts.Client(),
 		logger:       slog.New(slog.DiscardHandler),
 		adminSrv:     map[string]*admin.Service{},
 	}
@@ -1035,6 +1046,31 @@ func TestTokenIdentity(t *testing.T) {
 			require.Equal(t, tc.wantIdentity, identity)
 		})
 	}
+}
+
+func TestTokenIdentityUpstreamUnavailable(t *testing.T) {
+	const accessTokenType = "urn:ietf:params:oauth:token-type:access_token"
+
+	for _, token := range []string{"tokeninfo-down", "userinfo-down"} {
+		t.Run(token, func(t *testing.T) {
+			conn, _, _ := tokenExchangeSetup(t)
+			_, err := conn.TokenIdentity(t.Context(), accessTokenType, token)
+			var unavailableErr *connector.UpstreamUnavailableError
+			require.ErrorAs(t, err, &unavailableErr)
+		})
+	}
+
+	t.Run("silent tokeninfo", func(t *testing.T) {
+		conn, _, _ := tokenExchangeSetup(t)
+		conn.tokenInfoURL, conn.httpClient = silentServer(t)
+		var err error
+		requireTimeout(t, func() error {
+			_, err = conn.TokenIdentity(t.Context(), accessTokenType, "valid-access-token")
+			return err
+		})
+		var unavailableErr *connector.UpstreamUnavailableError
+		require.ErrorAs(t, err, &unavailableErr)
+	})
 }
 
 func TestTokenIdentityKeysUnavailable(t *testing.T) {

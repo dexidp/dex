@@ -331,20 +331,12 @@ func (c *googleConnector) TokenIdentity(ctx context.Context, subjectTokenType, s
 		if err != nil {
 			return identity, err
 		}
-		userInfo, err := c.provider.UserInfo(ctx, oauth2.StaticTokenSource(&oauth2.Token{
-			AccessToken: subjectToken,
-			TokenType:   "Bearer",
-		}))
-		if err != nil {
-			return identity, fmt.Errorf("google: error loading userinfo: %v", err)
+		if err := c.userInfo(ctx, subjectToken, &claims); err != nil {
+			return identity, err
 		}
-		if err := userInfo.Claims(&claims); err != nil {
-			return identity, fmt.Errorf("google: failed to decode userinfo claims: %v", err)
-		}
-		if userInfo.Subject != tokenSubject {
+		if claims.Subject != tokenSubject {
 			return identity, errors.New("google: userinfo subject does not match the access token")
 		}
-		claims.Subject = userInfo.Subject
 	default:
 		return identity, fmt.Errorf("google: unknown token type for token exchange: %s", subjectTokenType)
 	}
@@ -366,21 +358,13 @@ func (c *googleConnector) accessTokenSubject(ctx context.Context, accessToken st
 		return "", fmt.Errorf("google: failed to create tokeninfo request: %v", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("google: failed to check access token: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("google: access token rejected by tokeninfo: %s", resp.Status)
-	}
 
 	var info struct {
 		Audience string `json:"aud"`
 		Subject  string `json:"sub"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&info); err != nil {
-		return "", fmt.Errorf("google: failed to decode tokeninfo response: %v", err)
+	if err := c.getJSON(req, "tokeninfo", &info); err != nil {
+		return "", err
 	}
 	if info.Audience != c.clientID {
 		return "", errors.New("google: access token was not issued to this client")
@@ -389,6 +373,49 @@ func (c *googleConnector) accessTokenSubject(ctx context.Context, accessToken st
 		return "", errors.New(`google: tokeninfo response has no "sub"`)
 	}
 	return info.Subject, nil
+}
+
+// userInfo reads the claims of an access token's user from Google's userinfo
+// endpoint.
+func (c *googleConnector) userInfo(ctx context.Context, accessToken string, claims *googleClaims) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.provider.UserInfoEndpoint(), nil)
+	if err != nil {
+		return fmt.Errorf("google: failed to create userinfo request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	return c.getJSON(req, "userinfo", claims)
+}
+
+// getJSON sends req with the connector's HTTP client and decodes the JSON body
+// of a 200 response into out. A request that doesn't get an answer, or gets a
+// 5xx, returns a connector.UpstreamUnavailableError so the client can retry,
+// unless ctx was canceled, because then the request ended and not the upstream.
+// Any other status means Google rejected the token.
+func (c *googleConnector) getJSON(req *http.Request, endpoint string, out any) error {
+	client := c.httpClient
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		err = fmt.Errorf("google: failed to call %s: %v", endpoint, err)
+		if req.Context().Err() == nil {
+			return &connector.UpstreamUnavailableError{Err: err}
+		}
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= http.StatusInternalServerError {
+		return &connector.UpstreamUnavailableError{Err: fmt.Errorf("google: %s returned %s", endpoint, resp.Status)}
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("google: access token rejected by %s: %s", endpoint, resp.Status)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out); err != nil {
+		return fmt.Errorf("google: failed to decode %s response: %v", endpoint, err)
+	}
+	return nil
 }
 
 func (c *googleConnector) identityFromClaims(identity connector.Identity, s connector.Scopes, claims googleClaims, refreshToken string) (connector.Identity, error) {
