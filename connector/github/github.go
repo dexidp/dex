@@ -102,9 +102,6 @@ func (c *Config) Open(id string, logger *slog.Logger) (connector.Connector, erro
 	}
 
 	if c.RootCA != "" {
-		if c.HostName == "" {
-			return nil, errors.New("invalid connector config: Host name field required for a root certificate file")
-		}
 		g.rootCA = c.RootCA
 
 		var err error
@@ -230,7 +227,7 @@ func (c *githubConnector) HandleCallback(s connector.Scopes, connData []byte, r 
 	oauth2Config := c.oauth2Config(s)
 
 	ctx := r.Context()
-	// GitHub Enterprise account
+	// Use the HTTP client that trusts rootCA, if one is set.
 	if c.httpClient != nil {
 		ctx = context.WithValue(r.Context(), oauth2.HTTPClient, c.httpClient)
 	}

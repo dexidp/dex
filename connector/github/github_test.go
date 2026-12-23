@@ -4,12 +4,15 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -653,6 +656,44 @@ func Test_Open_PreferredDomainConfig(t *testing.T) {
 			_, err := c.Open("id", log)
 
 			expectEquals(t, err, test.expected)
+		})
+	}
+}
+
+func Test_Open_RootCA(t *testing.T) {
+	log := slog.New(slog.DiscardHandler)
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer s.Close()
+
+	rootCA := filepath.Join(t.TempDir(), "ca.pem")
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.Certificate().Raw})
+	if err := os.WriteFile(rootCA, certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name       string
+		hostName   string
+		wantAPIURL string
+	}{
+		{name: "github.com", hostName: "", wantAPIURL: "https://api.github.com"},
+		{name: "enterprise", hostName: "github.example.com", wantAPIURL: "https://github.example.com/api/v3"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			c := Config{HostName: test.hostName, RootCA: rootCA}
+			conn, err := c.Open("id", log)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+
+			g := conn.(*githubConnector)
+			expectEquals(t, g.apiURL, test.wantAPIURL)
+			expectNotNil(t, g.httpClient, "expected an HTTP client that trusts rootCA")
+
+			resp, err := g.httpClient.Get(s.URL)
+			expectNil(t, err)
+			resp.Body.Close()
 		})
 	}
 }
