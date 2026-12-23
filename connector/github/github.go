@@ -213,22 +213,10 @@ func (c *githubConnector) LoginURL(scopes connector.Scopes, callbackURL, state s
 	return c.oauth2Config(scopes).AuthCodeURL(state), nil, nil
 }
 
-type oauth2Error struct {
-	error            string
-	errorDescription string
-}
-
-func (e *oauth2Error) Error() string {
-	if e.errorDescription == "" {
-		return e.error
-	}
-	return e.error + ": " + e.errorDescription
-}
-
 func (c *githubConnector) HandleCallback(s connector.Scopes, connData []byte, r *http.Request) (identity connector.Identity, err error) {
 	q := r.URL.Query()
 	if errType := q.Get("error"); errType != "" {
-		return identity, &oauth2Error{errType, q.Get("error_description")}
+		return identity, connector.CallbackError(errType, q.Get("error_description"))
 	}
 
 	oauth2Config := c.oauth2Config(s)
@@ -241,14 +229,14 @@ func (c *githubConnector) HandleCallback(s connector.Scopes, connData []byte, r 
 
 	token, err := oauth2Config.Exchange(ctx, q.Get("code"))
 	if err != nil {
-		return identity, fmt.Errorf("github: failed to get token: %v", err)
+		return identity, connector.ExchangeError("github", err)
 	}
 
 	client := oauth2Config.Client(ctx, token)
 
 	user, err := c.user(ctx, client)
 	if err != nil {
-		return identity, fmt.Errorf("github: get user: %v", err)
+		return identity, fmt.Errorf("github: get user: %w", err)
 	}
 
 	username := user.Name
@@ -643,6 +631,10 @@ func (c *githubConnector) user(ctx context.Context, client *http.Client) (user, 
 	if u.Email == "" || c.preferredEmailDomain != "" {
 		var err error
 		if u.Email, err = c.userEmail(ctx, client); err != nil {
+			var noEmailErr *connector.NoVerifiedEmailError
+			if errors.As(err, &noEmailErr) {
+				noEmailErr.UserID = u.Login
+			}
 			return u, err
 		}
 	}
@@ -725,7 +717,7 @@ func (c *githubConnector) userEmail(ctx context.Context, client *http.Client) (s
 		return primaryEmail.Email, nil
 	}
 
-	return "", errors.New("github: user has no verified, primary email or preferred-domain email")
+	return "", &connector.NoVerifiedEmailError{}
 }
 
 // isPreferredEmailDomain checks the domain is matching with preferredEmailDomain.

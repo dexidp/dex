@@ -138,23 +138,6 @@ func (h *Handler) handleConnectorLogin(w http.ResponseWriter, r *http.Request) {
 
 	scopes := tokens.ParseScopes(authReq.Scopes)
 
-	// Work out where the "Select another login method" link should go.
-	// Include prompt=select_account so that handleAuthorization skips
-	// session-based connector reuse and shows the connector list.
-	backLink := ""
-	if h.Connectors.Len() > 1 {
-		backLinkParams := make(url.Values)
-		maps.Copy(backLinkParams, r.Form)
-		if h.Sessions.Enabled() {
-			backLinkParams.Set("prompt", "select_account")
-		}
-		backLinkURL := url.URL{
-			Path:     h.IssuerURL.AbsPath("/auth"),
-			RawQuery: backLinkParams.Encode(),
-		}
-		backLink = backLinkURL.String()
-	}
-
 	switch r.Method {
 	case http.MethodGet:
 		switch conn := conn.Connector.(type) {
@@ -182,6 +165,25 @@ func (h *Handler) handleConnectorLogin(w http.ResponseWriter, r *http.Request) {
 			}
 			http.Redirect(w, r, callbackURL, http.StatusFound)
 		case connector.PasswordConnector:
+			// Work out where the "Select another login method" link should go.
+			// Include prompt=select_account so that handleAuthorization skips
+			// session-based connector reuse and shows the connector list.
+			backLink := ""
+			if offered, err := h.offeredConnectors(ctx, client, grantType); err != nil {
+				h.Logger.ErrorContext(r.Context(), "failed to get list of connectors", "err", err)
+			} else if len(offered) > 1 {
+				backLinkParams := make(url.Values)
+				maps.Copy(backLinkParams, r.Form)
+				if h.Sessions.Enabled() {
+					backLinkParams.Set("prompt", "select_account")
+				}
+				backLinkURL := url.URL{
+					Path:     h.IssuerURL.AbsPath("/auth"),
+					RawQuery: backLinkParams.Encode(),
+				}
+				backLink = backLinkURL.String()
+			}
+
 			loginURL := url.URL{
 				Path: h.IssuerURL.AbsPath("/auth", connID, "login"),
 			}

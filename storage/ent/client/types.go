@@ -113,6 +113,7 @@ func toStorageConnector(c *db.Connector) storage.Connector {
 		ResourceVersion: c.ResourceVersion,
 		Config:          c.Config,
 		GrantTypes:      c.GrantTypes,
+		Expiry:          c.Expiry,
 	}
 }
 
