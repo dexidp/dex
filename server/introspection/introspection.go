@@ -164,11 +164,11 @@ func newIntrospectBadRequestError(desc string) *introspectionError {
 // Handler serves the OAuth2 token introspection endpoint. It validates refresh
 // tokens with tokens.LookupRefreshToken, the same lookup the refresh grant uses.
 type Handler struct {
-	Issuer        string
-	Signer        signer.Signer
-	Storage       storage.Storage
-	Logger        *slog.Logger
-	RefreshPolicy *tokens.RefreshStrategy
+	Issuer       string
+	Signer       signer.Signer
+	Storage      storage.Storage
+	Logger       *slog.Logger
+	ExpiryPolicy *tokens.ExpiryPolicy
 
 	// Sessions resolves whether the browser session a token was issued under is
 	// still alive. Nil when sessions are disabled, in which case no token carries
@@ -243,7 +243,7 @@ func (h *Handler) introspectRefreshToken(ctx context.Context, token string) (*In
 		rToken = &internal.RefreshToken{RefreshId: token, Token: ""}
 	}
 
-	refresh, err := tokens.LookupRefreshToken(ctx, h.Storage, h.RefreshPolicy, h.Logger, nil, rToken)
+	refresh, err := tokens.LookupRefreshToken(ctx, h.Storage, h.ExpiryPolicy, h.Logger, nil, rToken)
 	if err != nil {
 		// A rejected token (unknown, revoked or expired) is reported as inactive;
 		// only an infrastructure failure is a server error.
@@ -265,7 +265,7 @@ func (h *Handler) introspectRefreshToken(ctx context.Context, token string) (*In
 	// Without an absolute lifetime a refresh token never expires on a fixed date,
 	// so exp is left out rather than reported as the issue time.
 	var expiry int64
-	if lifetime := h.RefreshPolicy.AbsoluteLifetime(); lifetime > 0 {
+	if lifetime := h.ExpiryPolicy.RefreshStrategy(refresh.ConnectorID).AbsoluteLifetime(); lifetime > 0 {
 		expiry = refresh.CreatedAt.Add(lifetime).Unix()
 	}
 
