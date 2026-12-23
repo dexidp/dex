@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+
+	"golang.org/x/oauth2"
 )
 
 // UserNotInRequiredGroupsError is returned by a connector when a user
@@ -41,8 +44,11 @@ func (e *UpstreamLogoutStatusError) Error() string {
 }
 
 // UpstreamUnavailableError is returned by a connector when it cannot reach
-// its upstream identity provider, for example when fetching the issuer's
-// signing keys fails. Login, refresh and token exchange can all return it.
+// its upstream identity provider or the provider cannot answer — for example
+// when fetching the issuer's signing keys fails, when the provider's token
+// endpoint answers 5xx, or when the provider reports server_error or
+// temporarily_unavailable on the callback. Login, refresh and token exchange
+// can all return it.
 // It says nothing about whether the credentials being checked are valid. A
 // token that does not verify can also cause it while the keys are unreachable,
 // because the connector fetches the keys again for a key ID it doesn't know.
@@ -62,6 +68,122 @@ func (e *UpstreamUnavailableError) Unwrap() error {
 // that the user was deleted or disabled. The refresh grant answers it with
 // invalid_grant, so the client starts a new login instead of retrying.
 var ErrUserRevoked = errors.New("user was deleted or disabled upstream")
+
+// OAuth2Error is an error an OAuth2-style provider returned during the
+// callback flow: the RFC 6749 error code with the provider's description.
+// The callback renders it as a 500 unless a more specific type applies.
+type OAuth2Error struct {
+	// Code is the provider's error parameter, for example access_denied or
+	// invalid_grant.
+	Code string
+	// Description is the provider's error_description, if any.
+	Description string
+}
+
+func (e *OAuth2Error) Error() string {
+	if e.Description == "" {
+		return e.Code
+	}
+	return e.Code + ": " + e.Description
+}
+
+// AccessDeniedError is returned by a CallbackConnector when the provider's
+// authorization endpoint reports that the user denied the login — for
+// example the user canceled the consent screen and the callback arrived
+// with error=access_denied. The server answers 403 Forbidden.
+type AccessDeniedError struct {
+	// Description is the error_description the provider sent, if any.
+	Description string
+}
+
+func (e *AccessDeniedError) Error() string {
+	if e.Description == "" {
+		return "access_denied"
+	}
+	return fmt.Sprintf("access_denied: %s", e.Description)
+}
+
+// InvalidGrantError is returned by a CallbackConnector when the provider's
+// token endpoint rejects the authorization code as expired or already
+// redeemed: RFC 6749's invalid_grant, or a provider-specific equivalent such
+// as GitHub's bad_verification_code. The server answers 400 Bad Request —
+// a callback URL only works once, so replaying it is not a server fault.
+type InvalidGrantError struct {
+	Err error
+}
+
+func (e *InvalidGrantError) Error() string {
+	return fmt.Sprintf("authorization code rejected: %v", e.Err)
+}
+
+func (e *InvalidGrantError) Unwrap() error {
+	return e.Err
+}
+
+// NoVerifiedEmailError is returned by a connector when the user
+// authenticates but their account has no verified email address the
+// connector accepts. Like UserNotInRequiredGroupsError, the account does not
+// meet a connector requirement, so the server answers 403 Forbidden.
+type NoVerifiedEmailError struct {
+	UserID string
+}
+
+func (e *NoVerifiedEmailError) Error() string {
+	if e.UserID == "" {
+		return "user has no verified email address"
+	}
+	return fmt.Sprintf("user %q has no verified email address", e.UserID)
+}
+
+// CallbackError returns the error a CallbackConnector's HandleCallback
+// returns for the error response the provider's authorization endpoint sent
+// on the callback redirect (RFC 6749, section 4.1.2.1): access_denied
+// becomes *AccessDeniedError, server_error and temporarily_unavailable
+// become *UpstreamUnavailableError, and any other error code stays an
+// *OAuth2Error.
+func CallbackError(code, description string) error {
+	switch code {
+	case "access_denied":
+		return &AccessDeniedError{Description: description}
+	case "server_error", "temporarily_unavailable":
+		return &UpstreamUnavailableError{Err: &OAuth2Error{Code: code, Description: description}}
+	}
+	return &OAuth2Error{Code: code, Description: description}
+}
+
+// ExchangeError returns the error a CallbackConnector's HandleCallback
+// returns when (*oauth2.Config).Exchange fails, wrapped with
+// "<name>: failed to get token". The exchange error is classified: the
+// provider rejecting the authorization code (RFC 6749's invalid_grant, or a
+// provider-specific equivalent such as GitHub's bad_verification_code)
+// becomes *InvalidGrantError; the provider answering a 5xx or a
+// server_error/temporarily_unavailable error, or the token endpoint being
+// unreachable or timing out before it answers, becomes
+// *UpstreamUnavailableError. Any other error, including a canceled request,
+// is returned wrapped as-is and the server answers 500.
+func ExchangeError(name string, err error) error {
+	wrapped := fmt.Errorf("%s: failed to get token: %w", name, err)
+	var retrieveErr *oauth2.RetrieveError
+	var urlErr *url.Error
+	switch {
+	case errors.As(err, &retrieveErr):
+		switch {
+		case retrieveErr.ErrorCode == "invalid_grant" || retrieveErr.ErrorCode == "bad_verification_code":
+			return &InvalidGrantError{Err: wrapped}
+		case retrieveErr.ErrorCode == "server_error" || retrieveErr.ErrorCode == "temporarily_unavailable":
+			return &UpstreamUnavailableError{Err: wrapped}
+		case retrieveErr.Response != nil && retrieveErr.Response.StatusCode >= http.StatusInternalServerError:
+			return &UpstreamUnavailableError{Err: wrapped}
+		}
+	case errors.As(err, &urlErr):
+		// A transport failure means the token endpoint could not be reached;
+		// a canceled request is the caller going away, not the provider.
+		if !errors.Is(err, context.Canceled) {
+			return &UpstreamUnavailableError{Err: wrapped}
+		}
+	}
+	return wrapped
+}
 
 // Connector is a mechanism for federating login to a remote identity service.
 //

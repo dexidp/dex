@@ -512,18 +512,6 @@ func (c *oidcConnector) LoginURL(s connector.Scopes, callbackURL, state string) 
 	return c.oauth2Config.AuthCodeURL(state, opts...), connectorData, nil
 }
 
-type oauth2Error struct {
-	error            string
-	errorDescription string
-}
-
-func (e *oauth2Error) Error() string {
-	if e.errorDescription == "" {
-		return e.error
-	}
-	return e.error + ": " + e.errorDescription
-}
-
 type caller uint
 
 const (
@@ -535,7 +523,7 @@ const (
 func (c *oidcConnector) HandleCallback(s connector.Scopes, connData []byte, r *http.Request) (identity connector.Identity, err error) {
 	q := r.URL.Query()
 	if errType := q.Get("error"); errType != "" {
-		return identity, &oauth2Error{errType, q.Get("error_description")}
+		return identity, connector.CallbackError(errType, q.Get("error_description"))
 	}
 
 	ctx := context.WithValue(r.Context(), oauth2.HTTPClient, c.httpClient)
@@ -554,7 +542,7 @@ func (c *oidcConnector) HandleCallback(s connector.Scopes, connData []byte, r *h
 
 	token, err := c.oauth2Config.Exchange(ctx, q.Get("code"), opts...)
 	if err != nil {
-		return identity, fmt.Errorf("oidc: failed to get token: %v", err)
+		return identity, connector.ExchangeError("oidc", err)
 	}
 	return c.createIdentity(ctx, identity, token, createCaller)
 }
