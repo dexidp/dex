@@ -157,7 +157,7 @@ func TestConnectorAPIUpdateAndDeleteCloseCachedLifecycle(t *testing.T) {
 		conns := connectors.NewCache(ctx, s, func(storage.Connector) (connector.Connector, error) {
 			return nil, errors.New("unexpected resolve")
 		})
-		apiServer := NewAPI(s, logger, "test", conns, nil, nil)
+		apiServer := NewAPI(s, logger, "test", conns, nil, nil, nil)
 		if err := s.CreateConnector(ctx, storage.Connector{
 			ID: connID, Type: "mock", Name: "Mock", ResourceVersion: "1",
 		}); err != nil {
