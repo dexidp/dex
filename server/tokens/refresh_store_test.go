@@ -147,7 +147,7 @@ func seedRefreshToken(t *testing.T, store storage.Storage, lastUsed time.Time) {
 	ctx := context.Background()
 	require.NoError(t, store.CreateRefresh(ctx, storage.RefreshToken{
 		ID: "r1", Token: "t1", ObsoleteToken: "t0", ClientID: "client-1", ConnectorID: "mock",
-		Claims: storage.Claims{UserID: "u1", Username: "alice"}, CreatedAt: lastUsed, LastUsed: lastUsed,
+		Claims: storage.Claims{UserID: "u1", Username: "alice", Groups: []string{"kept", "removed"}}, CreatedAt: lastUsed, LastUsed: lastUsed,
 	}))
 	require.NoError(t, store.CreateOfflineSessions(ctx, storage.OfflineSessions{
 		UserID: "u1", ConnID: "mock",
@@ -509,7 +509,7 @@ func TestRefreshStoreRotateReuseWindowSkipsConnector(t *testing.T) {
 	var resolves atomic.Int32
 	fresh := func(context.Context) (connector.Identity, error) {
 		resolves.Add(1)
-		return connector.Identity{UserID: "u1", Username: "bob", ConnectorData: []byte("cd")}, nil
+		return connector.Identity{UserID: "u1", Username: "bob", Groups: []string{"kept"}, ConnectorData: []byte("cd")}, nil
 	}
 
 	stored, err := store.GetRefresh(ctx, "r1")
@@ -522,19 +522,61 @@ func TestRefreshStoreRotateReuseWindowSkipsConnector(t *testing.T) {
 	require.NoError(t, internal.Unmarshal(raw, &rotated))
 
 	// Within the window the obsolete token redeems the rotated one without
-	// consulting the connector, so the retry works even if the user is gone.
+	// consulting the connector, so the retry works even if the user is gone,
+	// while still returning the refreshed claims rather than the pre-rotation snapshot.
 	now = now.Add(time.Second)
-	retried, _, err := rt.Rotate(ctx, &stored, req, strategy, fresh)
+	retried, retriedIdent, err := rt.Rotate(ctx, &stored, req, strategy, fresh)
 	require.NoError(t, err)
 	var redeemed internal.RefreshToken
 	require.NoError(t, internal.Unmarshal(retried, &redeemed))
 	require.Equal(t, rotated.Token, redeemed.Token, "obsolete token did not redeem the rotated one")
+	require.Equal(t, "bob", retriedIdent.Username, "reused refresh must return the refreshed username")
+	require.Equal(t, []string{"kept"}, retriedIdent.Groups, "reused refresh must return the refreshed groups")
 	require.Equal(t, int32(1), resolves.Load())
 
 	// The refreshed identity's connector data lands on the offline session.
 	sess, err := store.GetOfflineSessions(ctx, "u1", "mock")
 	require.NoError(t, err)
 	require.Equal(t, []byte("cd"), sess.ConnectorData)
+}
+
+func TestRefreshStoreRotateDisabledRotationReuseReturnsRefreshedClaims(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	clock := func() time.Time { return now }
+
+	store := memory.New(slog.New(slog.DiscardHandler))
+	rt := NewRefreshStore(store, clock, slog.New(slog.DiscardHandler))
+	seedRefreshToken(t, store, now.Add(-31*time.Second))
+	strategy := NewRefreshStrategy(false, 0, 0, 30*time.Second, clock)
+
+	var resolves atomic.Int32
+	fresh := func(context.Context) (connector.Identity, error) {
+		resolves.Add(1)
+		return connector.Identity{UserID: "u1", Username: "bob", Groups: []string{"kept"}}, nil
+	}
+
+	// Both calls receive the pre-refresh snapshot, simulating a concurrent
+	// request that read the token before the first refresh finalized.
+	stored, err := store.GetRefresh(ctx, "r1")
+	require.NoError(t, err)
+	req := &internal.RefreshToken{RefreshId: "r1", Token: "t1"}
+
+	_, firstIdent, err := rt.Rotate(ctx, &stored, req, strategy, fresh)
+	require.NoError(t, err)
+	require.Equal(t, "bob", firstIdent.Username)
+	require.Equal(t, []string{"kept"}, firstIdent.Groups)
+
+	now = now.Add(time.Second)
+	raw, reusedIdent, err := rt.Rotate(ctx, &stored, req, strategy, fresh)
+	require.NoError(t, err)
+
+	var tok internal.RefreshToken
+	require.NoError(t, internal.Unmarshal(raw, &tok))
+	require.Equal(t, "t1", tok.Token)
+	require.Equal(t, "bob", reusedIdent.Username, "reused refresh must return the refreshed username")
+	require.Equal(t, []string{"kept"}, reusedIdent.Groups, "reused refresh must return the refreshed groups")
+	require.Equal(t, int32(1), resolves.Load())
 }
 
 func TestRefreshStoreRotateDisabledRotationRefreshesClaims(t *testing.T) {

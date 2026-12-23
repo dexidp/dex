@@ -69,7 +69,8 @@ type Config struct {
 	AuthRequestsValidFor   time.Duration // Defaults to 24 hours
 	DeviceRequestsValidFor time.Duration // Defaults to 5 minutes
 
-	// Refresh token expiration settings
+	// Refresh token expiration settings. Also the ceiling that per-connector
+	// expiry overrides may not loosen.
 	RefreshTokenPolicy *tokens.RefreshStrategy
 
 	// If set, the server will use this connector to handle password grants
@@ -129,7 +130,8 @@ type WebConfig struct {
 	// Note: this is experimental. Might get removed without notice!
 	WebFS fs.FS
 
-	// Defaults to "( issuer URL )/theme/logo.png"
+	// Defaults to "( issuer URL )/theme/logo.svg", or to
+	// "( issuer URL )/theme/logo.png" if the theme has no logo.svg.
 	LogoURL string
 
 	// Defaults to "dex"

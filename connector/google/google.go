@@ -22,6 +22,7 @@ import (
 
 	"github.com/dexidp/dex/connector"
 	pkg_groups "github.com/dexidp/dex/pkg/groups"
+	"github.com/dexidp/dex/pkg/httpclient"
 )
 
 const (
@@ -55,7 +56,9 @@ type Config struct {
 
 	// Required if ServiceAccountFilePath
 	// The map workspace domain to email of a GSuite super user which the service account will impersonate
-	// when listing groups
+	// when listing groups. An empty email disables impersonation: the service account then calls the
+	// Directory API as itself and needs an admin role (e.g. Groups Reader) assigned in the Workspace.
+	// In that mode only groups from the user's own domain are returned.
 	DomainToAdminEmail map[string]string
 
 	// If this field is true, fetch direct group membership and transitive group membership
@@ -77,7 +80,15 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 
 		c.DomainToAdminEmail[wildcardDomainToAdminEmail] = c.AdminEmail
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+
+	httpClient, err := httpclient.NewHTTPClient(nil, false)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create HTTP client: %v", err)
+	}
+
+	bgctx, cancel := context.WithCancel(context.Background())
+	// The provider keeps this client for fetching the signing keys too.
+	ctx := context.WithValue(bgctx, oauth2.HTTPClient, httpClient)
 
 	provider, err := oidc.NewProvider(ctx, issuerURL)
 	if err != nil {
@@ -94,8 +105,8 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 
 	adminSrv := make(map[string]*admin.Service)
 
-	// We know impersonation is required when using a service account credential
-	// TODO: or is it?
+	// A service account credential needs domainToAdminEmail to know which domains to serve.
+	// An empty admin email for a domain makes the service account call the API as itself.
 	if len(c.DomainToAdminEmail) == 0 && c.ServiceAccountFilePath != "" {
 		cancel()
 		return nil, fmt.Errorf("directory service requires the domainToAdminEmail option to be configured")
@@ -103,7 +114,7 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 
 	if (len(c.DomainToAdminEmail) > 0) || slices.Contains(scopes, "groups") {
 		for domain, adminEmail := range c.DomainToAdminEmail {
-			srv, err := createDirectoryService(c.ServiceAccountFilePath, adminEmail, logger)
+			srv, err := createDirectoryService(httpClient, c.ServiceAccountFilePath, adminEmail, logger)
 			if err != nil {
 				cancel()
 				return nil, fmt.Errorf("could not create directory service: %v", err)
@@ -131,6 +142,7 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 		verifier: provider.Verifier(
 			&oidc.Config{ClientID: clientID},
 		),
+		httpClient:                     httpClient,
 		logger:                         logger,
 		cancel:                         cancel,
 		hostedDomains:                  c.HostedDomains,
@@ -152,6 +164,7 @@ type googleConnector struct {
 	redirectURI                    string
 	oauth2Config                   *oauth2.Config
 	verifier                       *oidc.IDTokenVerifier
+	httpClient                     *http.Client
 	cancel                         context.CancelFunc
 	logger                         *slog.Logger
 	hostedDomains                  []string
@@ -189,32 +202,25 @@ func (c *googleConnector) LoginURL(s connector.Scopes, callbackURL, state string
 	return c.oauth2Config.AuthCodeURL(state, opts...), nil, nil
 }
 
-type oauth2Error struct {
-	error            string
-	errorDescription string
-}
-
-func (e *oauth2Error) Error() string {
-	if e.errorDescription == "" {
-		return e.error
-	}
-	return e.error + ": " + e.errorDescription
-}
-
 func (c *googleConnector) HandleCallback(s connector.Scopes, connData []byte, r *http.Request) (identity connector.Identity, err error) {
 	q := r.URL.Query()
 	if errType := q.Get("error"); errType != "" {
-		return identity, &oauth2Error{errType, q.Get("error_description")}
-	}
-	token, err := c.oauth2Config.Exchange(r.Context(), q.Get("code"))
-	if err != nil {
-		return identity, fmt.Errorf("google: failed to get token: %v", err)
+		return identity, connector.CallbackError(errType, q.Get("error_description"))
 	}
 
-	return c.createIdentity(r.Context(), identity, s, token)
+	ctx := context.WithValue(r.Context(), oauth2.HTTPClient, c.httpClient)
+
+	token, err := c.oauth2Config.Exchange(ctx, q.Get("code"))
+	if err != nil {
+		return identity, connector.ExchangeError("google", err)
+	}
+
+	return c.createIdentity(ctx, identity, s, token)
 }
 
 func (c *googleConnector) Refresh(ctx context.Context, s connector.Scopes, identity connector.Identity) (connector.Identity, error) {
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, c.httpClient)
+
 	t := &oauth2.Token{
 		RefreshToken: string(identity.ConnectorData),
 		Expiry:       time.Now().Add(-time.Hour),
@@ -281,7 +287,7 @@ func (c *googleConnector) createIdentity(ctx context.Context, identity connector
 		if len(c.groups) > 0 {
 			groups = pkg_groups.Filter(groups, c.groups)
 			if len(groups) == 0 {
-				return identity, fmt.Errorf("google: user %q is not in any of the required groups", claims.Username)
+				return identity, fmt.Errorf("google: %w", &connector.UserNotInRequiredGroupsError{UserID: claims.Email, Groups: c.groups})
 			}
 		}
 	}
@@ -304,14 +310,26 @@ func (c *googleConnector) getGroups(email string, fetchTransitiveGroupMembership
 	var err error
 	groupsList := &admin.Groups{}
 	domain := c.extractDomainFromEmail(email)
-	adminSrv, err := c.findAdminService(domain)
+	adminSrv, adminEmail, err := c.findAdminService(domain)
 	if err != nil {
 		return nil, err
 	}
 
+	// Without an impersonated admin the Directory API cannot infer the
+	// domain from the caller, so it has to be passed explicitly. This also
+	// limits the result to groups of that domain.
+	restrictToDomain := adminEmail == "" && domain != wildcardDomainToAdminEmail
+	if restrictToDomain {
+		c.logger.Debug("no admin to impersonate, listing groups of the member's domain only; groups from other domains are skipped",
+			"member", email, "domain", domain)
+	}
+
 	for {
-		groupsList, err = adminSrv.Groups.List().
-			UserKey(email).PageToken(groupsList.NextPageToken).Do()
+		call := adminSrv.Groups.List().UserKey(email).PageToken(groupsList.NextPageToken)
+		if restrictToDomain {
+			call = call.Domain(domain)
+		}
+		groupsList, err = call.Do()
 		if err != nil {
 			return nil, fmt.Errorf("could not list groups: %v", err)
 		}
@@ -346,18 +364,22 @@ func (c *googleConnector) getGroups(email string, fetchTransitiveGroupMembership
 	return userGroups, nil
 }
 
-func (c *googleConnector) findAdminService(domain string) (*admin.Service, error) {
-	adminSrv, ok := c.adminSrv[domain]
+// findAdminService returns the admin service for the domain, falling back to
+// the wildcard one, together with the admin email it impersonates (empty if none).
+func (c *googleConnector) findAdminService(domain string) (*admin.Service, string, error) {
+	key := domain
+	adminSrv, ok := c.adminSrv[key]
 	if !ok {
-		adminSrv, ok = c.adminSrv[wildcardDomainToAdminEmail]
-		c.logger.Debug("using wildcard admin email to fetch groups", "admin_email", c.domainToAdminEmail[wildcardDomainToAdminEmail])
+		key = wildcardDomainToAdminEmail
+		adminSrv, ok = c.adminSrv[key]
+		c.logger.Debug("using wildcard admin email to fetch groups", "admin_email", c.domainToAdminEmail[key])
 	}
 
 	if !ok {
-		return nil, fmt.Errorf("unable to find super admin email, domainToAdminEmail for domain: %s not set, %s is also empty", domain, wildcardDomainToAdminEmail)
+		return nil, "", fmt.Errorf("unable to find super admin email, domainToAdminEmail for domain: %s not set, %s is also empty", domain, wildcardDomainToAdminEmail)
 	}
 
-	return adminSrv, nil
+	return adminSrv, c.domainToAdminEmail[key], nil
 }
 
 // extracts the domain name from an email input. If the email is valid, it returns the domain name after the "@" symbol.
@@ -432,11 +454,11 @@ func createServiceWithMetadataServer(ctx context.Context, adminEmail string, log
 
 // createDirectoryService sets up super user impersonation and creates an admin client for calling
 // the google admin api. If no serviceAccountFilePath is defined, the application default credential
-// is used.
-func createDirectoryService(serviceAccountFilePath, email string, logger *slog.Logger) (service *admin.Service, err error) {
+// is used. Both the token requests and the Directory API calls go through httpClient.
+func createDirectoryService(httpClient *http.Client, serviceAccountFilePath, email string, logger *slog.Logger) (service *admin.Service, err error) {
 	var jsonCredentials []byte
 
-	ctx := context.Background()
+	ctx := context.WithValue(context.Background(), oauth2.HTTPClient, httpClient)
 	if serviceAccountFilePath == "" {
 		logger.Warn("the application default credential is used since the service account file path is not used")
 		jsonCredentials, service, err = getCredentialsFromDefault(ctx, email, logger)

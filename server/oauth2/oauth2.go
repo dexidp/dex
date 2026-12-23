@@ -1,7 +1,7 @@
 package oauth2
 
 // Error codes returned in OAuth2/OIDC error responses (RFC 6749 §5.2, the OIDC
-// Core spec, and RFC 7662 for token introspection).
+// Core spec, RFC 6750 for bearer token use, and RFC 7662 for token introspection).
 const (
 	InvalidRequest          = "invalid_request"
 	UnauthorizedClient      = "unauthorized_client"
@@ -16,6 +16,7 @@ const (
 	InvalidClient           = "invalid_client"
 	InvalidTarget           = "invalid_target"
 	InactiveToken           = "inactive_token"
+	InvalidToken            = "invalid_token"
 	LoginRequired           = "login_required"
 	InteractionRequired     = "interaction_required"
 	ConsentRequired         = "consent_required"
