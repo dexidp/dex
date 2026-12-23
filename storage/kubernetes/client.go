@@ -68,6 +68,7 @@ type client struct {
 	// CRD handling behavior controls how missing Custom Resource Definitions are handled:
 	// - "ensure": Attempt to create all missing CRDs. Fails if any CRD creation fails. (default)
 	// - "check": Fail if any CRDs are missing, with error "storage is not initialized, CRDs are not created"
+	// - "skip": Bypass all CRD detection and creation
 	crdHandling string
 
 	// This is called once the client's Close method is called to signal goroutines,
@@ -382,10 +383,6 @@ func defaultTLSConfig() *tls.Config {
 		// Causes servers to use Go's default ciphersuite preferences,
 		// which are tuned to avoid attacks. Does nothing on clients.
 		PreferServerCipherSuites: true,
-		// Only use curves which have constant-time implementations
-		CurvePreferences: []tls.CurveID{
-			tls.CurveP256,
-		},
 	}
 }
 

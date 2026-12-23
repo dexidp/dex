@@ -61,6 +61,8 @@ func (h *Handler) writeResponse(w http.ResponseWriter, r *http.Request, authReq 
 		}
 	}
 
+	// "state" is returned only if the client sent one (RFC 6749 sections
+	// 4.1.2 and 4.2.2). A client that sent none rejects an empty one.
 	if resp.implicitOrHybrid {
 		v := url.Values{}
 		if resp.accessToken != "" {
@@ -75,7 +77,9 @@ func (h *Handler) writeResponse(w http.ResponseWriter, r *http.Request, authReq 
 				v.Set("expires_in", strconv.Itoa(int(resp.idTokenExpiry.Sub(h.Now()).Seconds())))
 			}
 		}
-		v.Set("state", authReq.State)
+		if authReq.State != "" {
+			v.Set("state", authReq.State)
+		}
 		if resp.idToken != "" {
 			v.Set("id_token", resp.idToken)
 		}
@@ -107,7 +111,9 @@ func (h *Handler) writeResponse(w http.ResponseWriter, r *http.Request, authReq 
 		//
 		q := u.Query()
 		q.Set("code", resp.code.ID)
-		q.Set("state", authReq.State)
+		if authReq.State != "" {
+			q.Set("state", authReq.State)
+		}
 		u.RawQuery = q.Encode()
 	}
 

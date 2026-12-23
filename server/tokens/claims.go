@@ -2,40 +2,49 @@ package tokens
 
 import (
 	"crypto/sha256"
+	"crypto/sha3"
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"hash"
-	"io"
 
 	jose "github.com/go-jose/go-jose/v4"
 
 	"github.com/dexidp/dex/server/internal"
 )
 
-var hashForSigAlg = map[jose.SignatureAlgorithm]func() hash.Hash{
-	jose.RS256: sha256.New,
-	jose.RS384: sha512.New384,
-	jose.RS512: sha512.New,
-	jose.ES256: sha256.New,
-	jose.ES384: sha512.New384,
-	jose.ES512: sha512.New,
+// digestForSigAlg maps signing algorithms to the digest used for at_hash and
+// c_hash, as specified by the OpenID Connect Token Hash Algorithm Implementer's
+// Guide 1.0: https://openid.net/specs/openid-connect-token-hash-algorithms-1_0.html
+var digestForSigAlg = map[jose.SignatureAlgorithm]func([]byte) []byte{
+	jose.RS256:   sha256Digest,
+	jose.RS384:   sha384Digest,
+	jose.RS512:   sha512Digest,
+	jose.ES256:   sha256Digest,
+	jose.ES384:   sha384Digest,
+	jose.ES512:   sha512Digest,
+	jose.MLDSA44: shake256Digest64,
+	jose.MLDSA65: shake256Digest64,
+	jose.MLDSA87: shake256Digest64,
 }
 
+func sha256Digest(b []byte) []byte { sum := sha256.Sum256(b); return sum[:] }
+func sha384Digest(b []byte) []byte { sum := sha512.Sum384(b); return sum[:] }
+func sha512Digest(b []byte) []byte { sum := sha512.Sum512(b); return sum[:] }
+
+// shake256Digest64 returns 64 bytes of SHAKE256 output, the fixed length the
+// guide specifies for the ML-DSA algorithms.
+func shake256Digest64(b []byte) []byte { return sha3.SumSHAKE256(b, 64) }
+
 // AccessTokenHash computes the at_hash/c_hash value for the given signing
-// algorithm: the left-most half of the hash of the token, base64url-encoded.
+// algorithm: the left-most half of the digest of the token, base64url-encoded.
 func AccessTokenHash(alg jose.SignatureAlgorithm, accessToken string) (string, error) {
-	newHash, ok := hashForSigAlg[alg]
+	digest, ok := digestForSigAlg[alg]
 	if !ok {
 		return "", fmt.Errorf("unsupported signature algorithm: %s", alg)
 	}
 
-	hashFunc := newHash()
-	if _, err := io.WriteString(hashFunc, accessToken); err != nil {
-		return "", fmt.Errorf("computing hash: %v", err)
-	}
-	sum := hashFunc.Sum(nil)
+	sum := digest([]byte(accessToken))
 	return base64.RawURLEncoding.EncodeToString(sum[:len(sum)/2]), nil
 }
 
