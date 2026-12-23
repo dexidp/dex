@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/google/uuid"
@@ -178,7 +179,7 @@ func (p *conn) Login(ctx context.Context, scopes connector.Scopes, username, pas
 	if err != nil {
 		return identity, false, err
 	}
-	// getUser returns no user and no error when Keystone does not answer 200.
+	// getUser returns no user and no error only on a 404 from Keystone.
 	if user == nil {
 		return identity, false, fmt.Errorf("keystone: failed to get user %q", tokenResp.Token.User.ID)
 	}
@@ -266,7 +267,7 @@ func (p *conn) checkIfUserExists(ctx context.Context, userID string, token strin
 
 func (p *conn) getUser(ctx context.Context, userID string, token string) (*userResponse, error) {
 	// https://developer.openstack.org/api-ref/identity/v3/#show-user-details
-	userURL := p.Host + "/v3/users/" + userID
+	userURL := p.Host + "/v3/users/" + url.PathEscape(userID)
 	req, err := http.NewRequest("GET", userURL, nil)
 	if err != nil {
 		return nil, err
@@ -280,8 +281,11 @@ func (p *conn) getUser(ctx context.Context, userID string, token string) (*userR
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != 200 {
-		return nil, err
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("keystone: unexpected HTTP status %d fetching user", resp.StatusCode)
 	}
 
 	data, err := io.ReadAll(resp.Body)
@@ -300,7 +304,7 @@ func (p *conn) getUser(ctx context.Context, userID string, token string) (*userR
 
 func (p *conn) getUserGroups(ctx context.Context, userID string, token string) ([]string, error) {
 	// https://developer.openstack.org/api-ref/identity/v3/#list-groups-to-which-a-user-belongs
-	groupsURL := p.Host + "/v3/users/" + userID + "/groups"
+	groupsURL := p.Host + "/v3/users/" + url.PathEscape(userID) + "/groups"
 	req, err := http.NewRequest("GET", groupsURL, nil)
 	if err != nil {
 		return nil, err
@@ -313,11 +317,16 @@ func (p *conn) getUserGroups(ctx context.Context, userID string, token string) (
 		return nil, err
 	}
 
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("keystone: unexpected HTTP status %d fetching user groups", resp.StatusCode)
+	}
+
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
 
 	groupsResp := new(groupsResponse)
 
