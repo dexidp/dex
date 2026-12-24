@@ -16,34 +16,24 @@ import (
 	"github.com/dexidp/dex/storage"
 )
 
-// offeredConnectors returns the connectors the login page offers to a client for a grant type.
-func (h *Handler) offeredConnectors(ctx context.Context, client storage.Client, grantType string) ([]storage.Connector, error) {
+// offeredConnectors returns the connectors the login page offers to a client for the requested grant types.
+func (h *Handler) offeredConnectors(ctx context.Context, client storage.Client, grantTypes []string) ([]storage.Connector, error) {
 	all, err := h.Storage.ListConnectors(ctx)
 	if err != nil {
 		return nil, err
 	}
 	offered := make([]storage.Connector, 0, len(all))
 	for _, c := range all {
-		if conns.GrantTypeAllowed(c.GrantTypes, grantType) {
+		if oauth2.GrantTypesAllowed(c.GrantTypes, grantTypes) {
 			offered = append(offered, c)
 		}
 	}
 	return conns.Filter(offered, client.AllowedConnectors), nil
 }
 
-// grantTypeFromAuthRequest determines the grant type from the authorization request parameters.
-func (h *Handler) grantTypeFromAuthRequest(r *http.Request) string {
-	redirectURI := r.Form.Get("redirect_uri")
-	if redirectURI == oauth2.DeviceCallbackURI || strings.HasSuffix(redirectURI, oauth2.DeviceCallbackURI) {
-		return oauth2.GrantTypeDeviceCode
-	}
-	responseType := r.Form.Get("response_type")
-	for _, rt := range strings.Fields(responseType) {
-		if rt == "token" || rt == "id_token" {
-			return oauth2.GrantTypeImplicit
-		}
-	}
-	return oauth2.GrantTypeAuthorizationCode
+// grantTypesFromAuthRequest identifies the grants used by the authorization request.
+func (h *Handler) grantTypesFromAuthRequest(r *http.Request) []string {
+	return oauth2.AuthorizationGrantTypes(h.IssuerURL.IsDeviceCallback(r.Form.Get("redirect_uri")), strings.Fields(r.Form.Get("response_type")))
 }
 
 // handleAuthorization handles the OAuth2 auth endpoint. It is both the entry and
@@ -75,7 +65,7 @@ func (h *Handler) handleAuthorization(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	connectors, err := h.offeredConnectors(ctx, client, h.grantTypeFromAuthRequest(r))
+	connectors, err := h.offeredConnectors(ctx, client, h.grantTypesFromAuthRequest(r))
 	if err != nil {
 		h.Logger.ErrorContext(r.Context(), "failed to get list of connectors", "err", err)
 		h.renderError(r, w, http.StatusInternalServerError, "Failed to retrieve connector list.")

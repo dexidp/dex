@@ -231,6 +231,10 @@ func (h *Handler) dispatch(w http.ResponseWriter, r *http.Request, grantType str
 		if !ok {
 			return true
 		}
+		if !client.AllowsGrantType(grantType) {
+			h.writeError(w, r, &oauth2.Error{Type: oauth2.UnauthorizedClient, Description: "Grant type is not allowed for this client.", Status: http.StatusBadRequest})
+			return true
+		}
 	}
 
 	// 2. Validate the requested scopes.
@@ -330,7 +334,7 @@ func (h *Handler) resolveConnector(ctx context.Context, connID string, client st
 		h.Logger.ErrorContext(ctx, "failed to get connector", "connector_id", connID, "err", err)
 		return connectors.Connector{}, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Requested connector does not exist.", Status: http.StatusBadRequest}
 	}
-	if !connectors.GrantTypeAllowed(conn.GrantTypes, grantType) {
+	if !oauth2.GrantTypeAllowed(conn.GrantTypes, grantType) {
 		h.Logger.ErrorContext(ctx, "connector does not allow grant", "connector_id", connID, "grant_type", grantType)
 		return connectors.Connector{}, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Requested connector does not support this grant type.", Status: http.StatusBadRequest}
 	}
@@ -376,13 +380,17 @@ func issueTokens(ctx context.Context, logger *slog.Logger, issuer *tokens.Issuer
 }
 
 // shouldIssueRefreshToken reports whether a refresh token should be issued: the
-// connector supports refresh, the connector permits the refresh_token grant, and
-// offline_access was requested. A refresh token is never mandatory (RFC 6749 §1.5).
-func shouldIssueRefreshToken(conn connectors.Connector, scopes []string) bool {
+// connector supports refresh, the connector and the client both permit the
+// refresh_token grant, and offline_access was requested. A refresh token is never
+// mandatory (RFC 6749 §1.5).
+func shouldIssueRefreshToken(conn connectors.Connector, client storage.Client, scopes []string) bool {
 	if _, ok := conn.Connector.(connector.RefreshConnector); !ok {
 		return false
 	}
-	if !connectors.GrantTypeAllowed(conn.GrantTypes, oauth2.GrantTypeRefreshToken) {
+	if !oauth2.GrantTypeAllowed(conn.GrantTypes, oauth2.GrantTypeRefreshToken) {
+		return false
+	}
+	if !client.AllowsGrantType(oauth2.GrantTypeRefreshToken) {
 		return false
 	}
 	return slices.Contains(scopes, tokens.ScopeOfflineAccess)

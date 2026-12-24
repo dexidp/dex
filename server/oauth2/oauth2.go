@@ -1,5 +1,9 @@
 package oauth2
 
+import (
+	"slices"
+)
+
 // Error codes returned in OAuth2/OIDC error responses (RFC 6749 §5.2, the OIDC
 // Core spec, RFC 6750 for bearer token use, and RFC 7662 for token introspection).
 const (
@@ -32,6 +36,50 @@ const (
 	GrantTypeTokenExchange     = "urn:ietf:params:oauth:grant-type:token-exchange"
 	GrantTypeClientCredentials = "client_credentials"
 )
+
+// ClientGrantTypes are the grant types a client's grantTypes may list.
+var ClientGrantTypes = map[string]bool{
+	GrantTypeAuthorizationCode: true,
+	GrantTypeRefreshToken:      true,
+	GrantTypeImplicit:          true,
+	GrantTypePassword:          true,
+	GrantTypeDeviceCode:        true,
+	GrantTypeTokenExchange:     true,
+	GrantTypeClientCredentials: true,
+}
+
+// GrantTypeAllowed treats an empty restriction as unrestricted.
+func GrantTypeAllowed(configured []string, grantType string) bool {
+	return len(configured) == 0 || slices.Contains(configured, grantType)
+}
+
+// AuthorizationGrantTypes identifies the grants used by an authorization response
+// (OpenID Connect Dynamic Client Registration 1.0 §2). On Dex's device callback the
+// code is redeemed by the device grant instead of the authorization code grant.
+func AuthorizationGrantTypes(deviceCallback bool, responseTypes []string) []string {
+	grants := []string{}
+	if slices.Contains(responseTypes, ResponseTypeCode) {
+		if deviceCallback {
+			grants = append(grants, GrantTypeDeviceCode)
+		} else {
+			grants = append(grants, GrantTypeAuthorizationCode)
+		}
+	}
+	if slices.Contains(responseTypes, ResponseTypeToken) || slices.Contains(responseTypes, ResponseTypeIDToken) {
+		grants = append(grants, GrantTypeImplicit)
+	}
+	return grants
+}
+
+// GrantTypesAllowed requires every requested grant to be permitted.
+func GrantTypesAllowed(configured, requested []string) bool {
+	for _, grantType := range requested {
+		if !GrantTypeAllowed(configured, grantType) {
+			return false
+		}
+	}
+	return true
+}
 
 // Token-exchange token types (RFC 8693 §3).
 const (
