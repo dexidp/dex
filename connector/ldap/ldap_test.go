@@ -7,6 +7,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/go-ldap/ldap/v3"
 	"github.com/kylelemons/godebug/pretty"
 
 	"github.com/dexidp/dex/connector"
@@ -559,6 +560,57 @@ func TestUsernamePrompt(t *testing.T) {
 				t.Errorf("expected %v, got %v", d.expected, actual)
 			}
 		})
+	}
+}
+
+func TestDefaultPort(t *testing.T) {
+	tests := []struct {
+		name string
+		conf Config
+		want string
+	}{
+		{name: "ldaps", want: "ldap.example.com:636"},
+		{name: "insecure", conf: Config{InsecureNoSSL: true}, want: "ldap.example.com:389"},
+		{name: "starttls", conf: Config{StartTLS: true}, want: "ldap.example.com:389"},
+		{name: "explicit port", conf: Config{Host: "ldap.example.com:1389", StartTLS: true}, want: "ldap.example.com:1389"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := tt.conf
+			if c.Host == "" {
+				c.Host = "ldap.example.com"
+			}
+			c.UserSearch.BaseDN = "ou=People,dc=example,dc=org"
+			c.UserSearch.Username = UsernameAttributes{"uid"}
+
+			conn, err := c.openConnector(slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if conn.Host != tt.want {
+				t.Errorf("got host %q, want %q", conn.Host, tt.want)
+			}
+		})
+	}
+}
+
+func TestGetAttrsIgnoresNameCase(t *testing.T) {
+	c := &ldapConnector{logger: slog.New(slog.DiscardHandler)}
+	entry := *ldap.NewEntry("cn=jane,dc=example,dc=org", map[string][]string{
+		"sAMAccountName": {"jane"},
+	})
+
+	for name, want := range map[string]string{
+		"sAMAccountName": "jane",
+		"samaccountname": "jane",
+		"dn":             "cn=jane,dc=example,dc=org",
+		"DN":             "cn=jane,dc=example,dc=org",
+		"mail":           "",
+	} {
+		if got := c.getAttr(entry, name); got != want {
+			t.Errorf("getAttr(%q) = %q, want %q", name, got, want)
+		}
 	}
 }
 

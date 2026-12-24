@@ -48,7 +48,8 @@ type Introspection struct {
 
 	// Integer timestamp, measured in the number of seconds
 	// since January 1 1970 UTC, indicating when this token will expire.
-	Expiry int64 `json:"exp"`
+	// Omitted for refresh tokens that have no absolute lifetime.
+	Expiry int64 `json:"exp,omitempty"`
 
 	// Integer timestamp, measured in the number of seconds
 	// since January 1 1970 UTC, indicating when this token was
@@ -164,11 +165,11 @@ func newIntrospectBadRequestError(desc string) *introspectionError {
 // Handler serves the OAuth2 token introspection endpoint. It validates refresh
 // tokens with tokens.LookupRefreshToken, the same lookup the refresh grant uses.
 type Handler struct {
-	Issuer        string
-	Signer        signer.Signer
-	Storage       storage.Storage
-	Logger        *slog.Logger
-	RefreshPolicy *tokens.RefreshStrategy
+	Issuer       string
+	Signer       signer.Signer
+	Storage      storage.Storage
+	Logger       *slog.Logger
+	ExpiryPolicy *tokens.ExpiryPolicy
 
 	// Sessions resolves whether the browser session a token was issued under is
 	// still alive. Nil when sessions are disabled, in which case no token carries
@@ -182,11 +183,12 @@ func (h *Handler) Mount(m router.Mux) {
 }
 
 func (h *Handler) guessTokenType(ctx context.Context, token string) (TokenTypeEnum, error) {
-	// We skip every checks, we only want to know if it's a valid JWT
+	// go-oidc checks the algorithm even when we skip signature verification.
 	verifierConfig := oidc.Config{
-		SkipClientIDCheck: true,
-		SkipExpiryCheck:   true,
-		SkipIssuerCheck:   true,
+		SupportedSigningAlgs: signer.SupportedSigningAlgs(),
+		SkipClientIDCheck:    true,
+		SkipExpiryCheck:      true,
+		SkipIssuerCheck:      true,
 
 		// We skip signature checks to avoid database calls;
 		InsecureSkipSignatureCheck: true,
@@ -242,7 +244,7 @@ func (h *Handler) introspectRefreshToken(ctx context.Context, token string) (*In
 		rToken = &internal.RefreshToken{RefreshId: token, Token: ""}
 	}
 
-	refresh, err := tokens.LookupRefreshToken(ctx, h.Storage, h.RefreshPolicy, h.Logger, nil, rToken)
+	refresh, err := tokens.LookupRefreshToken(ctx, h.Storage, h.ExpiryPolicy, h.Logger, nil, rToken)
 	if err != nil {
 		// A rejected token (unknown, revoked or expired) is reported as inactive;
 		// only an infrastructure failure is a server error.
@@ -259,6 +261,13 @@ func (h *Handler) introspectRefreshToken(ctx context.Context, token string) (*In
 	if sErr != nil {
 		h.Logger.ErrorContext(ctx, "failed to marshal offline session ID", "err", sErr)
 		return nil, newIntrospectInternalServerError()
+	}
+
+	// Without an absolute lifetime a refresh token never expires on a fixed date,
+	// so exp is left out rather than reported as the issue time.
+	var expiry int64
+	if lifetime := h.ExpiryPolicy.RefreshStrategy(refresh.ConnectorID).AbsoluteLifetime(); lifetime > 0 {
+		expiry = refresh.CreatedAt.Add(lifetime).Unix()
 	}
 
 	client, err := h.Storage.GetClient(ctx, refresh.ClientID)
@@ -304,7 +313,7 @@ func (h *Handler) introspectRefreshToken(ctx context.Context, token string) (*In
 		ClientID:  refresh.ClientID,
 		IssuedAt:  refresh.CreatedAt.Unix(),
 		NotBefore: refresh.CreatedAt.Unix(),
-		Expiry:    refresh.CreatedAt.Add(h.RefreshPolicy.AbsoluteLifetime()).Unix(),
+		Expiry:    expiry,
 		Subject:   subjectString,
 		Username:  refresh.Claims.PreferredUsername,
 		// Refresh-token introspection does not resolve scopes, so the audience is
@@ -348,7 +357,10 @@ func (h *Handler) sessionAlive(ctx context.Context, client storage.Client, sessi
 }
 
 func (h *Handler) introspectAccessToken(ctx context.Context, token string) (*Introspection, error) {
-	verifier := oidc.NewVerifier(h.Issuer, &signer.KeySet{Signer: h.Signer}, &oidc.Config{SkipClientIDCheck: true})
+	verifier := oidc.NewVerifier(h.Issuer, &signer.KeySet{Signer: h.Signer, AcceptAccessTokens: true}, &oidc.Config{
+		SupportedSigningAlgs: signer.SupportedSigningAlgs(),
+		SkipClientIDCheck:    true,
+	})
 	idToken, err := verifier.Verify(ctx, token)
 	if err != nil {
 		return nil, newIntrospectInactiveTokenError()
@@ -368,6 +380,10 @@ func (h *Handler) introspectAccessToken(ctx context.Context, token string) (*Int
 
 	client, err := h.Storage.GetClient(ctx, clientID)
 	if err != nil {
+		// A token whose client has been deleted no longer resolves on this
+		// server, so RFC 7662 §2.2 wants it reported as inactive rather than as
+		// a server error. This mirrors how the refresh-token path treats a
+		// missing token. Any other storage failure is a real server error.
 		if errors.Is(err, storage.ErrNotFound) {
 			return nil, newIntrospectInactiveTokenError()
 		}

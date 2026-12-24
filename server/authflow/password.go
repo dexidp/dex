@@ -27,12 +27,17 @@ func (h *Handler) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 	authReq, err := h.Storage.GetAuthRequest(ctx, authID)
 	if err != nil {
 		if err == storage.ErrNotFound {
-			h.Logger.ErrorContext(r.Context(), "invalid 'state' parameter provided", "err", err)
-			h.renderError(r, w, http.StatusBadRequest, "Requested resource does not exist.")
+			h.renderLoginExpired(r, w)
 			return
 		}
 		h.Logger.ErrorContext(r.Context(), "failed to get auth request", "err", err)
 		h.renderError(r, w, http.StatusInternalServerError, "Database error.")
+		return
+	}
+	// Refuse an expired auth request before checking the credentials, not after
+	// them in writeResponse.
+	if h.Now().After(authReq.Expiry) {
+		h.renderLoginExpired(r, w)
 		return
 	}
 
@@ -92,7 +97,9 @@ func (h *Handler) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if err := h.Templates.Password(r, w, r.URL.String(), "", usernamePrompt(pwConn), false, backLink, rememberMe); err != nil {
+		// Prefill the username from the OIDC login_hint the login handler forwarded
+		// (a hint only — the field stays editable).
+		if err := h.Templates.Password(r, w, r.URL.String(), r.URL.Query().Get("login_hint"), usernamePrompt(pwConn), false, backLink, rememberMe); err != nil {
 			h.Logger.ErrorContext(r.Context(), "server template error", "err", err)
 		}
 	case http.MethodPost:
@@ -121,7 +128,7 @@ func (h *Handler) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 		}
 
 		rememberMe := r.FormValue("remember_me") == "on"
-		if err := h.Sessions.CreateOrUpdateAuthSession(ctx, r, w, authReq, rememberMe); err != nil {
+		if err := h.Sessions.CreateOrUpdateAuthSession(ctx, r, w, h.sessionAuthRequest(ctx, authReq, conn.Connector), rememberMe); err != nil {
 			h.Logger.ErrorContext(ctx, "failed to create/update auth session", "err", err)
 		}
 

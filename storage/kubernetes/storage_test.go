@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -87,6 +88,54 @@ func (s *StorageTestSuite) TestStorage() {
 	conformance.RunTests(s.T(), newStorage)
 	conformance.RunConcurrencyTests(s.T(), newStorage)
 	conformance.RunTransactionTests(s.T(), newStorage)
+}
+
+// No object can be named after an invalid name, so looking one up or deleting
+// it finds nothing, without asking the API server.
+func TestInvalidNameNotFound(t *testing.T) {
+	c := &client{baseURL: "https://k8s.example.com", apiVersion: "foo/v1", namespace: "default"}
+
+	var v struct{}
+	for _, name := range []string{"Not A Name", "a/b", strings.Repeat("a", kubeResourceMaxLen+1)} {
+		require.ErrorIs(t, c.get(resourceRefreshToken, name, &v), storage.ErrNotFound, name)
+		require.ErrorIs(t, c.delete(resourceRefreshToken, name), storage.ErrNotFound, name)
+	}
+
+	// An empty ID, e.g. from a token that decodes without one, would list the collection.
+	_, err := c.GetRefresh(t.Context(), "")
+	require.ErrorIs(t, err, storage.ErrNotFound)
+}
+
+// The storage health check passes while the API server throttles the requests
+// of Dex, and fails on any other error status.
+func TestHealthCheckThrottled(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		wantErr bool
+	}{
+		{name: "throttled", status: http.StatusTooManyRequests},
+		{name: "server error", status: http.StatusInternalServerError, wantErr: true},
+		{name: "forbidden", status: http.StatusForbidden, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.status)
+			}))
+			t.Cleanup(server.Close)
+			cli := &client{client: server.Client(), baseURL: server.URL, apiVersion: "dex.coreos.com/v1", namespace: "default"}
+
+			details, err := storage.NewCustomHealthCheckFunc(cli, time.Now)(t.Context())
+			if tt.wantErr {
+				require.Error(t, err)
+				require.Nil(t, details)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, details)
+		})
+	}
 }
 
 func TestURLFor(t *testing.T) {
@@ -234,6 +283,23 @@ func TestUpdateKeys(t *testing.T) {
 	}
 }
 
+func TestRegisterCustomResourcesSkip(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request to server: %s %s", r.Method, r.URL)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer s.Close()
+
+	cli := &client{
+		client:      &http.Client{},
+		baseURL:     s.URL,
+		logger:      slog.New(slog.DiscardHandler),
+		crdHandling: crdHandlingSkip,
+	}
+
+	require.True(t, cli.registerCustomResources())
+}
+
 func newStatusCodesResponseTestClient(getResponseCode, actionResponseCode int) *client {
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
@@ -292,6 +358,82 @@ func TestRetryOnConflict(t *testing.T) {
 			}
 		})
 	}
+}
+
+// versionedObject simulates an object of the Kubernetes API that writers update
+// with optimistic concurrency: a write based on a stale version conflicts.
+type versionedObject struct {
+	mu      sync.Mutex
+	version int
+	latency time.Duration
+}
+
+func (o *versionedObject) read() int {
+	time.Sleep(o.latency)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.version
+}
+
+func (o *versionedObject) write(version int) error {
+	time.Sleep(o.latency)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if version != o.version {
+		return &httpErr{status: http.StatusConflict}
+	}
+	o.version++
+	return nil
+}
+
+// TestRetryOnConflictConcurrentWriters updates one object from several writers
+// at once, as parallel logins of one user update the same OfflineSessions. Each
+// request takes a few milliseconds, so the pauses between the retries must be of
+// the same order for every writer to get its turn.
+func TestRetryOnConflictConcurrentWriters(t *testing.T) {
+	const writers = 8
+	obj := &versionedObject{latency: 2 * time.Millisecond}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, writers)
+	for range writers {
+		wg.Go(func() {
+			errs <- retryOnConflict(t.Context(), func() error {
+				return obj.write(obj.read())
+			})
+		})
+	}
+	wg.Wait()
+	close(errs)
+
+	var failed int
+	for err := range errs {
+		if err != nil {
+			failed++
+		}
+	}
+	require.Zero(t, failed, "writers that gave up")
+	require.Equal(t, writers, obj.version)
+}
+
+func TestRetryOnConflictStops(t *testing.T) {
+	var calls int
+	err := retryOnConflict(t.Context(), func() error {
+		calls++
+		return &httpErr{status: http.StatusConflict}
+	})
+	require.ErrorContains(t, err, "maximum timeout reached while retrying a conflicted request")
+	require.Equal(t, len(conflictRetrySteps)+1, calls, "one try and one after each pause")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	calls = 0
+	err = retryOnConflict(ctx, func() error {
+		calls++
+		return &httpErr{status: http.StatusConflict}
+	})
+	require.Error(t, err)
+	require.Equal(t, 1, calls, "a canceled context stops the retries")
 }
 
 func TestRefreshTokenLock(t *testing.T) {

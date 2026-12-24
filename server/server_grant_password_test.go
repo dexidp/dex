@@ -69,10 +69,16 @@ func TestHandlePassword(t *testing.T) {
 				return rr
 			}
 
-			// Check unauthorized error
+			// Wrong resource owner credentials are an invalid grant (RFC 6749 §5.2).
 			{
 				rr := makeReq("test", "invalid")
-				require.Equal(t, 401, rr.Code)
+				require.Equal(t, http.StatusBadRequest, rr.Code)
+
+				var errResp struct {
+					Error string `json:"error"`
+				}
+				require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &errResp))
+				require.Equal(t, "invalid_grant", errResp.Error)
 			}
 
 			// Check that we received expected refresh token
@@ -181,6 +187,63 @@ func TestHandlePassword_LocalPasswordDBClaims(t *testing.T) {
 	require.False(t, claims.EmailVerified)
 	require.Equal(t, "user-public", claims.PreferredUsername)
 	require.Equal(t, []string{"team-a", "team-a/admins"}, claims.Groups)
+}
+
+// TestHandlePasswordLockedAccountDenied covers the review on #5168: the
+// password grant runs the same account-lock check the browser flow's finalize
+// step does, or a locked account could still mint tokens.
+func TestHandlePasswordLockedAccountDenied(t *testing.T) {
+	httpServer, s := newTestServer(t, func(c *Config) {
+		c.PasswordConnector = "local"
+		c.SessionConfig = testSessionConfig()
+	})
+	defer httpServer.Close()
+	seedLocalPasswordDB(t, s)
+
+	ctx := t.Context()
+	require.NoError(t, s.storage.CreateUserIdentity(ctx, storage.UserIdentity{
+		UserID:              "user-id",
+		ConnectorID:         "local",
+		Claims:              storage.Claims{UserID: "user-id", Email: "user@example.com"},
+		Consents:            map[string][]string{},
+		MFASecrets:          map[string]*storage.MFASecret{},
+		WebAuthnCredentials: map[string][]storage.WebAuthnCredential{},
+		CreatedAt:           time.Now(),
+		LastLogin:           time.Now(),
+		BlockedUntil:        time.Now().Add(time.Hour),
+	}))
+
+	u, err := url.Parse(s.issuerURL.String())
+	require.NoError(t, err)
+	u.Path = path.Join(u.Path, "/token")
+
+	makeReq := func() *httptest.ResponseRecorder {
+		v := url.Values{}
+		v.Add("scope", "openid email offline_access")
+		v.Add("grant_type", "password")
+		v.Add("username", "user@example.com")
+		v.Add("password", "secret")
+
+		req, _ := http.NewRequest("POST", u.String(), bytes.NewBufferString(v.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.SetBasicAuth("test", "barfoo")
+
+		rr := httptest.NewRecorder()
+		s.ServeHTTP(rr, req)
+		return rr
+	}
+
+	rr := makeReq()
+	require.Equal(t, http.StatusBadRequest, rr.Code, "locked account must not get tokens: %s", rr.Body.String())
+	require.Contains(t, rr.Body.String(), "invalid_grant")
+
+	// Clear the block: the same credentials must succeed again.
+	require.NoError(t, s.storage.UpdateUserIdentity(ctx, "user-id", "local", func(ui storage.UserIdentity) (storage.UserIdentity, error) {
+		ui.BlockedUntil = time.Time{}
+		return ui, nil
+	}))
+	rr = makeReq()
+	require.Equal(t, http.StatusOK, rr.Code, "unlocked account should get tokens: %s", rr.Body.String())
 }
 
 // TestHandlePasswordAllowedConnectors verifies the password grant enforces the
