@@ -204,6 +204,7 @@ func (s *Server) openConnectors(ctx context.Context, c Config) error {
 
 	var failedCount int
 	for _, conn := range storageConnectors {
+		s.logger.Info("opening connector", "connector_id", conn.ID, "connector_type", conn.Type)
 		if _, err := s.connectors.Open(conn); err != nil {
 			failedCount++
 			if c.ContinueOnConnectorFailure {
