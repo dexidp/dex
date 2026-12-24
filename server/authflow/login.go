@@ -7,6 +7,7 @@ package authflow
 
 import (
 	"fmt"
+	"html"
 	"maps"
 	"net/http"
 	"net/url"
@@ -224,7 +225,7 @@ func (h *Handler) handleConnectorLogin(w http.ResponseWriter, r *http.Request) {
 				    document.forms[0].submit();
 				</script>
 			  </body>
-			  </html>`, action, value, authReq.ID)
+			  </html>`, html.EscapeString(action), html.EscapeString(value), html.EscapeString(authReq.ID))
 		default:
 			h.renderError(r, w, http.StatusBadRequest, "Requested resource does not exist.")
 		}
