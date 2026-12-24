@@ -278,7 +278,9 @@ func (rt *RefreshStore) reserve(ctx context.Context, id, token string, strategy 
 			}
 			if !op.Ready && rt.now().Before(op.StartedAt.Add(rotationLease)) {
 				if !strategy.AllowedToReuse(op.StartedAt) {
-					return old, ErrRefreshTokenInvalid
+					// The caller cannot join this rotation, but the token
+					// is still current until the replacement is published.
+					return old, errors.New("refresh already in progress outside the reuse window")
 				}
 				return old, errRotationPending
 			}
