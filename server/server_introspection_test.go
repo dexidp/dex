@@ -14,6 +14,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/stretchr/testify/require"
 
+	"github.com/dexidp/dex/server/backchannel"
 	"github.com/dexidp/dex/server/grants"
 	"github.com/dexidp/dex/server/internal"
 	"github.com/dexidp/dex/server/introspection"
@@ -471,4 +472,46 @@ func TestHandleIntrospectRefreshTokenSessionBinding(t *testing.T) {
 		},
 	}))
 	require.Contains(t, introspect(), `"active":true`)
+}
+
+// A logout token is signed with the same keys as an access token, but no
+// endpoint may take it for one.
+func TestLogoutTokenIsNotAnAccessToken(t *testing.T) {
+	received := make(chan string, 1)
+	rp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received <- r.PostFormValue("logout_token")
+	}))
+	defer rp.Close()
+
+	var keys signer.Signer
+	httpServer, s := newTestServer(t, func(c *Config) {
+		keys = c.Signer
+		require.NoError(t, c.Storage.CreateClient(t.Context(), storage.Client{ID: "client", Secret: "secret", BackchannelLogoutURI: rp.URL}))
+	})
+	defer httpServer.Close()
+
+	notifier := &backchannel.Notifier{Storage: s.storage, Signer: keys, IssuerURL: s.issuerURL, Logger: s.logger}
+	notifier.Notify(t.Context(), &storage.AuthSession{
+		ID: "session", UserID: "1", ConnectorID: "mock",
+		ClientStates: map[string]*storage.ClientAuthState{"client": {}},
+	})
+	var token string
+	select {
+	case token = <-received:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no logout token delivered")
+	}
+	require.Equal(t, "logout+jwt", tokenTyp(t, token))
+
+	req := httptest.NewRequest(http.MethodPost, httpServer.URL+"/token/introspect", bytes.NewBufferString(url.Values{"token": {token}}.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rr := httptest.NewRecorder()
+	s.ServeHTTP(rr, req)
+	require.JSONEq(t, `{"active":false}`, rr.Body.String())
+
+	req = httptest.NewRequest(http.MethodGet, httpServer.URL+"/userinfo", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rr = httptest.NewRecorder()
+	s.ServeHTTP(rr, req)
+	require.Equal(t, http.StatusUnauthorized, rr.Code, rr.Body.String())
 }

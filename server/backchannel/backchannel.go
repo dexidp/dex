@@ -26,6 +26,10 @@ const (
 	// OIDC Back-Channel Logout 1.0 §2.4.
 	backchannelLogoutEvent = "http://schemas.openid.net/event/backchannel-logout"
 
+	// logoutTokenType is the JWT "typ" header OIDC Back-Channel Logout §2.4
+	// recommends. Dex's own endpoints refuse a token that carries it.
+	logoutTokenType = "logout+jwt"
+
 	// backchannelTokenLifetime bounds the replay window for a logout token. The spec
 	// recommends no more than two minutes.
 	backchannelTokenLifetime = 2 * time.Minute
@@ -181,7 +185,7 @@ func (n *Notifier) signLogoutToken(ctx context.Context, clientID, subject, sid s
 		return "", fmt.Errorf("marshal logout token: %w", err)
 	}
 
-	token, err := n.Signer.Sign(ctx, payload)
+	token, err := n.Signer.SignWithType(ctx, payload, logoutTokenType)
 	if err != nil {
 		return "", fmt.Errorf("sign logout token: %w", err)
 	}
