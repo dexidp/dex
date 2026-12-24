@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
@@ -634,4 +636,108 @@ func expectEquals(t *testing.T, a interface{}, b interface{}) {
 	if !reflect.DeepEqual(a, b) {
 		t.Errorf("Expected %v to be equal %v", a, b)
 	}
+}
+
+// TestLoginUserDetailsUnavailable checks that a login fails with an error, and
+// does not panic, when Keystone accepts the password but does not return the
+// user's details. It runs against a stub, so it needs no Keystone instance.
+func TestLoginUserDetailsUnavailable(t *testing.T) {
+	const userID = "user-id"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v3/auth/tokens/":
+			w.Header().Set("X-Subject-Token", "user-token")
+			w.WriteHeader(http.StatusCreated)
+			json.NewEncoder(w).Encode(map[string]any{"token": map[string]any{"user": map[string]any{"id": userID, "name": testUser}}})
+		case r.Method == http.MethodGet && r.URL.Path == "/v3/users/"+userID:
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := conn{client: srv.Client(), Host: srv.URL, Domain: domainKeystone{ID: testDomainID}}
+	_, validPW, err := c.Login(t.Context(), connector.Scopes{}, testUser, testPass)
+	if err == nil {
+		t.Fatal("expected an error when the user's details cannot be read")
+	}
+	if validPW {
+		t.Fatal("expected the login not to be reported as valid")
+	}
+}
+
+func TestOpenSetsHTTPTimeout(t *testing.T) {
+	c, err := (&Config{Domain: "default", Host: "http://keystone.invalid"}).Open("keystone", slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.(*conn).client.Timeout; got != httpTimeout {
+		t.Fatalf("keystone HTTP client timeout = %v, want %v", got, httpTimeout)
+	}
+}
+
+func TestGetUserAndGroupsErrorHandling(t *testing.T) {
+	t.Run("getUser_returns_error_on_500", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+
+		c := conn{client: srv.Client(), Host: srv.URL}
+		user, err := c.getUser(t.Context(), "u1", "tok")
+		if err == nil {
+			t.Fatalf("expected error on HTTP 500, got user=%v err=nil", user)
+		}
+	})
+
+	t.Run("getUser_returns_nil_on_404", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer srv.Close()
+
+		c := conn{client: srv.Client(), Host: srv.URL}
+		user, err := c.getUser(t.Context(), "u1", "tok")
+		if err != nil || user != nil {
+			t.Fatalf("expected (nil, nil) on HTTP 404, got (%v, %v)", user, err)
+		}
+	})
+
+	t.Run("getUserGroups_returns_error_on_500_json", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":{"code":500,"message":"backend failure"}}`))
+		}))
+		defer srv.Close()
+
+		c := conn{client: srv.Client(), Host: srv.URL}
+		groups, err := c.getUserGroups(t.Context(), "u1", "tok")
+		if err == nil {
+			t.Fatalf("expected error on HTTP 500, got groups=%v err=nil", groups)
+		}
+	})
+
+	t.Run("userID_is_path_escaped", func(t *testing.T) {
+		var gotPaths []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotPaths = append(gotPaths, r.URL.RawPath)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"user":{"id":"a/b?c=1"},"groups":[{"name":"g1"}]}`))
+		}))
+		defer srv.Close()
+
+		c := conn{client: srv.Client(), Host: srv.URL}
+		if _, err := c.getUser(t.Context(), "a/b?c=1", "tok"); err != nil {
+			t.Fatalf("getUser failed: %v", err)
+		}
+		if _, err := c.getUserGroups(t.Context(), "a/b?c=1", "tok"); err != nil {
+			t.Fatalf("getUserGroups failed: %v", err)
+		}
+		want := []string{"/v3/users/a%2Fb%3Fc=1", "/v3/users/a%2Fb%3Fc=1/groups"}
+		if !reflect.DeepEqual(gotPaths, want) {
+			t.Fatalf("escaped paths = %v, want %v", gotPaths, want)
+		}
+	})
 }

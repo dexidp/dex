@@ -96,6 +96,7 @@ func toStorageClient(c *db.OAuth2Client) storage.Client {
 		Name:                    c.Name,
 		LogoURL:                 c.LogoURL,
 		AllowedConnectors:       c.AllowedConnectors,
+		GrantTypes:              c.GrantTypes,
 		MFAChain:                c.MfaChain,
 		PostLogoutRedirectURIs:  c.PostLogoutRedirectUris,
 		SSOSharedWith:           c.SSOSharedWith,
@@ -107,11 +108,13 @@ func toStorageClient(c *db.OAuth2Client) storage.Client {
 
 func toStorageConnector(c *db.Connector) storage.Connector {
 	return storage.Connector{
-		ID:         c.ID,
-		Type:       c.Type,
-		Name:       c.Name,
-		Config:     c.Config,
-		GrantTypes: c.GrantTypes,
+		ID:              c.ID,
+		Type:            c.Type,
+		Name:            c.Name,
+		ResourceVersion: c.ResourceVersion,
+		Config:          c.Config,
+		GrantTypes:      c.GrantTypes,
+		Expiry:          c.Expiry,
 	}
 }
 
@@ -241,6 +244,7 @@ func toStorageAuthSession(s *db.AuthSession) storage.AuthSession {
 		Secret:         s.Secret,
 		UserID:         s.UserID,
 		ConnectorID:    s.ConnectorID,
+		ConnectorData:  s.ConnectorData,
 		CreatedAt:      s.CreatedAt,
 		LastActivity:   s.LastActivity,
 		IPAddress:      s.IPAddress,

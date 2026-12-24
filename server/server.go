@@ -47,6 +47,10 @@ type Server struct {
 
 	templates *templates.Templates
 
+	// expiryPolicy resolves effective token lifetimes, including the per-connector
+	// overrides kept current by the connector cache and the gRPC API.
+	expiryPolicy *tokens.ExpiryPolicy
+
 	logger *slog.Logger
 
 	// issuer turns an Authorization into a TokenSet.
@@ -79,6 +83,10 @@ func (s *Server) Discovery() *discovery.Handler { return s.discovery }
 // care — whether a session ended by logout or by an operator's hand.
 func (s *Server) Backchannel() *backchannel.Notifier { return s.backchannel }
 
+// ExpiryPolicy is the server's token-lifetime registry. The gRPC API needs it to
+// validate and install per-connector expiry overrides on connector CRUD.
+func (s *Server) ExpiryPolicy() *tokens.ExpiryPolicy { return s.expiryPolicy }
+
 // NewServer constructs a server from the provided config.
 func NewServer(ctx context.Context, c Config) (*Server, error) {
 	return newServer(ctx, c)
@@ -96,6 +104,7 @@ func newServer(ctx context.Context, c Config) (*Server, error) {
 		templates: rc.templates,
 		logger:    c.Logger,
 	}
+	s.expiryPolicy = tokens.NewExpiryPolicy(rc.idTokensValidFor, c.RefreshTokenPolicy, s.logger)
 	s.sessions = &session.Manager{
 		Storage:   s.storage,
 		Config:    c.SessionConfig,
@@ -103,8 +112,23 @@ func newServer(ctx context.Context, c Config) (*Server, error) {
 		Logger:    s.logger,
 		IssuerURL: s.issuerURL,
 	}
-	s.issuer = tokens.NewIssuer(s.storage, c.Signer, s.issuerURL.URL, rc.idTokensValidFor, rc.now, s.logger)
-	s.connectors = connectors.NewCache(s.storage, connectors.Resolver(s.storage, s.logger, ConnectorsConfig))
+	s.issuer = tokens.NewIssuer(s.storage, c.Signer, s.issuerURL.URL, s.expiryPolicy, rc.now, s.logger)
+	if c.IDJAG != nil {
+		// Only a client with an ID-JAG policy can exchange a token for an
+		// ID-JAG, so only its access tokens need a type that the exchange
+		// refuses. Other clients keep the untyped format.
+		s.issuer.TypedAccessTokenClients = make(map[string]bool, len(c.IDJAG.Policies))
+		for clientID := range c.IDJAG.Policies {
+			s.issuer.TypedAccessTokenClients[clientID] = true
+		}
+	}
+	s.connectors = connectors.NewCache(ctx, s.storage, connectors.Resolver(s.storage, s.logger, ConnectorsConfig))
+	s.connectors.OnLoad = func(conn storage.Connector) error {
+		if err := s.expiryPolicy.Upsert(conn.ID, conn.Expiry); err != nil {
+			return fmt.Errorf("invalid connector expiry: %v", err)
+		}
+		return nil
+	}
 	s.backchannel = &backchannel.Notifier{
 		Storage:   s.storage,
 		Signer:    c.Signer,
@@ -119,10 +143,12 @@ func newServer(ctx context.Context, c Config) (*Server, error) {
 		Templates:       s.templates,
 		Signer:          c.Signer,
 		Logger:          s.logger,
+		Now:             rc.now,
 		ResponseTypes:   rc.responseTypes,
 		GrantTypes:      rc.grantTypes,
 		PKCEMethods:     c.PKCE.CodeChallengeMethodsSupported,
 		SessionsEnabled: c.SessionConfig != nil,
+		IDJAGEnabled:    c.IDJAG != nil,
 	}
 
 	if err := s.openConnectors(ctx, c); err != nil {
@@ -154,8 +180,10 @@ func newServer(ctx context.Context, c Config) (*Server, error) {
 }
 
 // openConnectors opens every connector in storage into the cache. Nothing is
-// served without at least one, so an empty set is an error; so is a single
-// failure, unless the server is configured to start on a subset.
+// served without at least one, so an empty set is an error unless the connectors
+// API can add one later; so is a single failure, unless the server is configured
+// to start on a subset. When it is, every connector failing is still an error,
+// unless the connectors API can fix them later.
 func (s *Server) openConnectors(ctx context.Context, c Config) error {
 	// This list includes the static connectors defined in the ConfigMap and
 	// dynamic connectors retrieved from the storage.
@@ -165,11 +193,18 @@ func (s *Server) openConnectors(ctx context.Context, c Config) error {
 	}
 
 	if len(storageConnectors) == 0 && s.connectors.Len() == 0 {
-		return errors.New("server: no connectors specified")
+		if !featureflags.APIConnectorsCRUD.Enabled() {
+			return errors.New("server: no connectors specified")
+		}
+
+		s.logger.Warn("server: no connectors specified, waiting for the connectors API to add one")
+
+		return nil
 	}
 
 	var failedCount int
 	for _, conn := range storageConnectors {
+		s.logger.Info("opening connector", "connector_id", conn.ID, "connector_type", conn.Type)
 		if _, err := s.connectors.Open(conn); err != nil {
 			failedCount++
 			if c.ContinueOnConnectorFailure {
@@ -181,7 +216,11 @@ func (s *Server) openConnectors(ctx context.Context, c Config) error {
 	}
 
 	if c.ContinueOnConnectorFailure && failedCount == len(storageConnectors) {
-		return fmt.Errorf("server: failed to open all connectors (%d/%d)", failedCount, len(storageConnectors))
+		if !featureflags.APIConnectorsCRUD.Enabled() {
+			return fmt.Errorf("server: failed to open all connectors (%d/%d)", failedCount, len(storageConnectors))
+		}
+
+		s.logger.Warn("server: failed to open all connectors, fix them through the connectors API", "failed", failedCount)
 	}
 
 	return nil
@@ -222,6 +261,15 @@ func instrumentHandler(registry *prometheus.Registry) func(string, http.Handler)
 	}
 }
 
+// idJAGMetrics registers the ID-JAG counters only when ID-JAG is enabled, so a
+// server without it exports no metrics that never move.
+func idJAGMetrics(c Config) *grants.IDJAGMetrics {
+	if c.IDJAG == nil || c.PrometheusRegistry == nil {
+		return nil
+	}
+	return grants.NewIDJAGMetrics(c.PrometheusRegistry)
+}
+
 // mount wires every domain onto routes. Self-contained domains mount their own
 // routes through the router.Mux abstraction; this is the only place they are
 // wired in.
@@ -242,10 +290,12 @@ func (s *Server) mount(routes router.Mux, c Config, rc resolvedConfig) {
 			Now:                 rc.now,
 			Logger:              s.logger,
 			PasswordConnector:   c.PasswordConnector,
-			RefreshPolicy:       c.RefreshTokenPolicy,
+			ExpiryPolicy:        s.expiryPolicy,
 			Sessions:            sessions,
 			SessionsEnabled:     c.SessionConfig != nil,
 			SupportedGrantTypes: rc.grantTypes,
+			IDJAG:               c.IDJAG,
+			IDJAGMetrics:        idJAGMetrics(c),
 		},
 		&userinfo.Handler{
 			Issuer: s.issuerURL.String(),
@@ -253,12 +303,12 @@ func (s *Server) mount(routes router.Mux, c Config, rc resolvedConfig) {
 			Logger: s.logger,
 		},
 		&introspection.Handler{
-			Issuer:        s.issuerURL.String(),
-			Signer:        c.Signer,
-			Storage:       s.storage,
-			Logger:        s.logger,
-			RefreshPolicy: c.RefreshTokenPolicy,
-			Sessions:      sessions,
+			Issuer:       s.issuerURL.String(),
+			Signer:       c.Signer,
+			Storage:      s.storage,
+			Logger:       s.logger,
+			ExpiryPolicy: s.expiryPolicy,
+			Sessions:     sessions,
 		},
 		&device.Handler{
 			IssuerURL:        s.issuerURL,

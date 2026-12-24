@@ -27,4 +27,20 @@ const (
 	// ErrMsgNotInRequiredGroups is shown when a user authenticates successfully
 	// but is not a member of any of the groups required by the connector.
 	ErrMsgNotInRequiredGroups = "You are not a member of any of the required groups to authenticate."
+
+	// ErrMsgAccessDenied is shown when the provider reports that the user
+	// denied the login request, e.g. by canceling on the consent screen.
+	ErrMsgAccessDenied = "Access was denied by the identity provider. Start the login again to try again."
+
+	// ErrMsgInvalidGrant is shown when the provider rejects the callback's
+	// authorization code as expired or already used, e.g. a replayed link.
+	ErrMsgInvalidGrant = "This login link has expired or was already used. Start the login again."
+
+	// ErrMsgNoVerifiedEmail is shown when the authenticated account has no
+	// verified primary email address the connector accepts.
+	ErrMsgNoVerifiedEmail = "Your account has no verified primary email address. Verify an email address and set it as primary with the identity provider, then start the login again."
+
+	// ErrMsgUpstreamUnavailable is shown when the identity provider cannot be
+	// reached or reports an internal error.
+	ErrMsgUpstreamUnavailable = "The identity provider is unavailable. Please try again later."
 )
