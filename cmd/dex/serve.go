@@ -214,7 +214,7 @@ func runServe(options serveOptions) error {
 		grpcOptions = append(grpcOptions, grpc.Creds(credentials.NewTLS(tlsConfig)))
 	}
 
-	s, err := c.Storage.Config.Open(logger)
+	s, err := openStorage(c.Storage.Config, logger, storageOpenPauses)
 	if err != nil {
 		return fmt.Errorf("failed to initialize storage: %v", err)
 	}
@@ -994,4 +994,23 @@ func buildMFAProviders(authenticators []MFAAuthenticator, issuerURL string, logg
 		}
 	}
 	return providers
+}
+
+// storageOpenPauses are the pauses between attempts to open the storage at startup,
+// 30 seconds in total. The database often starts together with dex and needs a moment.
+var storageOpenPauses = []time.Duration{
+	time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second,
+}
+
+// openStorage opens the storage, trying again after each pause if it fails.
+func openStorage(config StorageConfig, logger *slog.Logger, pauses []time.Duration) (storage.Storage, error) {
+	for _, pause := range pauses {
+		s, err := config.Open(logger)
+		if err == nil {
+			return s, nil
+		}
+		logger.Warn("failed to open storage, will retry", "err", err, "retry_in", pause)
+		time.Sleep(pause)
+	}
+	return config.Open(logger)
 }

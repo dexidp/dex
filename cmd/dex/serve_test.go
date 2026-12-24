@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"io"
 	"log"
 	"log/slog"
@@ -22,6 +23,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/dexidp/dex/storage"
+	"github.com/dexidp/dex/storage/memory"
 )
 
 func TestNewLogger(t *testing.T) {
@@ -381,4 +385,46 @@ func writeTestKey(t *testing.T, dir, name string, key *ecdsa.PrivateKey) string 
 	der, err := x509.MarshalECPrivateKey(key)
 	require.NoError(t, err)
 	return writeTestPEM(t, dir, name, "EC PRIVATE KEY", der)
+}
+
+type flakyStorageConfig struct {
+	failures int
+	calls    int
+}
+
+func (c *flakyStorageConfig) Open(logger *slog.Logger) (storage.Storage, error) {
+	c.calls++
+	if c.calls <= c.failures {
+		return nil, errors.New("connection refused")
+	}
+	return memory.New(logger), nil
+}
+
+func TestOpenStorage(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	pauses := []time.Duration{time.Millisecond, time.Millisecond}
+
+	tests := []struct {
+		name      string
+		failures  int
+		wantCalls int
+		wantErr   bool
+	}{
+		{name: "opens at once", failures: 0, wantCalls: 1},
+		{name: "opens on the last attempt", failures: 2, wantCalls: 3},
+		{name: "gives up", failures: 10, wantCalls: 3, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			config := &flakyStorageConfig{failures: tc.failures}
+			s, err := openStorage(config, logger, pauses)
+			require.Equal(t, tc.wantCalls, config.calls)
+			if tc.wantErr {
+				require.ErrorContains(t, err, "connection refused")
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, s.Close())
+		})
+	}
 }
