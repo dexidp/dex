@@ -2,7 +2,9 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -211,6 +213,49 @@ func TestTokenExchangeIDJAGWithoutConnectorIDConnectorNotAllowed(t *testing.T) {
 	}
 	require.NoError(t, json.NewDecoder(rr.Body).Decode(&res))
 	require.Equal(t, oauth2.InvalidGrant, res.Error)
+}
+
+// failOnceSigner fails the first lookup of the validation keys after failNext
+// is set, like a storage that is briefly unavailable.
+type failOnceSigner struct {
+	signer.Signer
+	failNext bool
+}
+
+func (s *failOnceSigner) ValidationKeys(ctx context.Context) ([]*jose.JSONWebKey, error) {
+	if s.failNext {
+		s.failNext = false
+		return nil, errors.New("storage unavailable")
+	}
+	return s.Signer.ValidationKeys(ctx)
+}
+
+func TestTokenExchangeIDJAGWithoutConnectorIDVerifiesSubjectOnce(t *testing.T) {
+	keys := &failOnceSigner{}
+	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
+		"client_2": {AllowedAudiences: []string{idJAGAudience}},
+	}, func(c *Config) {
+		keys.Signer = c.Signer
+		c.Signer = keys
+		require.NoError(t, c.Storage.CreateClient(t.Context(), storage.Client{ID: "client_2", Secret: "secret_2", AllowedConnectors: []string{"disallowed-connector"}}))
+	})
+	defer httpServer.Close()
+
+	vals := idJAGRequest(signSubjectToken(t, s, "client_2", idJAGConnectorID, true))
+	vals.Del("connector_id")
+	vals.Set("client_id", "client_2")
+	vals.Set("client_secret", "secret_2")
+
+	keys.failNext = true
+	rr := postToken(t, s, httpServer, vals)
+	require.False(t, keys.failNext, "the subject token was not verified")
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+
+	var res struct {
+		Error string `json:"error"`
+	}
+	require.NoError(t, json.NewDecoder(rr.Body).Decode(&res))
+	require.Equal(t, oauth2.InvalidRequest, res.Error)
 }
 
 func TestTokenExchangeIDJAGScopeReduced(t *testing.T) {

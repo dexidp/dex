@@ -58,8 +58,10 @@ type Request struct {
 	refresh   *storage.RefreshToken
 	refreshID *internal.RefreshToken
 
-	// idJAGSubjectToken is verified for the authenticated client before reuse.
+	// idJAGSubjectToken and idJAGSubjectErr hold the outcome of verifying the
+	// subject token of an ID-JAG request, so it is verified only once.
 	idJAGSubjectToken *oidc.IDToken
+	idJAGSubjectErr   error
 }
 
 // parseRequest reads the whole token request form once. Client credentials come

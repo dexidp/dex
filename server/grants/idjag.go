@@ -114,16 +114,13 @@ func (g *idJAG) subjectConnectorID(ctx context.Context, req *Request, client sto
 	return subject.ConnId
 }
 
+// verifySubjectToken verifies the subject token once per request. A failure is
+// final: a retry could succeed after the connector checks were skipped.
 func (g *idJAG) verifySubjectToken(ctx context.Context, req *Request, client storage.Client) (*oidc.IDToken, error) {
-	if req.idJAGSubjectToken != nil {
-		return req.idJAGSubjectToken, nil
+	if req.idJAGSubjectToken == nil && req.idJAGSubjectErr == nil {
+		req.idJAGSubjectToken, req.idJAGSubjectErr = g.issuer.VerifyIDToken(ctx, req.SubjectToken, client.ID)
 	}
-	idToken, err := g.issuer.VerifyIDToken(ctx, req.SubjectToken, client.ID)
-	if err != nil {
-		return nil, err
-	}
-	req.idJAGSubjectToken = idToken
-	return idToken, nil
+	return req.idJAGSubjectToken, req.idJAGSubjectErr
 }
 
 // Authorize verifies the subject token, an ID token this server issued to the
