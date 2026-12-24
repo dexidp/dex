@@ -207,13 +207,12 @@ web:
 #       - 'https://wiki.example/callback'
 #     name: 'Wiki Application'
 #     idJAGPolicies:
-#       allowedAudiences:
-#         - "https://chat.example/"
-#       allowedScopes:
-#         - "chat.read"
-#       # The client's ID at an audience, when it differs from "wiki-app".
-#       audienceClientIDs:
-#         "https://chat.example/": "f53f191f9311af35"
+#       audiences:
+#         "https://chat.example/":
+#           scopes:
+#             - "chat.read"
+#           # The client's ID at this audience, when it differs from "wiki-app".
+#           clientID: "f53f191f9311af35"
 
 # Connectors are used to authenticate users against upstream identity providers.
 #
