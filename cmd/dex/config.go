@@ -154,6 +154,15 @@ func (c Config) Validate() error {
 		if client.IDJAGPolicy != nil && client.Public {
 			return fmt.Errorf("staticClients: client %q is public and cannot have idJAGPolicies", client.ID)
 		}
+		if client.IDJAGPolicy != nil {
+			for aud, policy := range client.IDJAGPolicy.Audiences {
+				for _, claim := range policy.Claims {
+					if claim != "groups" {
+						return fmt.Errorf("staticClients: client %q: idJAGPolicies.audiences: unsupported claim %q for %q", client.ID, claim, aud)
+					}
+				}
+			}
+		}
 	}
 
 	for _, t := range c.OAuth2.TokenExchange.TokenTypes {
@@ -232,6 +241,9 @@ type IDJAGAudience struct {
 	// in dex.
 	ClientID string   `json:"clientID,omitempty"`
 	Scopes   []string `json:"scopes,omitempty"`
+	// Claims lists the subject token claims to copy into the ID-JAGs for the
+	// audience. Only "groups" is supported.
+	Claims []string `json:"claims,omitempty"`
 }
 
 type password storage.Password

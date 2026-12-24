@@ -386,6 +386,7 @@ staticClients:
         clientID: f53f191f9311af35
         scopes:
         - chat.read
+        claims: [groups]
       https://calendar.example/: {}
 - id: other-app
   secret: other-secret
@@ -401,7 +402,7 @@ staticClients:
 			Client: storage.Client{ID: "wiki-app", Secret: "wiki-secret", Name: "Wiki Application"},
 			IDJAGPolicy: &IDJAGPolicy{
 				Audiences: map[string]IDJAGAudience{
-					"https://chat.example/":     {ClientID: "f53f191f9311af35", Scopes: []string{"chat.read"}},
+					"https://chat.example/":     {ClientID: "f53f191f9311af35", Scopes: []string{"chat.read"}, Claims: []string{"groups"}},
 					"https://calendar.example/": {},
 				},
 			},
@@ -440,6 +441,18 @@ func TestInvalidIDJAGConfiguration(t *testing.T) {
 		err := c.Validate()
 		require.Error(t, err)
 		require.Contains(t, err.Error(), `client "cli" is public`)
+	})
+
+	t.Run("unsupported audience claim", func(t *testing.T) {
+		c := base()
+		c.OAuth2.TokenExchange.TokenTypes = []string{oauth2.TokenTypeIDJAG}
+		c.StaticClients = []staticClient{{
+			Client:      storage.Client{ID: "wiki-app"},
+			IDJAGPolicy: &IDJAGPolicy{Audiences: map[string]IDJAGAudience{"https://chat.example/": {Claims: []string{"email"}}}},
+		}}
+		err := c.Validate()
+		require.Error(t, err)
+		require.Contains(t, err.Error(), `unsupported claim "email"`)
 	})
 
 	t.Run("unknown token type", func(t *testing.T) {

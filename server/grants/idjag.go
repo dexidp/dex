@@ -41,6 +41,9 @@ type IDJAGAudience struct {
 	ClientID string
 	// Scopes the client may request at the audience.
 	Scopes []string
+	// Claims of the subject token copied into the ID-JAGs issued for the
+	// audience (draft §3.1). Only "groups" is supported.
+	Claims []string
 }
 
 // IDJAGMetrics counts ID-JAG requests. A nil *IDJAGMetrics records nothing.
@@ -152,10 +155,11 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 	logAttrs = append(logAttrs, "sub", idToken.Subject)
 
 	var subjectClaims struct {
-		Email         string `json:"email"`
-		EmailVerified bool   `json:"email_verified"`
-		SessionID     string `json:"sid"`
-		AuthTime      int64  `json:"auth_time"`
+		Email         string   `json:"email"`
+		EmailVerified bool     `json:"email_verified"`
+		SessionID     string   `json:"sid"`
+		AuthTime      int64    `json:"auth_time"`
+		Groups        []string `json:"groups"`
 	}
 	if err := idToken.Claims(&subjectClaims); err != nil {
 		g.logger.ErrorContext(ctx, "failed to decode subject token claims", "err", err)
@@ -179,9 +183,10 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 		return nil, deny(reason, &oauth2.Error{Type: oauth2.AccessDenied, Status: http.StatusBadRequest})
 	}
 
+	policy := g.config.Policies[client.ID].Audiences[audience]
 	clientID := client.ID
-	if id := g.config.Policies[client.ID].Audiences[audience].ClientID; id != "" {
-		clientID = id
+	if policy.ClientID != "" {
+		clientID = policy.ClientID
 	}
 	claims := tokens.IDJAGClaims{
 		Subject:  idToken.Subject,
@@ -195,8 +200,12 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 	}
 	// The Resource AS may use email to resolve or provision the user, so only a
 	// verified one is passed on.
-	if subjectClaims.EmailVerified {
+	if subjectClaims.EmailVerified && subjectClaims.Email != "" {
 		claims.Email = subjectClaims.Email
+		claims.EmailVerified = true
+	}
+	if slices.Contains(policy.Claims, "groups") {
+		claims.Groups = subjectClaims.Groups
 	}
 
 	token, claims, err := g.issuer.SignIDJAG(ctx, claims, g.config.ValidFor)
