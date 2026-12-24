@@ -81,7 +81,8 @@ func toStorageAuthCode(a *db.AuthCode) storage.AuthCode {
 			CodeChallenge:       a.CodeChallenge,
 			CodeChallengeMethod: a.CodeChallengeMethod,
 		},
-		AuthTime: a.AuthTime,
+		AuthTime:  a.AuthTime,
+		SessionID: a.SessionID,
 	}
 }
 
@@ -95,20 +96,25 @@ func toStorageClient(c *db.OAuth2Client) storage.Client {
 		Name:                    c.Name,
 		LogoURL:                 c.LogoURL,
 		AllowedConnectors:       c.AllowedConnectors,
+		GrantTypes:              c.GrantTypes,
 		MFAChain:                c.MfaChain,
 		PostLogoutRedirectURIs:  c.PostLogoutRedirectUris,
 		SSOSharedWith:           c.SSOSharedWith,
+		BackchannelLogoutURI:    c.BackchannelLogoutURI,
+		RefreshTokenLifetime:    c.RefreshTokenLifetime,
 		ClientCredentialsClaims: c.ClientCredentialsClaims,
 	}
 }
 
 func toStorageConnector(c *db.Connector) storage.Connector {
 	return storage.Connector{
-		ID:         c.ID,
-		Type:       c.Type,
-		Name:       c.Name,
-		Config:     c.Config,
-		GrantTypes: c.GrantTypes,
+		ID:              c.ID,
+		Type:            c.Type,
+		Name:            c.Name,
+		ResourceVersion: c.ResourceVersion,
+		Config:          c.Config,
+		GrantTypes:      c.GrantTypes,
+		Expiry:          c.Expiry,
 	}
 }
 
@@ -234,9 +240,11 @@ func toStorageUserIdentity(u *db.UserIdentity) storage.UserIdentity {
 
 func toStorageAuthSession(s *db.AuthSession) storage.AuthSession {
 	result := storage.AuthSession{
+		ID:             s.ID,
+		Secret:         s.Secret,
 		UserID:         s.UserID,
 		ConnectorID:    s.ConnectorID,
-		Nonce:          s.Nonce,
+		ConnectorData:  s.ConnectorData,
 		CreatedAt:      s.CreatedAt,
 		LastActivity:   s.LastActivity,
 		IPAddress:      s.IPAddress,
@@ -254,6 +262,13 @@ func toStorageAuthSession(s *db.AuthSession) storage.AuthSession {
 		}
 	} else {
 		result.ClientStates = make(map[string]*storage.ClientAuthState)
+	}
+
+	if len(s.LogoutState) > 0 && string(s.LogoutState) != "null" {
+		result.LogoutState = new(storage.LogoutState)
+		if err := json.Unmarshal(s.LogoutState, result.LogoutState); err != nil {
+			panic(err)
+		}
 	}
 	return result
 }

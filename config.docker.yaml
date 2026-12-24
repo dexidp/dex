@@ -12,6 +12,9 @@ web:
   https: {{ .Env.DEX_WEB_HTTPS }}
   tlsKey: {{ getenv "DEX_WEB_TLS_KEY" | required "$DEX_WEB_TLS_KEY in case of web.https is enabled" }}
   tlsCert: {{ getenv "DEX_WEB_TLS_CERT" | required "$DEX_WEB_TLS_CERT in case of web.https is enabled" }}
+{{- if getenv "DEX_WEB_TLS_CLIENT_CA" "" }}
+  tlsClientCA: {{ .Env.DEX_WEB_TLS_CLIENT_CA }}
+{{- end }}
 {{- end }}
   http: {{ getenv "DEX_WEB_HTTP" "0.0.0.0:5556" }}
 

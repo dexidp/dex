@@ -30,10 +30,6 @@ func init() {
 	authcodeDescClientID := authcodeFields[1].Descriptor()
 	// authcode.ClientIDValidator is a validator for the "client_id" field. It is called by the builders before save.
 	authcode.ClientIDValidator = authcodeDescClientID.Validators[0].(func(string) error)
-	// authcodeDescNonce is the schema descriptor for nonce field.
-	authcodeDescNonce := authcodeFields[3].Descriptor()
-	// authcode.NonceValidator is a validator for the "nonce" field. It is called by the builders before save.
-	authcode.NonceValidator = authcodeDescNonce.Validators[0].(func(string) error)
 	// authcodeDescRedirectURI is the schema descriptor for redirect_uri field.
 	authcodeDescRedirectURI := authcodeFields[4].Descriptor()
 	// authcode.RedirectURIValidator is a validator for the "redirect_uri" field. It is called by the builders before save.
@@ -42,14 +38,6 @@ func init() {
 	authcodeDescClaimsUserID := authcodeFields[5].Descriptor()
 	// authcode.ClaimsUserIDValidator is a validator for the "claims_user_id" field. It is called by the builders before save.
 	authcode.ClaimsUserIDValidator = authcodeDescClaimsUserID.Validators[0].(func(string) error)
-	// authcodeDescClaimsUsername is the schema descriptor for claims_username field.
-	authcodeDescClaimsUsername := authcodeFields[6].Descriptor()
-	// authcode.ClaimsUsernameValidator is a validator for the "claims_username" field. It is called by the builders before save.
-	authcode.ClaimsUsernameValidator = authcodeDescClaimsUsername.Validators[0].(func(string) error)
-	// authcodeDescClaimsEmail is the schema descriptor for claims_email field.
-	authcodeDescClaimsEmail := authcodeFields[7].Descriptor()
-	// authcode.ClaimsEmailValidator is a validator for the "claims_email" field. It is called by the builders before save.
-	authcode.ClaimsEmailValidator = authcodeDescClaimsEmail.Validators[0].(func(string) error)
 	// authcodeDescClaimsPreferredUsername is the schema descriptor for claims_preferred_username field.
 	authcodeDescClaimsPreferredUsername := authcodeFields[10].Descriptor()
 	// authcode.DefaultClaimsPreferredUsername holds the default value on creation for the claims_preferred_username field.
@@ -66,6 +54,10 @@ func init() {
 	authcodeDescCodeChallengeMethod := authcodeFields[15].Descriptor()
 	// authcode.DefaultCodeChallengeMethod holds the default value on creation for the code_challenge_method field.
 	authcode.DefaultCodeChallengeMethod = authcodeDescCodeChallengeMethod.Default.(string)
+	// authcodeDescSessionID is the schema descriptor for session_id field.
+	authcodeDescSessionID := authcodeFields[17].Descriptor()
+	// authcode.DefaultSessionID holds the default value on creation for the session_id field.
+	authcode.DefaultSessionID = authcodeDescSessionID.Default.(string)
 	// authcodeDescID is the schema descriptor for id field.
 	authcodeDescID := authcodeFields[0].Descriptor()
 	// authcode.IDValidator is a validator for the "id" field. It is called by the builders before save.
@@ -110,16 +102,16 @@ func init() {
 	authsessionDescConnectorID := authsessionFields[2].Descriptor()
 	// authsession.ConnectorIDValidator is a validator for the "connector_id" field. It is called by the builders before save.
 	authsession.ConnectorIDValidator = authsessionDescConnectorID.Validators[0].(func(string) error)
-	// authsessionDescNonce is the schema descriptor for nonce field.
-	authsessionDescNonce := authsessionFields[3].Descriptor()
-	// authsession.NonceValidator is a validator for the "nonce" field. It is called by the builders before save.
-	authsession.NonceValidator = authsessionDescNonce.Validators[0].(func(string) error)
+	// authsessionDescSecret is the schema descriptor for secret field.
+	authsessionDescSecret := authsessionFields[3].Descriptor()
+	// authsession.SecretValidator is a validator for the "secret" field. It is called by the builders before save.
+	authsession.SecretValidator = authsessionDescSecret.Validators[0].(func(string) error)
 	// authsessionDescIPAddress is the schema descriptor for ip_address field.
-	authsessionDescIPAddress := authsessionFields[7].Descriptor()
+	authsessionDescIPAddress := authsessionFields[8].Descriptor()
 	// authsession.DefaultIPAddress holds the default value on creation for the ip_address field.
 	authsession.DefaultIPAddress = authsessionDescIPAddress.Default.(string)
 	// authsessionDescUserAgent is the schema descriptor for user_agent field.
-	authsessionDescUserAgent := authsessionFields[8].Descriptor()
+	authsessionDescUserAgent := authsessionFields[9].Descriptor()
 	// authsession.DefaultUserAgent holds the default value on creation for the user_agent field.
 	authsession.DefaultUserAgent = authsessionDescUserAgent.Default.(string)
 	// authsessionDescID is the schema descriptor for id field.
@@ -139,21 +131,7 @@ func init() {
 	// connectorDescID is the schema descriptor for id field.
 	connectorDescID := connectorFields[0].Descriptor()
 	// connector.IDValidator is a validator for the "id" field. It is called by the builders before save.
-	connector.IDValidator = func() func(string) error {
-		validators := connectorDescID.Validators
-		fns := [...]func(string) error{
-			validators[0].(func(string) error),
-			validators[1].(func(string) error),
-		}
-		return func(id string) error {
-			for _, fn := range fns {
-				if err := fn(id); err != nil {
-					return err
-				}
-			}
-			return nil
-		}
-	}()
+	connector.IDValidator = connectorDescID.Validators[0].(func(string) error)
 	devicerequestFields := schema.DeviceRequest{}.Fields()
 	_ = devicerequestFields
 	// devicerequestDescUserCode is the schema descriptor for user_code field.
@@ -168,10 +146,6 @@ func init() {
 	devicerequestDescClientID := devicerequestFields[2].Descriptor()
 	// devicerequest.ClientIDValidator is a validator for the "client_id" field. It is called by the builders before save.
 	devicerequest.ClientIDValidator = devicerequestDescClientID.Validators[0].(func(string) error)
-	// devicerequestDescClientSecret is the schema descriptor for client_secret field.
-	devicerequestDescClientSecret := devicerequestFields[3].Descriptor()
-	// devicerequest.ClientSecretValidator is a validator for the "client_secret" field. It is called by the builders before save.
-	devicerequest.ClientSecretValidator = devicerequestDescClientSecret.Validators[0].(func(string) error)
 	devicetokenFields := schema.DeviceToken{}.Fields()
 	_ = devicetokenFields
 	// devicetokenDescDeviceCode is the schema descriptor for device_code field.
@@ -198,36 +172,18 @@ func init() {
 	keys.IDValidator = keysDescID.Validators[0].(func(string) error)
 	oauth2clientFields := schema.OAuth2Client{}.Fields()
 	_ = oauth2clientFields
-	// oauth2clientDescSecret is the schema descriptor for secret field.
-	oauth2clientDescSecret := oauth2clientFields[1].Descriptor()
-	// oauth2client.SecretValidator is a validator for the "secret" field. It is called by the builders before save.
-	oauth2client.SecretValidator = oauth2clientDescSecret.Validators[0].(func(string) error)
-	// oauth2clientDescName is the schema descriptor for name field.
-	oauth2clientDescName := oauth2clientFields[5].Descriptor()
-	// oauth2client.NameValidator is a validator for the "name" field. It is called by the builders before save.
-	oauth2client.NameValidator = oauth2clientDescName.Validators[0].(func(string) error)
-	// oauth2clientDescLogoURL is the schema descriptor for logo_url field.
-	oauth2clientDescLogoURL := oauth2clientFields[6].Descriptor()
-	// oauth2client.LogoURLValidator is a validator for the "logo_url" field. It is called by the builders before save.
-	oauth2client.LogoURLValidator = oauth2clientDescLogoURL.Validators[0].(func(string) error)
+	// oauth2clientDescBackchannelLogoutURI is the schema descriptor for backchannel_logout_uri field.
+	oauth2clientDescBackchannelLogoutURI := oauth2clientFields[12].Descriptor()
+	// oauth2client.DefaultBackchannelLogoutURI holds the default value on creation for the backchannel_logout_uri field.
+	oauth2client.DefaultBackchannelLogoutURI = oauth2clientDescBackchannelLogoutURI.Default.(string)
+	// oauth2clientDescRefreshTokenLifetime is the schema descriptor for refresh_token_lifetime field.
+	oauth2clientDescRefreshTokenLifetime := oauth2clientFields[13].Descriptor()
+	// oauth2client.DefaultRefreshTokenLifetime holds the default value on creation for the refresh_token_lifetime field.
+	oauth2client.DefaultRefreshTokenLifetime = oauth2clientDescRefreshTokenLifetime.Default.(string)
 	// oauth2clientDescID is the schema descriptor for id field.
 	oauth2clientDescID := oauth2clientFields[0].Descriptor()
 	// oauth2client.IDValidator is a validator for the "id" field. It is called by the builders before save.
-	oauth2client.IDValidator = func() func(string) error {
-		validators := oauth2clientDescID.Validators
-		fns := [...]func(string) error{
-			validators[0].(func(string) error),
-			validators[1].(func(string) error),
-		}
-		return func(id string) error {
-			for _, fn := range fns {
-				if err := fn(id); err != nil {
-					return err
-				}
-			}
-			return nil
-		}
-	}()
+	oauth2client.IDValidator = oauth2clientDescID.Validators[0].(func(string) error)
 	offlinesessionFields := schema.OfflineSession{}.Fields()
 	_ = offlinesessionFields
 	// offlinesessionDescUserID is the schema descriptor for user_id field.
@@ -270,22 +226,10 @@ func init() {
 	refreshtokenDescClientID := refreshtokenFields[1].Descriptor()
 	// refreshtoken.ClientIDValidator is a validator for the "client_id" field. It is called by the builders before save.
 	refreshtoken.ClientIDValidator = refreshtokenDescClientID.Validators[0].(func(string) error)
-	// refreshtokenDescNonce is the schema descriptor for nonce field.
-	refreshtokenDescNonce := refreshtokenFields[3].Descriptor()
-	// refreshtoken.NonceValidator is a validator for the "nonce" field. It is called by the builders before save.
-	refreshtoken.NonceValidator = refreshtokenDescNonce.Validators[0].(func(string) error)
 	// refreshtokenDescClaimsUserID is the schema descriptor for claims_user_id field.
 	refreshtokenDescClaimsUserID := refreshtokenFields[4].Descriptor()
 	// refreshtoken.ClaimsUserIDValidator is a validator for the "claims_user_id" field. It is called by the builders before save.
 	refreshtoken.ClaimsUserIDValidator = refreshtokenDescClaimsUserID.Validators[0].(func(string) error)
-	// refreshtokenDescClaimsUsername is the schema descriptor for claims_username field.
-	refreshtokenDescClaimsUsername := refreshtokenFields[5].Descriptor()
-	// refreshtoken.ClaimsUsernameValidator is a validator for the "claims_username" field. It is called by the builders before save.
-	refreshtoken.ClaimsUsernameValidator = refreshtokenDescClaimsUsername.Validators[0].(func(string) error)
-	// refreshtokenDescClaimsEmail is the schema descriptor for claims_email field.
-	refreshtokenDescClaimsEmail := refreshtokenFields[6].Descriptor()
-	// refreshtoken.ClaimsEmailValidator is a validator for the "claims_email" field. It is called by the builders before save.
-	refreshtoken.ClaimsEmailValidator = refreshtokenDescClaimsEmail.Validators[0].(func(string) error)
 	// refreshtokenDescClaimsPreferredUsername is the schema descriptor for claims_preferred_username field.
 	refreshtokenDescClaimsPreferredUsername := refreshtokenFields[9].Descriptor()
 	// refreshtoken.DefaultClaimsPreferredUsername holds the default value on creation for the claims_preferred_username field.

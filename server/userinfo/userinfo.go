@@ -1,0 +1,68 @@
+package userinfo
+
+import (
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"strings"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+
+	"github.com/dexidp/dex/server/oauth2"
+	"github.com/dexidp/dex/server/router"
+	"github.com/dexidp/dex/server/signer"
+)
+
+// Handler serves the OIDC /userinfo endpoint.
+type Handler struct {
+	Issuer string
+	Signer signer.Signer
+	Logger *slog.Logger
+}
+
+// Mount registers the userinfo route.
+func (h *Handler) Mount(m router.Mux) {
+	m.HandleCORS("/userinfo", h.handle)
+}
+
+func (h *Handler) handle(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	const prefix = "Bearer "
+
+	auth := r.Header.Get("authorization")
+	if len(auth) < len(prefix) || !strings.EqualFold(prefix, auth[:len(prefix)]) {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		h.writeError(w, oauth2.AccessDenied, "Invalid bearer token.", http.StatusUnauthorized)
+		return
+	}
+	rawIDToken := auth[len(prefix):]
+
+	verifier := oidc.NewVerifier(h.Issuer, &signer.KeySet{Signer: h.Signer, AcceptAccessTokens: true}, &oidc.Config{
+		SupportedSigningAlgs: signer.SupportedSigningAlgs(),
+		SkipClientIDCheck:    true,
+	})
+	idToken, err := verifier.Verify(ctx, rawIDToken)
+	if err != nil {
+		h.Logger.ErrorContext(ctx, "failed to verify ID token", "err", err)
+		// RFC 6750 §3.1, referenced by OIDC Core §5.3.3: an expired, malformed or
+		// otherwise invalid access token is answered with 401 and invalid_token,
+		// so that a client knows to refresh it rather than give up.
+		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+		h.writeError(w, oauth2.InvalidToken, "Invalid bearer token.", http.StatusUnauthorized)
+		return
+	}
+
+	var claims json.RawMessage
+	if err := idToken.Claims(&claims); err != nil {
+		h.Logger.ErrorContext(ctx, "failed to decode ID token claims", "err", err)
+		h.writeError(w, oauth2.ServerError, "", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(claims)
+}
+
+func (h *Handler) writeError(w http.ResponseWriter, typ, description string, statusCode int) {
+	oauth2.WriteErrorResponse(h.Logger, w, typ, description, statusCode)
+}
