@@ -91,6 +91,16 @@ func (g *password) Authorize(ctx context.Context, req *Request, client storage.C
 		}
 	}
 
+	email := identity.Email
+	if !identity.EmailVerified {
+		email += " (unverified)"
+	}
+	g.logger.InfoContext(ctx, "password grant successful",
+		"connector_id", g.connectorID, "client_id", client.ID,
+		"user_id", identity.UserID,
+		"username", identity.Username, "preferred_username", identity.PreferredUsername,
+		"email", email, "groups", identity.Groups)
+
 	auth := tokens.Authorization{
 		Client:        client,
 		Claims:        tokens.ClaimsFromIdentity(identity),
@@ -99,5 +109,5 @@ func (g *password) Authorize(ctx context.Context, req *Request, client storage.C
 		Nonce:         req.Nonce,
 		ConnectorData: identity.ConnectorData,
 	}
-	return issueTokens(ctx, g.logger, g.issuer, auth, "", shouldIssueRefreshToken(conn, req.Scopes))
+	return issueTokens(ctx, g.logger, g.issuer, auth, "", shouldIssueRefreshToken(conn, client, req.Scopes))
 }

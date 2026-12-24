@@ -1,7 +1,11 @@
 package server
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -22,13 +26,26 @@ import (
 	"github.com/dexidp/dex/storage"
 )
 
-const idJAGAudience = "https://chat.example/"
+const (
+	idJAGClientSecret             = "secret_1"
+	idJAGAudience                 = "https://chat.example/"
+	idJAGClientID                 = "client_1"
+	idJAGConnectorID              = "mock"
+	idJAGUserID                   = "0-385-28089-0"
+	idJAGUserEmail                = "kilgore@kilgore.trout"
+	idJAGEmailScope               = "email"
+	idJAGReadScope                = "chat.read"
+	idJAGSessionBoundClientID     = "bound"
+	idJAGOtherClientID            = "other_client"
+	idJAGOpenIDScope              = "openid"
+	idJAGSessionBoundClientSecret = "secret"
+)
 
 func newIDJAGTestServer(t *testing.T, policies map[string]grants.IDJAGPolicy, updateConfig func(c *Config)) (*httptest.Server, *Server) {
 	t.Helper()
 	ctx := t.Context()
 	return newTestServer(t, func(c *Config) {
-		require.NoError(t, c.Storage.CreateClient(ctx, storage.Client{ID: "client_1", Secret: "secret_1", TrustedPeers: []string{"other_client"}}))
+		require.NoError(t, c.Storage.CreateClient(ctx, storage.Client{ID: idJAGClientID, Secret: idJAGClientSecret, TrustedPeers: []string{idJAGOtherClientID}}))
 		require.NoError(t, c.Storage.CreateClient(ctx, storage.Client{ID: "public_client", Public: true}))
 		require.NoError(t, c.Storage.CreateClient(ctx, storage.Client{ID: "public_client_with_secret", Public: true, Secret: "secret_2"}))
 		c.IDJAG = &grants.IDJAGConfig{Policies: policies}
@@ -44,11 +61,11 @@ func signSubjectToken(t *testing.T, s *Server, clientID, connID string, emailVer
 	token, _, err := s.issuer.SignIDToken(t.Context(), tokens.Authorization{
 		Client: storage.Client{ID: clientID},
 		Claims: storage.Claims{
-			UserID:        "0-385-28089-0",
-			Email:         "kilgore@kilgore.trout",
+			UserID:        idJAGUserID,
+			Email:         idJAGUserEmail,
 			EmailVerified: emailVerified,
 		},
-		Scopes:      append([]string{"openid", "email"}, scopes...),
+		Scopes:      append([]string{idJAGOpenIDScope, idJAGEmailScope}, scopes...),
 		ConnectorID: connID,
 	}, "", "")
 	require.NoError(t, err)
@@ -61,10 +78,10 @@ func idJAGRequest(subjectToken string) url.Values {
 	vals.Set("requested_token_type", oauth2.TokenTypeIDJAG)
 	vals.Set("subject_token_type", oauth2.TokenTypeID)
 	vals.Set("subject_token", subjectToken)
-	vals.Set("connector_id", "mock")
+	vals.Set("connector_id", idJAGConnectorID)
 	vals.Set("audience", idJAGAudience)
-	vals.Set("client_id", "client_1")
-	vals.Set("client_secret", "secret_1")
+	vals.Set("client_id", idJAGClientID)
+	vals.Set("client_secret", idJAGClientSecret)
 	return vals
 }
 
@@ -79,14 +96,14 @@ func postToken(t *testing.T, s *Server, httpServer *httptest.Server, vals url.Va
 
 func TestTokenExchangeIDJAG(t *testing.T) {
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		"client_1": {AllowedAudiences: []string{idJAGAudience}, AllowedScopes: []string{"chat.read"}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {Scopes: []string{idJAGReadScope}}}},
 	}, nil)
 	defer httpServer.Close()
 
-	subjectToken := signSubjectToken(t, s, "client_1", "mock", true)
+	subjectToken := signSubjectToken(t, s, idJAGClientID, idJAGConnectorID, true)
 	vals := idJAGRequest(subjectToken)
 	vals.Set("resource", "https://chat.example/api")
-	vals.Set("scope", "chat.read")
+	vals.Set("scope", idJAGReadScope)
 
 	rr := postToken(t, s, httpServer, vals)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
@@ -109,21 +126,147 @@ func TestTokenExchangeIDJAG(t *testing.T) {
 	require.Equal(t, httpServer.URL, claims.Issuer)
 	require.Equal(t, jwtSubject(t, subjectToken), claims.Subject, "sub is the one in the subject token")
 	require.Equal(t, idJAGAudience, claims.Audience)
-	require.Equal(t, "client_1", claims.ClientID)
+	require.Equal(t, idJAGClientID, claims.ClientID)
 	require.Equal(t, "https://chat.example/api", claims.Resource)
-	require.Equal(t, "chat.read", claims.Scope)
-	require.Equal(t, "kilgore@kilgore.trout", claims.Email)
+	require.Equal(t, idJAGReadScope, claims.Scope)
+	require.Equal(t, idJAGUserEmail, claims.Email)
+	require.True(t, claims.EmailVerified)
+	require.Empty(t, claims.Groups, "groups are not listed for the audience")
 	require.NotEmpty(t, claims.JWTID)
 	require.Equal(t, int64(300), claims.Expiry-claims.IssuedAt)
 }
 
-func TestTokenExchangeIDJAGScopeReduced(t *testing.T) {
+func TestTokenExchangeIDJAGWithoutConnectorID(t *testing.T) {
+	var logs bytes.Buffer
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		"client_1": {AllowedAudiences: []string{idJAGAudience}, AllowedScopes: []string{"chat.read"}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
+	}, func(configuration *Config) {
+		configuration.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	})
+	defer httpServer.Close()
+
+	subjectToken := signSubjectToken(t, s, idJAGClientID, idJAGConnectorID, true)
+	vals := idJAGRequest(subjectToken)
+	vals.Del("connector_id")
+
+	rr := postToken(t, s, httpServer, vals)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	require.Equal(t, "no-store", rr.Header().Get("Cache-Control"))
+	require.Equal(t, "no-cache", rr.Header().Get("Pragma"))
+
+	var res tokens.Response
+	require.NoError(t, json.NewDecoder(rr.Body).Decode(&res))
+	require.Equal(t, oauth2.TokenTypeIDJAG, res.IssuedTokenType)
+	require.Equal(t, jwtSubject(t, subjectToken), decodeIDJAG(t, res.AccessToken).Subject)
+	for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
+		var entry map[string]any
+		require.NoError(t, json.Unmarshal([]byte(line), &entry))
+		if entry["msg"] == "ID-JAG issued" {
+			require.Equal(t, idJAGConnectorID, entry["connector_id"])
+			return
+		}
+	}
+	t.Fatal("missing ID-JAG issuance log")
+}
+
+func TestTokenExchangeIDJAGWithoutConnectorIDConnectorGrantTypeNotAllowed(t *testing.T) {
+	httpServer, server := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 	}, nil)
 	defer httpServer.Close()
 
-	vals := idJAGRequest(signSubjectToken(t, s, "client_1", "mock", true))
+	require.NoError(t, server.storage.UpdateConnector(t.Context(), idJAGConnectorID, func(connector storage.Connector) (storage.Connector, error) {
+		connector.GrantTypes = []string{oauth2.GrantTypeAuthorizationCode}
+		return connector, nil
+	}))
+	server.connectors.Close(idJAGConnectorID)
+	parameters := idJAGRequest(signSubjectToken(t, server, idJAGClientID, idJAGConnectorID, true))
+	parameters.Del("connector_id")
+
+	response := postToken(t, server, httpServer, parameters)
+	require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+	var result struct {
+		Error       string `json:"error"`
+		Description string `json:"error_description"`
+	}
+	require.NoError(t, json.NewDecoder(response.Body).Decode(&result))
+	require.Equal(t, oauth2.InvalidRequest, result.Error)
+	require.Equal(t, "Requested connector does not support this grant type.", result.Description)
+}
+
+func TestTokenExchangeIDJAGWithoutConnectorIDConnectorNotAllowed(t *testing.T) {
+	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
+		"client_2": {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
+	}, func(c *Config) {
+		require.NoError(t, c.Storage.CreateClient(t.Context(), storage.Client{ID: "client_2", Secret: "secret_2", AllowedConnectors: []string{"disallowed-connector"}}))
+	})
+	defer httpServer.Close()
+
+	vals := idJAGRequest(signSubjectToken(t, s, "client_2", idJAGConnectorID, true))
+	vals.Del("connector_id")
+	vals.Set("client_id", "client_2")
+	vals.Set("client_secret", "secret_2")
+
+	rr := postToken(t, s, httpServer, vals)
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+
+	var res struct {
+		Error string `json:"error"`
+	}
+	require.NoError(t, json.NewDecoder(rr.Body).Decode(&res))
+	require.Equal(t, oauth2.InvalidGrant, res.Error)
+}
+
+// failOnceSigner fails the first lookup of the validation keys after failNext
+// is set, like a storage that is briefly unavailable.
+type failOnceSigner struct {
+	signer.Signer
+	failNext bool
+}
+
+func (s *failOnceSigner) ValidationKeys(ctx context.Context) ([]*jose.JSONWebKey, error) {
+	if s.failNext {
+		s.failNext = false
+		return nil, errors.New("storage unavailable")
+	}
+	return s.Signer.ValidationKeys(ctx)
+}
+
+func TestTokenExchangeIDJAGWithoutConnectorIDVerifiesSubjectOnce(t *testing.T) {
+	keys := &failOnceSigner{}
+	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
+		"client_2": {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
+	}, func(c *Config) {
+		keys.Signer = c.Signer
+		c.Signer = keys
+		require.NoError(t, c.Storage.CreateClient(t.Context(), storage.Client{ID: "client_2", Secret: "secret_2", AllowedConnectors: []string{"disallowed-connector"}}))
+	})
+	defer httpServer.Close()
+
+	vals := idJAGRequest(signSubjectToken(t, s, "client_2", idJAGConnectorID, true))
+	vals.Del("connector_id")
+	vals.Set("client_id", "client_2")
+	vals.Set("client_secret", "secret_2")
+
+	keys.failNext = true
+	rr := postToken(t, s, httpServer, vals)
+	require.False(t, keys.failNext, "the subject token was not verified")
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+
+	var res struct {
+		Error string `json:"error"`
+	}
+	require.NoError(t, json.NewDecoder(rr.Body).Decode(&res))
+	require.Equal(t, oauth2.InvalidRequest, res.Error)
+}
+
+func TestTokenExchangeIDJAGScopeReduced(t *testing.T) {
+	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {Scopes: []string{idJAGReadScope}}}},
+	}, nil)
+	defer httpServer.Close()
+
+	vals := idJAGRequest(signSubjectToken(t, s, idJAGClientID, idJAGConnectorID, true))
 	vals.Set("scope", "chat.read chat.write chat.read")
 
 	rr := postToken(t, s, httpServer, vals)
@@ -131,13 +274,38 @@ func TestTokenExchangeIDJAGScopeReduced(t *testing.T) {
 
 	var res tokens.Response
 	require.NoError(t, json.NewDecoder(rr.Body).Decode(&res))
-	require.Equal(t, "chat.read", res.Scope, "scope is required when it differs from the requested scope")
-	require.Equal(t, "chat.read", decodeIDJAG(t, res.AccessToken).Scope)
+	require.Equal(t, idJAGReadScope, res.Scope, "scope is required when it differs from the requested scope")
+	require.Equal(t, idJAGReadScope, decodeIDJAG(t, res.AccessToken).Scope)
+}
+
+func TestTokenExchangeIDJAGAuthorizationDetails(t *testing.T) {
+	for _, authorizationDetails := range []string{"", "{", "[]", `[{"type":"unknown"}]`} {
+		t.Run(authorizationDetails, func(t *testing.T) {
+			var logs bytes.Buffer
+			httpServer, server := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
+				"client_1": {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
+			}, func(configuration *Config) {
+				configuration.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+			})
+			t.Cleanup(httpServer.Close)
+
+			values := idJAGRequest(signSubjectToken(t, server, "client_1", "mock", true))
+			values.Set("authorization_details", authorizationDetails)
+			response := postToken(t, server, httpServer, values)
+			require.Equal(t, http.StatusBadRequest, response.Code)
+			var body map[string]any
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+			require.Equal(t, "invalid_authorization_details", body["error"])
+			require.NotContains(t, body, "access_token")
+			require.Contains(t, logs.String(), `"reason":"unsupported_authorization_details"`)
+			require.NotContains(t, logs.String(), values.Get("subject_token"))
+		})
+	}
 }
 
 func TestTokenExchangeIDJAGES256(t *testing.T) {
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		"client_1": {AllowedAudiences: []string{idJAGAudience}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 	}, func(c *Config) {
 		localConfig := signer.LocalConfig{KeysRotationPeriod: time.Hour.String(), Algorithm: jose.ES256}
 		sig, err := localConfig.Open(t.Context(), c.Storage, time.Hour, time.Now, c.Logger)
@@ -146,7 +314,7 @@ func TestTokenExchangeIDJAGES256(t *testing.T) {
 	})
 	defer httpServer.Close()
 
-	rr := postToken(t, s, httpServer, idJAGRequest(signSubjectToken(t, s, "client_1", "mock", true)))
+	rr := postToken(t, s, httpServer, idJAGRequest(signSubjectToken(t, s, idJAGClientID, idJAGConnectorID, true)))
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 
 	var res tokens.Response
@@ -159,18 +327,19 @@ func TestTokenExchangeIDJAGES256(t *testing.T) {
 func TestTokenExchangeIDJAGMetrics(t *testing.T) {
 	var registry *prometheus.Registry
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		"client_1": {AllowedAudiences: []string{idJAGAudience}, AllowedScopes: []string{"chat.read"}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {Scopes: []string{idJAGReadScope}}}},
 	}, func(c *Config) {
 		registry = c.PrometheusRegistry
 	})
 	defer httpServer.Close()
 
-	subjectToken := signSubjectToken(t, s, "client_1", "mock", true)
+	subjectToken := signSubjectToken(t, s, idJAGClientID, idJAGConnectorID, true)
 	issued := idJAGRequest(subjectToken)
 	issued.Set("scope", "chat.read chat.write")
 	unknownAudience := idJAGRequest(subjectToken)
 	unknownAudience.Set("audience", "https://unknown.example/")
 	for _, vals := range []url.Values{issued, unknownAudience, idJAGRequest("foobar")} {
+		vals.Del("connector_id")
 		postToken(t, s, httpServer, vals)
 	}
 
@@ -191,31 +360,32 @@ dex_id_jag_scope_modifications_total 1
 
 func TestTokenExchangeIDJAGUnverifiedEmail(t *testing.T) {
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		"client_1": {AllowedAudiences: []string{idJAGAudience}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 	}, nil)
 	defer httpServer.Close()
 
-	rr := postToken(t, s, httpServer, idJAGRequest(signSubjectToken(t, s, "client_1", "mock", false)))
+	rr := postToken(t, s, httpServer, idJAGRequest(signSubjectToken(t, s, idJAGClientID, idJAGConnectorID, false)))
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 
 	var res tokens.Response
 	require.NoError(t, json.NewDecoder(rr.Body).Decode(&res))
 	claims := decodeIDJAG(t, res.AccessToken)
 	require.Empty(t, claims.Email)
+	require.False(t, claims.EmailVerified)
 }
 
 func TestTokenExchangeIDJAGAuthTime(t *testing.T) {
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		"client_1": {AllowedAudiences: []string{idJAGAudience}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 	}, nil)
 	defer httpServer.Close()
 
 	authTime := time.Now().Add(-time.Hour).Truncate(time.Second)
 	subjectToken, _, err := s.issuer.SignIDToken(t.Context(), tokens.Authorization{
-		Client:      storage.Client{ID: "client_1"},
-		Claims:      storage.Claims{UserID: "0-385-28089-0"},
-		Scopes:      []string{"openid"},
-		ConnectorID: "mock",
+		Client:      storage.Client{ID: idJAGClientID},
+		Claims:      storage.Claims{UserID: idJAGUserID},
+		Scopes:      []string{idJAGOpenIDScope},
+		ConnectorID: idJAGConnectorID,
 		AuthTime:    authTime,
 	}, "", "")
 	require.NoError(t, err)
@@ -226,25 +396,66 @@ func TestTokenExchangeIDJAGAuthTime(t *testing.T) {
 	require.NoError(t, json.NewDecoder(rr.Body).Decode(&res))
 	require.Equal(t, authTime.Unix(), decodeIDJAG(t, res.AccessToken).AuthTime)
 
-	rr = postToken(t, s, httpServer, idJAGRequest(signSubjectToken(t, s, "client_1", "mock", true)))
+	rr = postToken(t, s, httpServer, idJAGRequest(signSubjectToken(t, s, idJAGClientID, idJAGConnectorID, true)))
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	require.NoError(t, json.NewDecoder(rr.Body).Decode(&res))
 	require.Zero(t, decodeIDJAG(t, res.AccessToken).AuthTime, "no auth_time in the subject token, none in the ID-JAG")
 }
 
-func TestTokenExchangeIDJAGAudienceClientID(t *testing.T) {
+func TestTokenExchangeIDJAGAudienceClaims(t *testing.T) {
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
 		"client_1": {
-			AllowedAudiences:  []string{idJAGAudience, "https://wiki.example/"},
-			AudienceClientIDs: map[string]string{idJAGAudience: "f53f191f9311af35"},
+			Audiences: map[string]grants.IDJAGAudience{
+				idJAGAudience:           {Claims: []string{"groups"}},
+				"https://wiki.example/": {},
+			},
 		},
 	}, nil)
 	defer httpServer.Close()
 
-	subjectToken := signSubjectToken(t, s, "client_1", "mock", true)
+	subjectToken, _, err := s.issuer.SignIDToken(t.Context(), tokens.Authorization{
+		Client:      storage.Client{ID: "client_1"},
+		Claims:      storage.Claims{UserID: "0-385-28089-0", Groups: []string{"authors", "readers"}},
+		Scopes:      []string{"openid", "groups"},
+		ConnectorID: "mock",
+	}, "", "")
+	require.NoError(t, err)
+
+	for audience, want := range map[string][]string{
+		idJAGAudience:           {"authors", "readers"},
+		"https://wiki.example/": nil,
+	} {
+		vals := idJAGRequest(subjectToken)
+		vals.Set("audience", audience)
+		rr := postToken(t, s, httpServer, vals)
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		var res tokens.Response
+		require.NoError(t, json.NewDecoder(rr.Body).Decode(&res))
+		require.Equal(t, want, decodeIDJAG(t, res.AccessToken).Groups, audience)
+	}
+
+	rr := postToken(t, s, httpServer, idJAGRequest(signSubjectToken(t, s, "client_1", "mock", true)))
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var res tokens.Response
+	require.NoError(t, json.NewDecoder(rr.Body).Decode(&res))
+	require.Empty(t, decodeIDJAG(t, res.AccessToken).Groups, "no groups in the subject token, none in the ID-JAG")
+}
+
+func TestTokenExchangeIDJAGAudienceClientID(t *testing.T) {
+	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
+		idJAGClientID: {
+			Audiences: map[string]grants.IDJAGAudience{
+				idJAGAudience:           {ClientID: "f53f191f9311af35"},
+				"https://wiki.example/": {},
+			},
+		},
+	}, nil)
+	defer httpServer.Close()
+
+	subjectToken := signSubjectToken(t, s, idJAGClientID, idJAGConnectorID, true)
 	for audience, want := range map[string]string{
 		idJAGAudience:           "f53f191f9311af35",
-		"https://wiki.example/": "client_1",
+		"https://wiki.example/": idJAGClientID,
 	} {
 		vals := idJAGRequest(subjectToken)
 		vals.Set("audience", audience)
@@ -256,15 +467,55 @@ func TestTokenExchangeIDJAGAudienceClientID(t *testing.T) {
 	}
 }
 
+func TestTokenExchangeIDJAGAudienceScopes(t *testing.T) {
+	const wikiAudience = "https://wiki.example/"
+	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
+		idJAGClientID: {
+			Audiences: map[string]grants.IDJAGAudience{
+				idJAGAudience: {Scopes: []string{idJAGReadScope}},
+				wikiAudience:  {Scopes: []string{"wiki.read"}},
+			},
+		},
+	}, nil)
+	defer httpServer.Close()
+
+	subjectToken := signSubjectToken(t, s, idJAGClientID, idJAGConnectorID, true)
+	for audience, want := range map[string]string{
+		idJAGAudience: idJAGReadScope,
+		wikiAudience:  "wiki.read",
+	} {
+		vals := idJAGRequest(subjectToken)
+		vals.Set("audience", audience)
+		vals.Set("scope", "chat.read wiki.read")
+		rr := postToken(t, s, httpServer, vals)
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		var res tokens.Response
+		require.NoError(t, json.NewDecoder(rr.Body).Decode(&res))
+		require.Equal(t, want, res.Scope, audience)
+		require.Equal(t, want, decodeIDJAG(t, res.AccessToken).Scope, audience)
+	}
+
+	vals := idJAGRequest(subjectToken)
+	vals.Set("audience", wikiAudience)
+	vals.Set("scope", idJAGReadScope)
+	rr := postToken(t, s, httpServer, vals)
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	var res struct {
+		Error string `json:"error"`
+	}
+	require.NoError(t, json.NewDecoder(rr.Body).Decode(&res))
+	require.Equal(t, oauth2.InvalidScope, res.Error)
+}
+
 func TestTokenExchangeIDJAGCustomExpiry(t *testing.T) {
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		"client_1": {AllowedAudiences: []string{idJAGAudience}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 	}, func(c *Config) {
 		c.IDJAG.ValidFor = 10 * time.Minute
 	})
 	defer httpServer.Close()
 
-	rr := postToken(t, s, httpServer, idJAGRequest(signSubjectToken(t, s, "client_1", "mock", true)))
+	rr := postToken(t, s, httpServer, idJAGRequest(signSubjectToken(t, s, idJAGClientID, idJAGConnectorID, true)))
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 
 	var res tokens.Response
@@ -274,10 +525,10 @@ func TestTokenExchangeIDJAGCustomExpiry(t *testing.T) {
 
 func TestTokenExchangeIDJAGRejected(t *testing.T) {
 	policies := map[string]grants.IDJAGPolicy{
-		"client_1":                  {AllowedAudiences: []string{idJAGAudience}, AllowedScopes: []string{"chat.read"}},
-		"public_client":             {AllowedAudiences: []string{idJAGAudience}},
-		"public_client_with_secret": {AllowedAudiences: []string{idJAGAudience}},
-		"other_client":              {AllowedAudiences: []string{"https://calendar.example/"}},
+		idJAGClientID:               {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {Scopes: []string{idJAGReadScope}}}},
+		"public_client":             {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
+		"public_client_with_secret": {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
+		idJAGOtherClientID:          {Audiences: map[string]grants.IDJAGAudience{"https://calendar.example/": {}}},
 	}
 
 	tests := []struct {
@@ -292,7 +543,7 @@ func TestTokenExchangeIDJAGRejected(t *testing.T) {
 			modify: func(vals url.Values, subject func(string, string, ...string) string) {
 				vals.Set("client_id", "public_client")
 				vals.Del("client_secret")
-				vals.Set("subject_token", subject("public_client", "mock"))
+				vals.Set("subject_token", subject("public_client", idJAGConnectorID))
 			},
 			wantCode:  http.StatusUnauthorized,
 			wantError: oauth2.InvalidClient,
@@ -302,14 +553,34 @@ func TestTokenExchangeIDJAGRejected(t *testing.T) {
 			modify: func(vals url.Values, subject func(string, string, ...string) string) {
 				vals.Set("client_id", "public_client_with_secret")
 				vals.Set("client_secret", "secret_2")
-				vals.Set("subject_token", subject("public_client_with_secret", "mock"))
+				vals.Set("subject_token", subject("public_client_with_secret", idJAGConnectorID))
 			},
 			wantCode:  http.StatusUnauthorized,
 			wantError: oauth2.InvalidClient,
 		},
 		{
-			name:      "missing connector_id",
-			modify:    func(vals url.Values, _ func(string, string, ...string) string) { vals.Del("connector_id") },
+			name: "no connector_id, malformed subject_token",
+			modify: func(vals url.Values, _ func(string, string, ...string) string) {
+				vals.Del("connector_id")
+				vals.Set("subject_token", "foobar")
+			},
+			wantCode:  http.StatusBadRequest,
+			wantError: oauth2.InvalidRequest,
+		},
+		{
+			name: "no connector_id, subject_token issued without a connector",
+			modify: func(vals url.Values, subject func(string, string, ...string) string) {
+				vals.Del("connector_id")
+				vals.Set("subject_token", subject(idJAGClientID, ""))
+			},
+			wantCode:  http.StatusBadRequest,
+			wantError: oauth2.InvalidRequest,
+		},
+		{
+			name: "subject_token issued without a connector",
+			modify: func(vals url.Values, subject func(string, string, ...string) string) {
+				vals.Set("subject_token", subject(idJAGClientID, ""))
+			},
 			wantCode:  http.StatusBadRequest,
 			wantError: oauth2.InvalidRequest,
 		},
@@ -359,7 +630,7 @@ func TestTokenExchangeIDJAGRejected(t *testing.T) {
 			wantError: oauth2.InvalidRequest,
 		},
 		{
-			name:      "subject_token not signed by dex",
+			name:      "malformed subject_token",
 			modify:    func(vals url.Values, _ func(string, string, ...string) string) { vals.Set("subject_token", "foobar") },
 			wantCode:  http.StatusBadRequest,
 			wantError: oauth2.InvalidRequest,
@@ -367,7 +638,7 @@ func TestTokenExchangeIDJAGRejected(t *testing.T) {
 		{
 			name: "subject_token issued to another client",
 			modify: func(vals url.Values, subject func(string, string, ...string) string) {
-				vals.Set("subject_token", subject("other_client", "mock"))
+				vals.Set("subject_token", subject(idJAGOtherClientID, idJAGConnectorID))
 			},
 			wantCode:  http.StatusBadRequest,
 			wantError: oauth2.InvalidRequest,
@@ -375,7 +646,7 @@ func TestTokenExchangeIDJAGRejected(t *testing.T) {
 		{
 			name: "subject_token issued to a client that has this one as a cross-client peer",
 			modify: func(vals url.Values, subject func(string, string, ...string) string) {
-				vals.Set("subject_token", subject("other_client", "mock", "audience:server:client_id:client_1"))
+				vals.Set("subject_token", subject(idJAGOtherClientID, idJAGConnectorID, "audience:server:client_id:client_1"))
 			},
 			wantCode:  http.StatusBadRequest,
 			wantError: oauth2.InvalidRequest,
@@ -383,7 +654,7 @@ func TestTokenExchangeIDJAGRejected(t *testing.T) {
 		{
 			name: "subject_token from another connector",
 			modify: func(vals url.Values, subject func(string, string, ...string) string) {
-				vals.Set("subject_token", subject("client_1", "other"))
+				vals.Set("subject_token", subject(idJAGClientID, "other"))
 			},
 			wantCode:  http.StatusBadRequest,
 			wantError: oauth2.InvalidRequest,
@@ -420,7 +691,7 @@ func TestTokenExchangeIDJAGRejected(t *testing.T) {
 			subject := func(clientID, connID string, scopes ...string) string {
 				return signSubjectToken(t, s, clientID, connID, true, scopes...)
 			}
-			vals := idJAGRequest(subject("client_1", "mock"))
+			vals := idJAGRequest(subject(idJAGClientID, idJAGConnectorID))
 			tc.modify(vals, subject)
 
 			rr := postToken(t, s, httpServer, vals)
@@ -431,17 +702,23 @@ func TestTokenExchangeIDJAGRejected(t *testing.T) {
 			}
 			require.NoError(t, json.NewDecoder(rr.Body).Decode(&res))
 			require.Equal(t, tc.wantError, res.Error)
+
+			vals.Del("connector_id")
+			rr = postToken(t, s, httpServer, vals)
+			require.Equal(t, tc.wantCode, rr.Code, rr.Body.String())
+			require.NoError(t, json.NewDecoder(rr.Body).Decode(&res))
+			require.Equal(t, tc.wantError, res.Error)
 		})
 	}
 }
 
 func TestTokenExchangeIDJAGClientWithoutPolicy(t *testing.T) {
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		"other_client": {AllowedAudiences: []string{idJAGAudience}},
+		idJAGOtherClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 	}, nil)
 	defer httpServer.Close()
 
-	rr := postToken(t, s, httpServer, idJAGRequest(signSubjectToken(t, s, "client_1", "mock", true)))
+	rr := postToken(t, s, httpServer, idJAGRequest(signSubjectToken(t, s, idJAGClientID, idJAGConnectorID, true)))
 	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
 	require.Contains(t, rr.Body.String(), oauth2.AccessDenied)
 }
@@ -452,14 +729,14 @@ func TestTokenExchangeIDJAGDisabled(t *testing.T) {
 	})
 	defer httpServer.Close()
 
-	rr := postToken(t, s, httpServer, idJAGRequest(signSubjectToken(t, s, "client_1", "mock", true)))
+	rr := postToken(t, s, httpServer, idJAGRequest(signSubjectToken(t, s, idJAGClientID, idJAGConnectorID, true)))
 	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
 	require.Contains(t, rr.Body.String(), "Invalid requested_token_type.")
 }
 
 func TestTokenExchangeIDJAGEnabledPlainExchange(t *testing.T) {
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		"client_1": {AllowedAudiences: []string{idJAGAudience}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 	}, nil)
 	defer httpServer.Close()
 
@@ -483,18 +760,20 @@ func TestTokenExchangeIDJAGEnabledPlainExchange(t *testing.T) {
 func TestTokenExchangeIDJAGExpiredSubject(t *testing.T) {
 	now := time.Now()
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		"client_1": {AllowedAudiences: []string{idJAGAudience}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 	}, func(c *Config) {
 		c.Now = func() time.Time { return now }
 	})
 	defer httpServer.Close()
 
-	subjectToken := signSubjectToken(t, s, "client_1", "mock", true)
+	subjectToken := signSubjectToken(t, s, idJAGClientID, idJAGConnectorID, true)
 	now = now.Add(25 * time.Hour)
 
-	rr := postToken(t, s, httpServer, idJAGRequest(subjectToken))
-	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
-	require.Contains(t, rr.Body.String(), oauth2.InvalidRequest)
+	parameters := idJAGRequest(subjectToken)
+	parameters.Del("connector_id")
+	response := postToken(t, s, httpServer, parameters)
+	require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+	require.Contains(t, response.Body.String(), oauth2.InvalidRequest)
 }
 
 func TestDiscoveryIDJAG(t *testing.T) {
@@ -546,14 +825,14 @@ func jwtSubject(t *testing.T, token string) string {
 func TestTokenExchangeIDJAGNotADexToken(t *testing.T) {
 	var sig signer.Signer
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		"client_1": {AllowedAudiences: []string{idJAGAudience, "client_1"}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}, idJAGClientID: {}}},
 	}, func(c *Config) {
 		sig = c.Signer
 	})
 	defer httpServer.Close()
 
-	vals := idJAGRequest(signSubjectToken(t, s, "client_1", "mock", true))
-	vals.Set("audience", "client_1")
+	vals := idJAGRequest(signSubjectToken(t, s, idJAGClientID, idJAGConnectorID, true))
+	vals.Set("audience", idJAGClientID)
 	rr := postToken(t, s, httpServer, vals)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	var res tokens.Response
@@ -572,8 +851,8 @@ func TestTokenExchangeIDJAGNotADexToken(t *testing.T) {
 	now := time.Now()
 	logoutToken, err := json.Marshal(map[string]any{
 		"iss":    httpServer.URL,
-		"sub":    jwtSubject(t, signSubjectToken(t, s, "client_1", "mock", true)),
-		"aud":    "client_1",
+		"sub":    jwtSubject(t, signSubjectToken(t, s, idJAGClientID, idJAGConnectorID, true)),
+		"aud":    idJAGClientID,
 		"iat":    now.Unix(),
 		"exp":    now.Add(time.Minute).Unix(),
 		"jti":    "logout",
@@ -589,21 +868,21 @@ func TestTokenExchangeIDJAGNotADexToken(t *testing.T) {
 func TestTokenExchangeIDJAGEndedSession(t *testing.T) {
 	ctx := t.Context()
 	httpServer, s := newTestServerWithSessions(t, func(c *Config) {
-		require.NoError(t, c.Storage.CreateClient(ctx, storage.Client{ID: "bound", Secret: "secret", RefreshTokenLifetime: storage.RefreshTokenLifetimeSession}))
-		require.NoError(t, c.Storage.CreateClient(ctx, storage.Client{ID: "client_1", Secret: "secret_1"}))
+		require.NoError(t, c.Storage.CreateClient(ctx, storage.Client{ID: idJAGSessionBoundClientID, Secret: idJAGSessionBoundClientSecret, RefreshTokenLifetime: storage.RefreshTokenLifetimeSession}))
+		require.NoError(t, c.Storage.CreateClient(ctx, storage.Client{ID: idJAGClientID, Secret: idJAGClientSecret}))
 		c.IDJAG = &grants.IDJAGConfig{Policies: map[string]grants.IDJAGPolicy{
-			"bound":    {AllowedAudiences: []string{idJAGAudience}},
-			"client_1": {AllowedAudiences: []string{idJAGAudience}},
+			idJAGSessionBoundClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
+			idJAGClientID:             {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 		}}
 	})
 	defer httpServer.Close()
 
-	for clientID, secret := range map[string]string{"bound": "secret", "client_1": "secret_1"} {
+	for clientID, secret := range map[string]string{idJAGSessionBoundClientID: idJAGSessionBoundClientSecret, idJAGClientID: idJAGClientSecret} {
 		subjectToken, _, err := s.issuer.SignIDToken(ctx, tokens.Authorization{
 			Client:      storage.Client{ID: clientID},
-			Claims:      storage.Claims{UserID: "0-385-28089-0"},
-			Scopes:      []string{"openid"},
-			ConnectorID: "mock",
+			Claims:      storage.Claims{UserID: idJAGUserID},
+			Scopes:      []string{idJAGOpenIDScope},
+			ConnectorID: idJAGConnectorID,
 			SessionID:   "ended-session",
 		}, "", "")
 		require.NoError(t, err)
@@ -612,7 +891,7 @@ func TestTokenExchangeIDJAGEndedSession(t *testing.T) {
 		vals.Set("client_id", clientID)
 		vals.Set("client_secret", secret)
 		rr := postToken(t, s, httpServer, vals)
-		if clientID == "bound" {
+		if clientID == idJAGSessionBoundClientID {
 			require.Equal(t, http.StatusBadRequest, rr.Code, "the session of a session-bound client has ended: %s", rr.Body.String())
 		} else {
 			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
@@ -625,15 +904,15 @@ func TestTokenExchangeIDJAGEndedSession(t *testing.T) {
 // (draft-ietf-oauth-identity-assertion-authz-grant-06 §4.3.3).
 func TestTokenExchangeIDJAGAccessTokenSubject(t *testing.T) {
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		"client_1": {AllowedAudiences: []string{idJAGAudience}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 	}, nil)
 	defer httpServer.Close()
 
 	accessToken, _, err := s.issuer.SignAccessToken(t.Context(), tokens.Authorization{
-		Client:      storage.Client{ID: "client_1"},
-		Claims:      storage.Claims{UserID: "0-385-28089-0", Email: "kilgore@kilgore.trout", EmailVerified: true},
-		Scopes:      []string{"openid", "email"},
-		ConnectorID: "mock",
+		Client:      storage.Client{ID: idJAGClientID},
+		Claims:      storage.Claims{UserID: idJAGUserID, Email: idJAGUserEmail, EmailVerified: true},
+		Scopes:      []string{idJAGOpenIDScope, idJAGEmailScope},
+		ConnectorID: idJAGConnectorID,
 	})
 	require.NoError(t, err)
 	require.Equal(t, signer.TypeAccessToken, tokenTyp(t, accessToken))
@@ -656,22 +935,22 @@ func tokenTyp(t *testing.T, token string) string {
 // one, also when the policy client is among that token's audiences.
 func TestTokenExchangeIDJAGOtherClientAccessToken(t *testing.T) {
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		"client_1": {AllowedAudiences: []string{idJAGAudience}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 	}, func(c *Config) {
-		require.NoError(t, c.Storage.CreateClient(t.Context(), storage.Client{ID: "other_client", Secret: "secret_3"}))
+		require.NoError(t, c.Storage.CreateClient(t.Context(), storage.Client{ID: idJAGOtherClientID, Secret: "secret_3"}))
 	})
 	defer httpServer.Close()
 
 	for name, scopes := range map[string][]string{
-		"own audience only":             {"openid", "email"},
-		"policy client among audiences": {"openid", "email", "audience:server:client_id:client_1"},
+		"own audience only":             {idJAGOpenIDScope, idJAGEmailScope},
+		"policy client among audiences": {idJAGOpenIDScope, idJAGEmailScope, "audience:server:client_id:client_1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			accessToken, _, err := s.issuer.SignAccessToken(t.Context(), tokens.Authorization{
-				Client:      storage.Client{ID: "other_client"},
-				Claims:      storage.Claims{UserID: "0-385-28089-0", Email: "kilgore@kilgore.trout", EmailVerified: true},
+				Client:      storage.Client{ID: idJAGOtherClientID},
+				Claims:      storage.Claims{UserID: idJAGUserID, Email: idJAGUserEmail, EmailVerified: true},
 				Scopes:      scopes,
-				ConnectorID: "mock",
+				ConnectorID: idJAGConnectorID,
 			})
 			require.NoError(t, err)
 			require.Empty(t, tokenTyp(t, accessToken), "a client without an ID-JAG policy keeps untyped access tokens")

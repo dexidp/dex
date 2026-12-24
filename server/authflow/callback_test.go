@@ -89,7 +89,7 @@ func TestConnectorCallbackErrorStatus(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			_, s := newTestHandler(t, func(c *testFlowConfig) {
-				c.Connectors = connectors.NewCache(c.Storage, func(storage.Connector) (connector.Connector, error) {
+				c.Connectors = connectors.NewCache(t.Context(), c.Storage, func(storage.Connector) (connector.Connector, error) {
 					return failingCallbackConnector{err: tc.err}, nil
 				})
 			})

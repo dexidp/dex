@@ -122,7 +122,7 @@ func newServer(ctx context.Context, c Config) (*Server, error) {
 			s.issuer.TypedAccessTokenClients[clientID] = true
 		}
 	}
-	s.connectors = connectors.NewCache(s.storage, connectors.Resolver(s.storage, s.logger, ConnectorsConfig))
+	s.connectors = connectors.NewCache(ctx, s.storage, connectors.Resolver(s.storage, s.logger, ConnectorsConfig))
 	s.connectors.OnLoad = func(conn storage.Connector) error {
 		if err := s.expiryPolicy.Upsert(conn.ID, conn.Expiry); err != nil {
 			return fmt.Errorf("invalid connector expiry: %v", err)
@@ -204,6 +204,7 @@ func (s *Server) openConnectors(ctx context.Context, c Config) error {
 
 	var failedCount int
 	for _, conn := range storageConnectors {
+		s.logger.Info("opening connector", "connector_id", conn.ID, "connector_type", conn.Type)
 		if _, err := s.connectors.Open(conn); err != nil {
 			failedCount++
 			if c.ContinueOnConnectorFailure {

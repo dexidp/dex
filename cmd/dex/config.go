@@ -145,6 +145,9 @@ func (c Config) Validate() error {
 		if err := storage.ValidateRefreshTokenLifetime(client.RefreshTokenLifetime); err != nil {
 			return fmt.Errorf("staticClients: client %q: %w", client.ID, err)
 		}
+		if err := storage.ValidateGrantTypes(client.GrantTypes); err != nil {
+			return fmt.Errorf("staticClients: client %q: %w", client.ID, err)
+		}
 		if client.IDJAGPolicy != nil && !c.OAuth2.TokenExchange.idJAGEnabled() {
 			return fmt.Errorf("staticClients: client %q has idJAGPolicies but %s is not listed in oauth2.tokenExchange.tokenTypes", client.ID, oauth2.TokenTypeIDJAG)
 		}
@@ -152,9 +155,11 @@ func (c Config) Validate() error {
 			return fmt.Errorf("staticClients: client %q is public and cannot have idJAGPolicies", client.ID)
 		}
 		if client.IDJAGPolicy != nil {
-			for aud, id := range client.IDJAGPolicy.AudienceClientIDs {
-				if !slices.Contains(client.IDJAGPolicy.AllowedAudiences, aud) || id == "" {
-					return fmt.Errorf("staticClients: client %q: idJAGPolicies.audienceClientIDs: %q needs a client ID and must be in allowedAudiences", client.ID, aud)
+			for aud, policy := range client.IDJAGPolicy.Audiences {
+				for _, claim := range policy.Claims {
+					if claim != "groups" {
+						return fmt.Errorf("staticClients: client %q: idJAGPolicies.audiences: unsupported claim %q for %q", client.ID, claim, aud)
+					}
 				}
 			}
 		}
@@ -225,9 +230,20 @@ type staticClient struct {
 
 // IDJAGPolicy is a client's ID-JAG policy.
 type IDJAGPolicy struct {
-	AllowedAudiences  []string          `json:"allowedAudiences"`
-	AllowedScopes     []string          `json:"allowedScopes"`
-	AudienceClientIDs map[string]string `json:"audienceClientIDs,omitempty"`
+	// Audiences maps each audience the client may request an ID-JAG for to what
+	// it may request there.
+	Audiences map[string]IDJAGAudience `json:"audiences"`
+}
+
+// IDJAGAudience is a client's ID-JAG policy at one audience.
+type IDJAGAudience struct {
+	// ClientID is the client's ID at the audience, when it differs from its ID
+	// in dex.
+	ClientID string   `json:"clientID,omitempty"`
+	Scopes   []string `json:"scopes,omitempty"`
+	// Claims lists the subject token claims to copy into the ID-JAGs for the
+	// audience. Only "groups" is supported.
+	Claims []string `json:"claims,omitempty"`
 }
 
 type password storage.Password

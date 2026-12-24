@@ -524,6 +524,11 @@ var migrations = []migration{
 	},
 	{
 		stmts: []string{
+			`alter table client add column grant_types bytea;`,
+		},
+	},
+	{
+		stmts: []string{
 			`alter table refresh_token add column rotation bytea;`,
 		},
 	},
