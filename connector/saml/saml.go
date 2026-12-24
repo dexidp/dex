@@ -653,8 +653,8 @@ func (p *provider) HandlePOST(s connector.Scopes, samlResponse, inResponseTo str
 
 	// The Assertion's Issuer is checked even when only the Assertion is signed,
 	// so a certificate in the CA bundle can't assert for another issuer.
-	if p.ssoIssuer != "" && assertion.Issuer.Issuer != p.ssoIssuer {
-		if err = p.strictCheck(fmt.Errorf("expected Assertion Issuer value %s, got %s", p.ssoIssuer, assertion.Issuer.Issuer)); err != nil {
+	if st.ssoIssuer != "" && assertion.Issuer.Issuer != st.ssoIssuer {
+		if err = p.strictCheck(fmt.Errorf("expected Assertion Issuer value %s, got %s", st.ssoIssuer, assertion.Issuer.Issuer)); err != nil {
 			return ident, err
 		}
 	}
