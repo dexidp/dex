@@ -213,6 +213,9 @@ web:
 #             - "chat.read"
 #           # The client's ID at this audience, when it differs from "wiki-app".
 #           clientID: "f53f191f9311af35"
+#           # Subject token claims copied into the ID-JAGs for this audience.
+#           # Only "groups" is supported.
+#           claims: ["groups"]
 
 # Connectors are used to authenticate users against upstream identity providers.
 #
