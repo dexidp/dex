@@ -421,7 +421,11 @@ func formatTeamName(org string, team string) string {
 // from at least 1 org, or member of org with no teams
 func (c *githubConnector) groupsForOrgs(ctx context.Context, client *http.Client, userName string) ([]string, error) {
 	groups := make([]string, 0)
-	var inOrgNoTeams bool
+	var (
+		inOrgNoTeams bool
+		allTeams     []team
+		fetched      bool
+	)
 	for _, org := range c.orgs {
 		inOrg, err := c.userInOrg(ctx, client, userName, org.Name)
 		if err != nil {
@@ -431,10 +435,14 @@ func (c *githubConnector) groupsForOrgs(ctx context.Context, client *http.Client
 			continue
 		}
 
-		teams, err := c.teamsForOrg(ctx, client, org.Name)
-		if err != nil {
-			return nil, err
+		// The response covers all orgs, so one fetch is enough.
+		if !fetched {
+			if allTeams, err = c.userTeams(ctx, client); err != nil {
+				return nil, err
+			}
+			fetched = true
 		}
+		teams := c.filterTeamsByOrg(allTeams, org.Name)
 		// User is in at least one org. User is authorized if no teams are specified
 		// in config; include all teams in claim. Otherwise filter out teams not in
 		// 'teams' list in config.
@@ -521,25 +529,14 @@ func (c *githubConnector) userOrgs(ctx context.Context, client *http.Client) ([]
 // userOrgTeams retrieves teams which current user belongs to.
 // Method returns a map where key is an org name and value list of teams under the org.
 func (c *githubConnector) userOrgTeams(ctx context.Context, client *http.Client) (map[string][]string, error) {
+	teams, err := c.userTeams(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+
 	groups := make(map[string][]string)
-	apiURL := c.apiURL + "/user/teams"
-	for {
-		// https://developer.github.com/v3/orgs/teams/#list-user-teams
-		var (
-			teams []team
-			err   error
-		)
-		if apiURL, err = get(ctx, client, apiURL, &teams); err != nil {
-			return nil, fmt.Errorf("github: get teams: %v", err)
-		}
-
-		for _, t := range teams {
-			groups[t.Org.Login] = append(groups[t.Org.Login], c.teamGroupClaims(t)...)
-		}
-
-		if apiURL == "" {
-			break
-		}
+	for _, t := range teams {
+		groups[t.Org.Login] = append(groups[t.Org.Login], c.teamGroupClaims(t)...)
 	}
 
 	return groups, nil
@@ -793,9 +790,19 @@ type org struct {
 // The HTTP passed client is expected to be constructed by the golang.org/x/oauth2 package,
 // which inserts a bearer token as part of the request.
 func (c *githubConnector) teamsForOrg(ctx context.Context, client *http.Client, orgName string) ([]string, error) {
-	apiURL, groups := c.apiURL+"/user/teams", []string{}
-	warnedCaseMismatch := false
+	teams, err := c.userTeams(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+	return c.filterTeamsByOrg(teams, orgName), nil
+}
+
+// userTeams returns the teams of the current user in all organizations.
+func (c *githubConnector) userTeams(ctx context.Context, client *http.Client) ([]team, error) {
+	var allTeams []team
+	apiURL := c.apiURL + "/user/teams"
 	for {
+		// https://docs.github.com/en/rest/teams/teams?apiVersion=2026-03-10#list-teams-for-the-authenticated-user
 		var (
 			teams []team
 			err   error
@@ -804,29 +811,37 @@ func (c *githubConnector) teamsForOrg(ctx context.Context, client *http.Client, 
 			return nil, fmt.Errorf("github: get teams: %v", err)
 		}
 
-		for _, t := range teams {
-			// GitHub org names are case-insensitive. Groups are built from the name in the
-			// config, so warn if it differs from the canonical login returned by the API.
-			// https://docs.github.com/en/rest/teams/teams?apiVersion=2026-03-10#list-teams-for-the-authenticated-user
-			if strings.EqualFold(t.Org.Login, orgName) {
-				if !warnedCaseMismatch && t.Org.Login != orgName {
-					c.logger.Warn(
-						"org name in config differs in case from GitHub; use the canonical name to keep group claims consistent",
-						"org", orgName,
-						"canonical", t.Org.Login,
-					)
-					warnedCaseMismatch = true
-				}
-				groups = append(groups, c.teamGroupClaims(t)...)
-			}
-		}
+		allTeams = append(allTeams, teams...)
 
 		if apiURL == "" {
 			break
 		}
 	}
 
-	return groups, nil
+	return allTeams, nil
+}
+
+// filterTeamsByOrg returns group claims for the teams that belong to the organization.
+func (c *githubConnector) filterTeamsByOrg(teams []team, orgName string) []string {
+	groups := []string{}
+	warnedCaseMismatch := false
+	for _, t := range teams {
+		// GitHub org names are case-insensitive. Groups are built from the name in the
+		// config, so warn if it differs from the canonical login returned by the API.
+		if !strings.EqualFold(t.Org.Login, orgName) {
+			continue
+		}
+		if !warnedCaseMismatch && t.Org.Login != orgName {
+			c.logger.Warn(
+				"org name in config differs in case from GitHub; use the canonical name to keep group claims consistent",
+				"org", orgName,
+				"canonical", t.Org.Login,
+			)
+			warnedCaseMismatch = true
+		}
+		groups = append(groups, c.teamGroupClaims(t)...)
+	}
+	return groups
 }
 
 // teamGroupClaims returns team slug if 'teamNameField' option is set to

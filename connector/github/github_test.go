@@ -785,6 +785,38 @@ func TestGroupsForOrgs_InRequiredTeam(t *testing.T) {
 	expectEquals(t, groups, []string{"required-org:devs"})
 }
 
+// The user's teams are fetched once, however many orgs are configured, and org
+// names from the config still match regardless of case.
+func TestGroupsForOrgs_FetchesTeamsOnce(t *testing.T) {
+	var teamCalls atomic.Int32
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/user/teams" {
+			// Org membership check.
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		teamCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode([]team{
+			{Name: "team-1", Org: org{Login: "org-1"}},
+			{Name: "team-2", Org: org{Login: "org-2"}},
+			{Name: "team-3", Org: org{Login: "org-2"}},
+		})
+	}))
+	defer s.Close()
+
+	c := githubConnector{
+		apiURL: s.URL,
+		logger: slog.New(slog.DiscardHandler),
+		orgs:   []Org{{Name: "org-1"}, {Name: "Org-2", Teams: []string{"team-2"}}, {Name: "org-3"}},
+	}
+	groups, err := c.groupsForOrgs(context.Background(), newClient(), "some-login")
+
+	expectNil(t, err)
+	expectEquals(t, groups, []string{"org-1:team-1", "Org-2:team-2"})
+	expectEquals(t, teamCalls.Load(), int32(1))
+}
+
 func newTestServer(responses map[string]testResponse) *httptest.Server {
 	var s *httptest.Server
 	s = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
