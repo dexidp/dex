@@ -38,7 +38,7 @@ func (h *Handler) writeResponse(w http.ResponseWriter, r *http.Request, authReq 
 
 	ctx := r.Context()
 	if h.Now().After(authReq.Expiry) {
-		h.renderError(r, w, http.StatusBadRequest, "User session has expired.")
+		h.renderLoginExpired(r, w)
 		return
 	}
 
@@ -47,7 +47,8 @@ func (h *Handler) writeResponse(w http.ResponseWriter, r *http.Request, authReq 
 			h.Logger.ErrorContext(r.Context(), "Failed to delete authorization request", "err", err)
 			h.renderError(r, w, http.StatusInternalServerError, "Internal server error.")
 		} else {
-			h.renderError(r, w, http.StatusBadRequest, "User session error.")
+			// Another request completed this auth request, or garbage collection removed it.
+			h.renderLoginExpired(r, w)
 		}
 		return
 	}
