@@ -458,6 +458,9 @@ func (r responseTest) run(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn.now = func() time.Time { return now }
+	if conn.validator != nil && len(conn.certs) > 0 {
+		conn.validator.Clock = dsig.NewFakeClockAt(conn.certs[0].NotBefore.Add(time.Hour))
+	}
 	resp, err := os.ReadFile(r.respFile)
 	if err != nil {
 		t.Fatal(err)
@@ -600,6 +603,7 @@ func runVerify(t *testing.T, ca string, resp string, shouldSucceed bool) {
 	s := certStore{[]*x509.Certificate{cert}}
 
 	validator := dsig.NewDefaultValidationContext(s)
+	validator.Clock = dsig.NewFakeClockAt(cert.NotBefore.Add(time.Hour))
 
 	data, err := os.ReadFile(resp)
 	if err != nil {
@@ -2384,5 +2388,105 @@ func TestSLOEndToEnd(t *testing.T) {
 		nil)
 	if err := conn.HandleLogoutCallbackWithState(context.Background(), badCallbackReq, connectorState); err == nil {
 		t.Error("expected error for InResponseTo mismatch")
+	}
+}
+
+// TestGroupsWhitelistDisallowedErrorType verifies that a response from a user
+// outside allowedGroups produces a connector.UserNotInRequiredGroupsError, so
+// the callback handler can tell that denial apart from an internal failure.
+func TestGroupsWhitelistDisallowedErrorType(t *testing.T) {
+	c := Config{
+		CA:            "testdata/ca.crt",
+		UsernameAttr:  "Name",
+		EmailAttr:     "email",
+		GroupsAttr:    "groups",
+		AllowedGroups: []string{"Nope"},
+		RedirectURI:   "http://127.0.0.1:5556/dex/callback",
+		// Never logging in, don't need this.
+		SSOURL: "http://foo.bar/",
+	}
+
+	now, err := time.Parse(timeFormat, "2017-04-04T04:34:59.330Z")
+	if err != nil {
+		t.Fatalf("parse test time: %v", err)
+	}
+
+	conn, err := c.openConnector(slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.now = func() time.Time { return now }
+	if conn.validator != nil && len(conn.certs) > 0 {
+		conn.validator.Clock = dsig.NewFakeClockAt(conn.certs[0].NotBefore.Add(time.Hour))
+	}
+
+	resp, err := os.ReadFile("testdata/good-resp.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	scopes := connector.Scopes{Groups: true}
+	_, err = conn.HandlePOST(scopes, base64.StdEncoding.EncodeToString(resp), "6zmm5mguyebwvajyf2sdwwcw6m")
+
+	var groupsErr *connector.UserNotInRequiredGroupsError
+	if !errors.As(err, &groupsErr) {
+		t.Fatalf("got %T (%v), want *connector.UserNotInRequiredGroupsError", err, err)
+	}
+	if groupsErr.UserID != "eric.chiang+okta@coreos.com" {
+		t.Errorf("got user id %q, want %q", groupsErr.UserID, "eric.chiang+okta@coreos.com")
+	}
+	if len(groupsErr.Groups) != 1 || groupsErr.Groups[0] != "Nope" {
+		t.Errorf("got allowed groups %v, want [Nope]", groupsErr.Groups)
+	}
+}
+
+// TestGroupsWhitelistDisallowedWhenGroupsNotRequested covers the sibling denial
+// branch: allowedGroups is configured but the login carries no groups scope, so
+// dex cannot evaluate membership. That is still a membership denial, so it must
+// produce the same connector.UserNotInRequiredGroupsError the callback handler
+// renders as 403 rather than a bare error it renders as a 500.
+func TestGroupsWhitelistDisallowedWhenGroupsNotRequested(t *testing.T) {
+	c := Config{
+		CA:            "testdata/ca.crt",
+		UsernameAttr:  "Name",
+		EmailAttr:     "email",
+		GroupsAttr:    "groups",
+		AllowedGroups: []string{"Nope"},
+		RedirectURI:   "http://127.0.0.1:5556/dex/callback",
+		// Never logging in, don't need this.
+		SSOURL: "http://foo.bar/",
+	}
+
+	now, err := time.Parse(timeFormat, "2017-04-04T04:34:59.330Z")
+	if err != nil {
+		t.Fatalf("parse test time: %v", err)
+	}
+
+	conn, err := c.openConnector(slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.now = func() time.Time { return now }
+	if conn.validator != nil && len(conn.certs) > 0 {
+		conn.validator.Clock = dsig.NewFakeClockAt(conn.certs[0].NotBefore.Add(time.Hour))
+	}
+
+	resp, err := os.ReadFile("testdata/good-resp.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	scopes := connector.Scopes{Groups: false}
+	_, err = conn.HandlePOST(scopes, base64.StdEncoding.EncodeToString(resp), "6zmm5mguyebwvajyf2sdwwcw6m")
+
+	var groupsErr *connector.UserNotInRequiredGroupsError
+	if !errors.As(err, &groupsErr) {
+		t.Fatalf("got %T (%v), want *connector.UserNotInRequiredGroupsError", err, err)
+	}
+	if groupsErr.UserID != "eric.chiang+okta@coreos.com" {
+		t.Errorf("got user id %q, want %q", groupsErr.UserID, "eric.chiang+okta@coreos.com")
+	}
+	if len(groupsErr.Groups) != 1 || groupsErr.Groups[0] != "Nope" {
+		t.Errorf("got allowed groups %v, want [Nope]", groupsErr.Groups)
 	}
 }

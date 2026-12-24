@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/go-jose/go-jose/v4"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/dexidp/dex/pkg/featureflags"
@@ -102,6 +101,7 @@ func (c Config) Validate() error {
 		{c.Web.HTTP == "" && c.Web.HTTPS == "", "must supply a HTTP/HTTPS  address to listen on"},
 		{c.Web.HTTPS != "" && c.Web.TLSCert == "", "no cert specified for HTTPS"},
 		{c.Web.HTTPS != "" && c.Web.TLSKey == "", "no private key specified for HTTPS"},
+		{c.Web.HTTPS == "" && c.Web.TLSClientCA != "", "cannot specify a TLS client CA without HTTPS"},
 		{c.Web.TLSMinVersion != "" && c.Web.TLSMinVersion != "1.2" && c.Web.TLSMinVersion != "1.3", "supported TLS versions are: 1.2, 1.3"},
 		{c.Web.TLSMaxVersion != "" && c.Web.TLSMaxVersion != "1.2" && c.Web.TLSMaxVersion != "1.3", "supported TLS versions are: 1.2, 1.3"},
 		{c.Web.TLSMaxVersion != "" && c.Web.TLSMinVersion != "" && c.Web.TLSMinVersion > c.Web.TLSMaxVersion, "TLSMinVersion greater than TLSMaxVersion"},
@@ -332,6 +332,7 @@ type Web struct {
 	Headers             Headers        `json:"headers"`
 	TLSCert             string         `json:"tlsCert"`
 	TLSKey              string         `json:"tlsKey"`
+	TLSClientCA         string         `json:"tlsClientCA"`
 	TLSMinVersion       string         `json:"tlsMinVersion"`
 	TLSMaxVersion       string         `json:"tlsMaxVersion"`
 	TLSCiphers          []string       `json:"tlsCiphers"`
@@ -630,14 +631,12 @@ func (s *Signer) UnmarshalJSON(b []byte) error {
 }
 
 func normalizeLocalSignerConfig(c *signer.LocalConfig) error {
-	if c.Algorithm == "" {
-		c.Algorithm = jose.RS256
-		return nil
+	alg, err := c.SigningAlgorithm()
+	if err != nil {
+		return err
 	}
-	if c.Algorithm == jose.RS256 || c.Algorithm == jose.ES256 {
-		return nil
-	}
-	return fmt.Errorf("unsupported local signer algorithm %q", c.Algorithm)
+	c.Algorithm = alg
+	return nil
 }
 
 // Connector is a magical type that can unmarshal YAML dynamically. The
@@ -649,6 +648,11 @@ type Connector struct {
 
 	Config     connectors.ConnectorConfig `json:"config"`
 	GrantTypes []string                   `json:"grantTypes"`
+
+	// Expiry, when set, overrides the corresponding fields of the top-level
+	// expiry config for tokens issued through this connector. Any field left
+	// unset falls back to the global value.
+	Expiry *storage.ConnectorExpiry `json:"expiry"`
 }
 
 // UnmarshalJSON allows Connector to implement the unmarshaler interface to
@@ -659,8 +663,9 @@ func (c *Connector) UnmarshalJSON(b []byte) error {
 		Name string `json:"name"`
 		ID   string `json:"id"`
 
-		Config     json.RawMessage `json:"config"`
-		GrantTypes []string        `json:"grantTypes"`
+		Config     json.RawMessage          `json:"config"`
+		GrantTypes []string                 `json:"grantTypes"`
+		Expiry     *storage.ConnectorExpiry `json:"expiry"`
 	}
 	if err := configUnmarshaller(b, &conn); err != nil {
 		return fmt.Errorf("parse connector: %v", err)
@@ -703,6 +708,7 @@ func (c *Connector) UnmarshalJSON(b []byte) error {
 		ID:         conn.ID,
 		Config:     connConfig,
 		GrantTypes: conn.GrantTypes,
+		Expiry:     conn.Expiry,
 	}
 	return nil
 }
@@ -720,6 +726,7 @@ func ToStorageConnector(c Connector) (storage.Connector, error) {
 		Name:       c.Name,
 		Config:     data,
 		GrantTypes: c.GrantTypes,
+		Expiry:     c.Expiry,
 	}, nil
 }
 

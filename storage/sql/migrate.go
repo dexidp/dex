@@ -514,6 +514,16 @@ var migrations = []migration{
 	},
 	{
 		stmts: []string{
+			`alter table client add column client_credentials_claims bytea;`,
+		},
+	},
+	{
+		stmts: []string{
+			`alter table connector add column expiry bytea;`,
+		},
+	},
+	{
+		stmts: []string{
 			`alter table client add column grant_types bytea;`,
 		},
 	},

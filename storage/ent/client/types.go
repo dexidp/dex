@@ -108,11 +108,13 @@ func toStorageClient(c *db.OAuth2Client) storage.Client {
 
 func toStorageConnector(c *db.Connector) storage.Connector {
 	return storage.Connector{
-		ID:         c.ID,
-		Type:       c.Type,
-		Name:       c.Name,
-		Config:     c.Config,
-		GrantTypes: c.GrantTypes,
+		ID:              c.ID,
+		Type:            c.Type,
+		Name:            c.Name,
+		ResourceVersion: c.ResourceVersion,
+		Config:          c.Config,
+		GrantTypes:      c.GrantTypes,
+		Expiry:          c.Expiry,
 	}
 }
 

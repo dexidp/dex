@@ -298,6 +298,8 @@ type Client struct {
 	BackchannelLogoutURI string `json:"backchannelLogoutURI,omitempty"`
 
 	RefreshTokenLifetime string `json:"refreshTokenLifetime,omitempty"`
+
+	ClientCredentialsClaims *storage.ClientCredentialsClaims `json:"clientCredentialsClaims,omitempty"`
 }
 
 // ClientList is a list of Clients.
@@ -317,39 +319,41 @@ func (cli *client) fromStorageClient(c storage.Client) Client {
 			Name:      cli.idToName(c.ID),
 			Namespace: cli.namespace,
 		},
-		ID:                     c.ID,
-		Secret:                 c.Secret,
-		RedirectURIs:           c.RedirectURIs,
-		TrustedPeers:           c.TrustedPeers,
-		Public:                 c.Public,
-		Name:                   c.Name,
-		LogoURL:                c.LogoURL,
-		AllowedConnectors:      c.AllowedConnectors,
-		GrantTypes:             c.GrantTypes,
-		MFAChain:               c.MFAChain,
-		PostLogoutRedirectURIs: c.PostLogoutRedirectURIs,
-		SSOSharedWith:          c.SSOSharedWith,
-		BackchannelLogoutURI:   c.BackchannelLogoutURI,
-		RefreshTokenLifetime:   c.RefreshTokenLifetime,
+		ID:                      c.ID,
+		Secret:                  c.Secret,
+		RedirectURIs:            c.RedirectURIs,
+		TrustedPeers:            c.TrustedPeers,
+		Public:                  c.Public,
+		Name:                    c.Name,
+		LogoURL:                 c.LogoURL,
+		AllowedConnectors:       c.AllowedConnectors,
+		GrantTypes:              c.GrantTypes,
+		MFAChain:                c.MFAChain,
+		PostLogoutRedirectURIs:  c.PostLogoutRedirectURIs,
+		SSOSharedWith:           c.SSOSharedWith,
+		BackchannelLogoutURI:    c.BackchannelLogoutURI,
+		RefreshTokenLifetime:    c.RefreshTokenLifetime,
+		ClientCredentialsClaims: c.ClientCredentialsClaims,
 	}
 }
 
 func toStorageClient(c Client) storage.Client {
 	return storage.Client{
-		ID:                     c.ID,
-		Secret:                 c.Secret,
-		RedirectURIs:           c.RedirectURIs,
-		TrustedPeers:           c.TrustedPeers,
-		Public:                 c.Public,
-		Name:                   c.Name,
-		LogoURL:                c.LogoURL,
-		AllowedConnectors:      c.AllowedConnectors,
-		GrantTypes:             c.GrantTypes,
-		MFAChain:               c.MFAChain,
-		PostLogoutRedirectURIs: c.PostLogoutRedirectURIs,
-		SSOSharedWith:          c.SSOSharedWith,
-		BackchannelLogoutURI:   c.BackchannelLogoutURI,
-		RefreshTokenLifetime:   c.RefreshTokenLifetime,
+		ID:                      c.ID,
+		Secret:                  c.Secret,
+		RedirectURIs:            c.RedirectURIs,
+		TrustedPeers:            c.TrustedPeers,
+		Public:                  c.Public,
+		Name:                    c.Name,
+		LogoURL:                 c.LogoURL,
+		AllowedConnectors:       c.AllowedConnectors,
+		GrantTypes:              c.GrantTypes,
+		MFAChain:                c.MFAChain,
+		PostLogoutRedirectURIs:  c.PostLogoutRedirectURIs,
+		SSOSharedWith:           c.SSOSharedWith,
+		BackchannelLogoutURI:    c.BackchannelLogoutURI,
+		RefreshTokenLifetime:    c.RefreshTokenLifetime,
+		ClientCredentialsClaims: c.ClientCredentialsClaims,
 	}
 }
 
@@ -810,6 +814,8 @@ type Connector struct {
 	Config []byte `json:"config,omitempty"`
 	// GrantTypes is a list of grant types that this connector is allowed to be used with.
 	GrantTypes []string `json:"grantTypes,omitempty"`
+	// Expiry holds per-connector overrides for token lifetimes.
+	Expiry *storage.ConnectorExpiry `json:"expiry,omitempty"`
 }
 
 func (cli *client) fromStorageConnector(c storage.Connector) Connector {
@@ -827,6 +833,7 @@ func (cli *client) fromStorageConnector(c storage.Connector) Connector {
 		Name:       c.Name,
 		Config:     c.Config,
 		GrantTypes: c.GrantTypes,
+		Expiry:     c.Expiry,
 	}
 }
 
@@ -838,6 +845,7 @@ func toStorageConnector(c Connector) storage.Connector {
 		ResourceVersion: c.ObjectMeta.ResourceVersion,
 		Config:          c.Config,
 		GrantTypes:      c.GrantTypes,
+		Expiry:          c.Expiry,
 	}
 }
 
