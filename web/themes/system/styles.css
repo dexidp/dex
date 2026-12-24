@@ -1,0 +1,215 @@
+/* Follows the device: the light palette by default, the dark one when the
+ * browser reports prefers-color-scheme: dark. The palettes match the light
+ * and dark themes. */
+:root {
+  color-scheme: light dark;
+}
+
+.theme-body {
+  --theme-bg: #f4f5f7;
+  --theme-fg: #1a1a1a;
+  --theme-container-fg: #333;
+  --theme-heading: #333;
+  --theme-surface: #fff;
+  --theme-border: #e1e4e8;
+  --theme-shadow: 0 1px 3px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.06);
+  --theme-provider-bg: #fff;
+  --theme-provider-border: #d0d5dd;
+  --theme-provider-fg: #1a1a1a;
+  --theme-provider-hover-bg: #f9fafb;
+  --theme-provider-hover-border: #b0b5bd;
+  --theme-provider-hover-fg: #1a1a1a;
+  --theme-primary-bg: #1a1a1a;
+  --theme-primary-fg: #fff;
+  --theme-primary-hover-bg: #333;
+  --theme-success-bg: #16a34a;
+  --theme-success-fg: #fff;
+  --theme-success-hover-bg: #15803d;
+  --theme-input-bg: #fff;
+  --theme-input-border: #d0d5dd;
+  --theme-input-fg: #1a1a1a;
+  --theme-input-focus-fg: #1a1a1a;
+  --theme-focus: #4A90D9;
+  --theme-focus-ring: rgba(74, 144, 217, 0.15);
+
+  /* Palette the shared stylesheet reads for the home page. */
+  --dex-fg: #1a1a1a;
+  --dex-fg-muted: #6b7280;
+  --dex-border: #e8eaed;
+  --dex-accent: #2f6fb0;
+
+  background-color: var(--theme-bg);
+  color: var(--theme-fg);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  .theme-body {
+    --theme-bg: #131519;
+    --theme-fg: #b8bcc4;
+    --theme-container-fg: #b8bcc4;
+    --theme-heading: #dcdfe5;
+    --theme-surface: #1a1d23;
+    --theme-border: #2a2d35;
+    --theme-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+    --theme-provider-bg: #22252c;
+    --theme-provider-border: #33363e;
+    --theme-provider-fg: #b8bcc4;
+    --theme-provider-hover-bg: #2a2d35;
+    --theme-provider-hover-border: #3e414a;
+    --theme-provider-hover-fg: #dcdfe5;
+    --theme-primary-bg: #3d3f47;
+    --theme-primary-fg: #e8eaed;
+    --theme-primary-hover-bg: #4a4c55;
+    --theme-success-bg: #2d7d9a;
+    --theme-success-fg: #e8eaed;
+    --theme-success-hover-bg: #358fae;
+    --theme-input-bg: #131519;
+    --theme-input-border: #33363e;
+    --theme-input-fg: #b8bcc4;
+    --theme-input-focus-fg: #dcdfe5;
+    --theme-focus: #5a9bb5;
+    --theme-focus-ring: rgba(90, 155, 181, 0.15);
+
+    --dex-fg: #dcdfe5;
+    --dex-fg-muted: #8b909b;
+    --dex-border: #2a2d35;
+    --dex-accent: #5a9bb5;
+  }
+}
+
+.theme-navbar {
+  background-color: var(--theme-surface);
+  border-bottom: 1px solid var(--theme-border);
+  color: var(--theme-fg);
+  font-size: 13px;
+  font-weight: 400;
+  height: 52px;
+  overflow: hidden;
+  padding: 0 16px;
+}
+
+.theme-navbar__logo-wrap {
+  display: inline-block;
+  height: 100%;
+  overflow: hidden;
+  padding: 12px 15px;
+  width: 300px;
+}
+
+.theme-navbar__logo {
+  height: 100%;
+  max-height: 26px;
+}
+
+.theme-heading {
+  color: var(--theme-heading);
+  font-size: 20px;
+  font-weight: 600;
+  margin-bottom: 16px;
+  margin-top: 0;
+}
+
+.theme-panel {
+  background-color: var(--theme-surface);
+  border: 1px solid var(--theme-border);
+  border-radius: 12px;
+  box-shadow: var(--theme-shadow);
+  padding: 32px;
+}
+
+/* A width rather than a minimum: the button has to be the same size whatever
+ * the connector is called, and it has to give way on a screen too narrow to
+ * hold it rather than push out of the panel. */
+.theme-btn-provider {
+  background-color: var(--theme-provider-bg);
+  border: 1px solid var(--theme-provider-border);
+  color: var(--theme-provider-fg);
+  max-width: 100%;
+  width: 260px;
+}
+
+.theme-btn-provider:hover {
+  background-color: var(--theme-provider-hover-bg);
+  border-color: var(--theme-provider-hover-border);
+  color: var(--theme-provider-hover-fg);
+}
+
+.theme-btn--primary {
+  background-color: var(--theme-primary-bg);
+  border: none;
+  color: var(--theme-primary-fg);
+  min-width: 200px;
+  padding: 8px 16px;
+}
+
+.theme-btn--primary:hover {
+  background-color: var(--theme-primary-hover-bg);
+  color: #fff;
+}
+
+.theme-btn--success {
+  background-color: var(--theme-success-bg);
+  color: var(--theme-success-fg);
+  width: 260px;
+}
+
+.theme-btn--success:hover {
+  background-color: var(--theme-success-hover-bg);
+}
+
+.theme-form-row {
+  display: block;
+  margin: 16px auto;
+}
+
+.theme-form-input {
+  background-color: var(--theme-input-bg);
+  border-radius: 8px;
+  border: 1px solid var(--theme-input-border);
+  color: var(--theme-input-fg);
+  display: block;
+  font-size: 14px;
+  height: 40px;
+  line-height: 1.5;
+  margin: auto;
+  padding: 8px 12px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  width: 260px;
+}
+
+.theme-form-input:focus,
+.theme-form-input:active {
+  border-color: var(--theme-focus);
+  box-shadow: 0 0 0 3px var(--theme-focus-ring);
+  color: var(--theme-input-focus-fg);
+  outline: none;
+}
+
+.theme-form-label {
+  color: var(--theme-container-fg);
+  font-size: 14px;
+  font-weight: 500;
+  margin: 4px auto;
+  position: relative;
+  text-align: left;
+  width: 260px;
+}
+
+.theme-link-back {
+  margin-top: 8px;
+}
+
+.theme-remember-me {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 14px;
+  width: 260px;
+  margin: 4px auto;
+}
+
+.dex-container {
+  color: var(--theme-container-fg);
+}

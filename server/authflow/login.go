@@ -7,6 +7,7 @@ package authflow
 
 import (
 	"fmt"
+	"html"
 	"maps"
 	"net/http"
 	"net/url"
@@ -66,10 +67,10 @@ func (h *Handler) handleConnectorLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Check if the connector allows the requested grant type.
-	grantType := h.grantTypeFromAuthRequest(r)
-	if !connectors.GrantTypeAllowed(conn.GrantTypes, grantType) {
+	grantTypes := h.grantTypesFromAuthRequest(r)
+	if !oauth2.GrantTypesAllowed(conn.GrantTypes, grantTypes) {
 		h.Logger.ErrorContext(r.Context(), "connector does not allow requested grant type",
-			"connector_id", connID, "grant_type", grantType)
+			"connector_id", connID, "grant_types", grantTypes)
 		h.renderError(r, w, http.StatusBadRequest, "Requested connector does not support this grant type.")
 		return
 	}
@@ -138,23 +139,6 @@ func (h *Handler) handleConnectorLogin(w http.ResponseWriter, r *http.Request) {
 
 	scopes := tokens.ParseScopes(authReq.Scopes)
 
-	// Work out where the "Select another login method" link should go.
-	// Include prompt=select_account so that handleAuthorization skips
-	// session-based connector reuse and shows the connector list.
-	backLink := ""
-	if h.Connectors.Len() > 1 {
-		backLinkParams := make(url.Values)
-		maps.Copy(backLinkParams, r.Form)
-		if h.Sessions.Enabled() {
-			backLinkParams.Set("prompt", "select_account")
-		}
-		backLinkURL := url.URL{
-			Path:     h.IssuerURL.AbsPath("/auth"),
-			RawQuery: backLinkParams.Encode(),
-		}
-		backLink = backLinkURL.String()
-	}
-
 	switch r.Method {
 	case http.MethodGet:
 		switch conn := conn.Connector.(type) {
@@ -182,12 +166,38 @@ func (h *Handler) handleConnectorLogin(w http.ResponseWriter, r *http.Request) {
 			}
 			http.Redirect(w, r, callbackURL, http.StatusFound)
 		case connector.PasswordConnector:
+			// Work out where the "Select another login method" link should go.
+			// Include prompt=select_account so that handleAuthorization skips
+			// session-based connector reuse and shows the connector list.
+			backLink := ""
+			if offered, err := h.offeredConnectors(ctx, client, grantTypes); err != nil {
+				h.Logger.ErrorContext(r.Context(), "failed to get list of connectors", "err", err)
+			} else if len(offered) > 1 {
+				backLinkParams := make(url.Values)
+				maps.Copy(backLinkParams, r.Form)
+				if h.Sessions.Enabled() {
+					backLinkParams.Set("prompt", "select_account")
+				}
+				backLinkURL := url.URL{
+					Path:     h.IssuerURL.AbsPath("/auth"),
+					RawQuery: backLinkParams.Encode(),
+				}
+				backLink = backLinkURL.String()
+			}
+
 			loginURL := url.URL{
 				Path: h.IssuerURL.AbsPath("/auth", connID, "login"),
 			}
 			q := loginURL.Query()
 			q.Set("state", authReq.ID)
 			q.Set("back", backLink)
+			// OIDC login_hint (Core 1.0 §3.1.2.1): the relying party already knows
+			// who is signing in (they typed their email in its own sign-in box).
+			// Carry it to the password page so it can be prefilled; a hint only,
+			// never trusted for anything else, and never persisted.
+			if hint := r.Form.Get("login_hint"); hint != "" {
+				q.Set("login_hint", hint)
+			}
 			loginURL.RawQuery = q.Encode()
 
 			http.Redirect(w, r, loginURL.String(), http.StatusFound)
@@ -215,7 +225,7 @@ func (h *Handler) handleConnectorLogin(w http.ResponseWriter, r *http.Request) {
 				    document.forms[0].submit();
 				</script>
 			  </body>
-			  </html>`, action, value, authReq.ID)
+			  </html>`, html.EscapeString(action), html.EscapeString(value), html.EscapeString(authReq.ID))
 		default:
 			h.renderError(r, w, http.StatusBadRequest, "Requested resource does not exist.")
 		}

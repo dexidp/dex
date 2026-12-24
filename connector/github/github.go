@@ -101,16 +101,20 @@ func (c *Config) Open(id string, logger *slog.Logger) (connector.Connector, erro
 		g.apiURL = "https://" + c.HostName + "/api/v3"
 	}
 
+	var rootCAs []string
 	if c.RootCA != "" {
 		if c.HostName == "" {
 			return nil, errors.New("invalid connector config: Host name field required for a root certificate file")
 		}
 		g.rootCA = c.RootCA
+		rootCAs = []string{g.rootCA}
+	}
 
-		var err error
-		if g.httpClient, err = httpclient.NewHTTPClient([]string{g.rootCA}, false); err != nil {
-			return nil, fmt.Errorf("failed to create HTTP client: %v", err)
-		}
+	// Always use a client from NewHTTPClient so requests get its default
+	// timeout, not only when a custom root CA is configured.
+	var err error
+	if g.httpClient, err = httpclient.NewHTTPClient(rootCAs, false); err != nil {
+		return nil, fmt.Errorf("failed to create HTTP client: %v", err)
 	}
 	g.loadAllGroups = c.LoadAllGroups
 
@@ -209,22 +213,10 @@ func (c *githubConnector) LoginURL(scopes connector.Scopes, callbackURL, state s
 	return c.oauth2Config(scopes).AuthCodeURL(state), nil, nil
 }
 
-type oauth2Error struct {
-	error            string
-	errorDescription string
-}
-
-func (e *oauth2Error) Error() string {
-	if e.errorDescription == "" {
-		return e.error
-	}
-	return e.error + ": " + e.errorDescription
-}
-
 func (c *githubConnector) HandleCallback(s connector.Scopes, connData []byte, r *http.Request) (identity connector.Identity, err error) {
 	q := r.URL.Query()
 	if errType := q.Get("error"); errType != "" {
-		return identity, &oauth2Error{errType, q.Get("error_description")}
+		return identity, connector.CallbackError(errType, q.Get("error_description"))
 	}
 
 	oauth2Config := c.oauth2Config(s)
@@ -237,14 +229,14 @@ func (c *githubConnector) HandleCallback(s connector.Scopes, connData []byte, r 
 
 	token, err := oauth2Config.Exchange(ctx, q.Get("code"))
 	if err != nil {
-		return identity, fmt.Errorf("github: failed to get token: %v", err)
+		return identity, connector.ExchangeError("github", err)
 	}
 
 	client := oauth2Config.Client(ctx, token)
 
 	user, err := c.user(ctx, client)
 	if err != nil {
-		return identity, fmt.Errorf("github: get user: %v", err)
+		return identity, fmt.Errorf("github: get user: %w", err)
 	}
 
 	username := user.Name
@@ -377,7 +369,7 @@ func (c *githubConnector) Refresh(ctx context.Context, s connector.Scopes, ident
 	})
 	user, err := c.user(ctx, client)
 	if err != nil {
-		return identity, fmt.Errorf("github: get user: %v", err)
+		return identity, fmt.Errorf("github: get user: %w", err)
 	}
 
 	username := user.Name
@@ -459,7 +451,21 @@ func (c *githubConnector) groupsForOrgs(ctx context.Context, client *http.Client
 	if inOrgNoTeams || len(groups) > 0 {
 		return groups, nil
 	}
-	return groups, fmt.Errorf("github: user %q not in required orgs or teams", userName)
+
+	var requiredGroups []string
+	for _, org := range c.orgs {
+		if len(org.Teams) == 0 {
+			requiredGroups = append(requiredGroups, org.Name)
+		} else {
+			for _, teamName := range org.Teams {
+				requiredGroups = append(requiredGroups, formatTeamName(org.Name, teamName))
+			}
+		}
+	}
+	return nil, &connector.UserNotInRequiredGroupsError{
+		UserID: userName,
+		Groups: requiredGroups,
+	}
 }
 
 func (c *githubConnector) userGroups(ctx context.Context, client *http.Client) ([]string, error) {
@@ -552,7 +558,7 @@ func get(ctx context.Context, client *http.Client, apiURL string, v interface{})
 	req.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("github: get URL %v", err)
+		return "", fmt.Errorf("github: get URL %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -625,6 +631,10 @@ func (c *githubConnector) user(ctx context.Context, client *http.Client) (user, 
 	if u.Email == "" || c.preferredEmailDomain != "" {
 		var err error
 		if u.Email, err = c.userEmail(ctx, client); err != nil {
+			var noEmailErr *connector.NoVerifiedEmailError
+			if errors.As(err, &noEmailErr) {
+				noEmailErr.UserID = u.Login
+			}
 			return u, err
 		}
 	}
@@ -707,7 +717,7 @@ func (c *githubConnector) userEmail(ctx context.Context, client *http.Client) (s
 		return primaryEmail.Email, nil
 	}
 
-	return "", errors.New("github: user has no verified, primary email or preferred-domain email")
+	return "", &connector.NoVerifiedEmailError{}
 }
 
 // isPreferredEmailDomain checks the domain is matching with preferredEmailDomain.
@@ -784,8 +794,8 @@ type org struct {
 // which inserts a bearer token as part of the request.
 func (c *githubConnector) teamsForOrg(ctx context.Context, client *http.Client, orgName string) ([]string, error) {
 	apiURL, groups := c.apiURL+"/user/teams", []string{}
+	warnedCaseMismatch := false
 	for {
-		// https://developer.github.com/v3/orgs/teams/#list-user-teams
 		var (
 			teams []team
 			err   error
@@ -795,7 +805,18 @@ func (c *githubConnector) teamsForOrg(ctx context.Context, client *http.Client, 
 		}
 
 		for _, t := range teams {
-			if t.Org.Login == orgName {
+			// GitHub org names are case-insensitive. Groups are built from the name in the
+			// config, so warn if it differs from the canonical login returned by the API.
+			// https://docs.github.com/en/rest/teams/teams?apiVersion=2026-03-10#list-teams-for-the-authenticated-user
+			if strings.EqualFold(t.Org.Login, orgName) {
+				if !warnedCaseMismatch && t.Org.Login != orgName {
+					c.logger.Warn(
+						"org name in config differs in case from GitHub; use the canonical name to keep group claims consistent",
+						"org", orgName,
+						"canonical", t.Org.Login,
+					)
+					warnedCaseMismatch = true
+				}
 				groups = append(groups, c.teamGroupClaims(t)...)
 			}
 		}

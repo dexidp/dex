@@ -103,8 +103,8 @@ func newTestHandler(t *testing.T, updateConfig func(c *testFlowConfig)) (*httpte
 	require.NoError(t, err)
 
 	now := func() time.Time { return time.Now() }
-	conns := connectors.NewCache(store, testResolveConnector)
-	issuer := tokens.NewIssuer(store, sig, *issuerURL, 24*time.Hour, now, logger)
+	conns := connectors.NewCache(ctx, store, testResolveConnector)
+	issuer := tokens.NewIssuer(store, sig, *issuerURL, tokens.NewExpiryPolicy(24*time.Hour, nil, logger), now, logger)
 
 	tc := testFlowConfig{
 		Handler: Handler{

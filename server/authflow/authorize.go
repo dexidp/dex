@@ -16,19 +16,24 @@ import (
 	"github.com/dexidp/dex/storage"
 )
 
-// grantTypeFromAuthRequest determines the grant type from the authorization request parameters.
-func (h *Handler) grantTypeFromAuthRequest(r *http.Request) string {
-	redirectURI := r.Form.Get("redirect_uri")
-	if redirectURI == oauth2.DeviceCallbackURI || strings.HasSuffix(redirectURI, oauth2.DeviceCallbackURI) {
-		return oauth2.GrantTypeDeviceCode
+// offeredConnectors returns the connectors the login page offers to a client for the requested grant types.
+func (h *Handler) offeredConnectors(ctx context.Context, client storage.Client, grantTypes []string) ([]storage.Connector, error) {
+	all, err := h.Storage.ListConnectors(ctx)
+	if err != nil {
+		return nil, err
 	}
-	responseType := r.Form.Get("response_type")
-	for _, rt := range strings.Fields(responseType) {
-		if rt == "token" || rt == "id_token" {
-			return oauth2.GrantTypeImplicit
+	offered := make([]storage.Connector, 0, len(all))
+	for _, c := range all {
+		if oauth2.GrantTypesAllowed(c.GrantTypes, grantTypes) {
+			offered = append(offered, c)
 		}
 	}
-	return oauth2.GrantTypeAuthorizationCode
+	return conns.Filter(offered, client.AllowedConnectors), nil
+}
+
+// grantTypesFromAuthRequest identifies the grants used by the authorization request.
+func (h *Handler) grantTypesFromAuthRequest(r *http.Request) []string {
+	return oauth2.AuthorizationGrantTypes(h.IssuerURL.IsDeviceCallback(r.Form.Get("redirect_uri")), strings.Fields(r.Form.Get("response_type")))
 }
 
 // handleAuthorization handles the OAuth2 auth endpoint. It is both the entry and
@@ -52,30 +57,20 @@ func (h *Handler) handleAuthorization(w http.ResponseWriter, r *http.Request) {
 	}
 
 	connectorID := r.Form.Get("connector_id")
-	allConnectors, err := h.Storage.ListConnectors(ctx)
-	if err != nil {
-		h.Logger.ErrorContext(r.Context(), "failed to get list of connectors", "err", err)
-		h.renderError(r, w, http.StatusInternalServerError, "Failed to retrieve connector list.")
-		return
-	}
 
-	// Determine the grant type from the authorization request to filter connectors.
-	grantType := h.grantTypeFromAuthRequest(r)
-	connectors := make([]storage.Connector, 0, len(allConnectors))
-	for _, c := range allConnectors {
-		if conns.GrantTypeAllowed(c.GrantTypes, grantType) {
-			connectors = append(connectors, c)
-		}
-	}
-
-	// Filter connectors based on the client's allowed connectors list.
 	// client_id is required per RFC 6749 §4.1.1.
 	client, authErr := h.getClientWithAuthError(ctx, r.Form.Get("client_id"))
 	if authErr != nil {
 		h.renderError(r, w, authErr.Status, authErr.Error())
 		return
 	}
-	connectors = conns.Filter(connectors, client.AllowedConnectors)
+
+	connectors, err := h.offeredConnectors(ctx, client, h.grantTypesFromAuthRequest(r))
+	if err != nil {
+		h.Logger.ErrorContext(r.Context(), "failed to get list of connectors", "err", err)
+		h.renderError(r, w, http.StatusInternalServerError, "Failed to retrieve connector list.")
+		return
+	}
 
 	if len(connectors) == 0 {
 		h.renderError(r, w, http.StatusBadRequest, "No connectors available for this client.")

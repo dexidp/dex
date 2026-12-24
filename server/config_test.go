@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/dexidp/dex/server/grants"
 	"github.com/dexidp/dex/server/oauth2"
 	"github.com/dexidp/dex/storage/memory"
 )
@@ -47,6 +48,27 @@ func TestNormalizeConfigDefaults(t *testing.T) {
 }
 
 func TestNormalizeConfigGrantTypes(t *testing.T) {
+	for _, testCase := range []struct {
+		responseType string
+		implicit     bool
+	}{
+		{responseType: oauth2.ResponseTypeIDToken, implicit: true},
+		{responseType: oauth2.ResponseTypeCodeIDToken, implicit: true},
+		{responseType: oauth2.ResponseTypeCode},
+		{responseType: oauth2.ResponseTypeCodeToken, implicit: true},
+	} {
+		t.Run(testCase.responseType, func(t *testing.T) {
+			configuration := baseConfig(t)
+			configuration.SupportedResponseTypes = []string{testCase.responseType}
+			normalized, err := normalizeConfig(&configuration)
+			require.NoError(t, err)
+			if testCase.implicit {
+				require.Contains(t, normalized.grantTypes, oauth2.GrantTypeImplicit)
+			} else {
+				require.NotContains(t, normalized.grantTypes, oauth2.GrantTypeImplicit)
+			}
+		})
+	}
 	t.Run("an implicit response type adds the implicit grant", func(t *testing.T) {
 		c := baseConfig(t)
 		c.SupportedResponseTypes = []string{oauth2.ResponseTypeCode, oauth2.ResponseTypeToken}
@@ -102,6 +124,14 @@ func TestNormalizeConfigRejects(t *testing.T) {
 				c.PKCE.CodeChallengeMethodsSupported = []string{"S512"}
 			},
 			errMsg: `unsupported PKCE challenge method "S512"`,
+		},
+		{
+			name: "ID-JAG without token exchange",
+			mutate: func(c *Config) {
+				c.AllowedGrantTypes = []string{oauth2.GrantTypeAuthorizationCode}
+				c.IDJAG = &grants.IDJAGConfig{}
+			},
+			errMsg: "ID-JAG requires the token exchange grant",
 		},
 	}
 

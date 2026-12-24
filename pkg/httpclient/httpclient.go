@@ -13,6 +13,11 @@ import (
 	"time"
 )
 
+// defaultTimeout bounds every request made with a client from NewHTTPClient.
+// Without it, a server that accepts the connection and never answers hangs
+// logins and refreshes indefinitely.
+const defaultTimeout = 30 * time.Second
+
 // caSource is one configured rootCAs entry. Entries that could be read as a
 // file when the client was built keep their path and are re-read before every
 // request; inline PEM and base64 entries keep the bytes they were built with.
@@ -173,7 +178,7 @@ func NewHTTPClient(rootCAs []string, insecureSkipVerify bool) (*http.Client, err
 
 	for _, source := range sources {
 		if source.path != "" {
-			return &http.Client{Transport: &reloadingTransport{
+			return &http.Client{Timeout: defaultTimeout, Transport: &reloadingTransport{
 				template:           template,
 				systemRoots:        systemRoots,
 				insecureSkipVerify: insecureSkipVerify,
@@ -183,5 +188,5 @@ func NewHTTPClient(rootCAs []string, insecureSkipVerify bool) (*http.Client, err
 		}
 	}
 
-	return &http.Client{Transport: transport}, nil
+	return &http.Client{Timeout: defaultTimeout, Transport: transport}, nil
 }
