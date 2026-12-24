@@ -964,6 +964,54 @@ func TestSAMLRefresh(t *testing.T) {
 	})
 }
 
+// Attribute values are user data, so only the names may show up above debug.
+func TestHandlePOSTAttributeLogging(t *testing.T) {
+	resp, err := os.ReadFile("testdata/good-resp.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now, err := time.Parse(timeFormat, "2017-04-04T04:34:59.330Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		level      slog.Level
+		wantValues bool
+	}{
+		{slog.LevelInfo, false},
+		{slog.LevelDebug, true},
+	} {
+		t.Run(tc.level.String(), func(t *testing.T) {
+			c := Config{
+				CA:           "testdata/ca.crt",
+				UsernameAttr: "Name",
+				EmailAttr:    "email",
+				RedirectURI:  "http://127.0.0.1:5556/dex/callback",
+				SSOURL:       "http://foo.bar/",
+			}
+			var logs bytes.Buffer
+			conn, err := c.openConnector(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: tc.level})))
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn.now = func() time.Time { return now }
+
+			ident, err := conn.HandlePOST(connector.Scopes{}, base64.StdEncoding.EncodeToString(resp), "6zmm5mguyebwvajyf2sdwwcw6m")
+			if err != nil {
+				t.Fatalf("HandlePOST failed: %v", err)
+			}
+
+			if !strings.Contains(logs.String(), "names=\"[email Name groups]\"") {
+				t.Errorf("expected attribute names in the log, got: %s", logs.String())
+			}
+			if got := strings.Contains(logs.String(), ident.Email); got != tc.wantValues {
+				t.Errorf("email in the log: got %t, want %t: %s", got, tc.wantValues, logs.String())
+			}
+		})
+	}
+}
+
 func TestHandlePOSTPopulatesSLOFields(t *testing.T) {
 	c := Config{
 		CA:           "testdata/ca.crt",
