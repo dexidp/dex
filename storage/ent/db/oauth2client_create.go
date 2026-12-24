@@ -9,6 +9,7 @@ import (
 
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
+	"github.com/dexidp/dex/storage"
 	"github.com/dexidp/dex/storage/ent/db/oauth2client"
 )
 
@@ -20,60 +21,125 @@ type OAuth2ClientCreate struct {
 }
 
 // SetSecret sets the "secret" field.
-func (oc *OAuth2ClientCreate) SetSecret(s string) *OAuth2ClientCreate {
-	oc.mutation.SetSecret(s)
-	return oc
+func (_c *OAuth2ClientCreate) SetSecret(v string) *OAuth2ClientCreate {
+	_c.mutation.SetSecret(v)
+	return _c
 }
 
 // SetRedirectUris sets the "redirect_uris" field.
-func (oc *OAuth2ClientCreate) SetRedirectUris(s []string) *OAuth2ClientCreate {
-	oc.mutation.SetRedirectUris(s)
-	return oc
+func (_c *OAuth2ClientCreate) SetRedirectUris(v []string) *OAuth2ClientCreate {
+	_c.mutation.SetRedirectUris(v)
+	return _c
 }
 
 // SetTrustedPeers sets the "trusted_peers" field.
-func (oc *OAuth2ClientCreate) SetTrustedPeers(s []string) *OAuth2ClientCreate {
-	oc.mutation.SetTrustedPeers(s)
-	return oc
+func (_c *OAuth2ClientCreate) SetTrustedPeers(v []string) *OAuth2ClientCreate {
+	_c.mutation.SetTrustedPeers(v)
+	return _c
 }
 
 // SetPublic sets the "public" field.
-func (oc *OAuth2ClientCreate) SetPublic(b bool) *OAuth2ClientCreate {
-	oc.mutation.SetPublic(b)
-	return oc
+func (_c *OAuth2ClientCreate) SetPublic(v bool) *OAuth2ClientCreate {
+	_c.mutation.SetPublic(v)
+	return _c
 }
 
 // SetName sets the "name" field.
-func (oc *OAuth2ClientCreate) SetName(s string) *OAuth2ClientCreate {
-	oc.mutation.SetName(s)
-	return oc
+func (_c *OAuth2ClientCreate) SetName(v string) *OAuth2ClientCreate {
+	_c.mutation.SetName(v)
+	return _c
 }
 
 // SetLogoURL sets the "logo_url" field.
-func (oc *OAuth2ClientCreate) SetLogoURL(s string) *OAuth2ClientCreate {
-	oc.mutation.SetLogoURL(s)
-	return oc
+func (_c *OAuth2ClientCreate) SetLogoURL(v string) *OAuth2ClientCreate {
+	_c.mutation.SetLogoURL(v)
+	return _c
+}
+
+// SetAllowedConnectors sets the "allowed_connectors" field.
+func (_c *OAuth2ClientCreate) SetAllowedConnectors(v []string) *OAuth2ClientCreate {
+	_c.mutation.SetAllowedConnectors(v)
+	return _c
+}
+
+// SetGrantTypes sets the "grant_types" field.
+func (_c *OAuth2ClientCreate) SetGrantTypes(v []string) *OAuth2ClientCreate {
+	_c.mutation.SetGrantTypes(v)
+	return _c
+}
+
+// SetMfaChain sets the "mfa_chain" field.
+func (_c *OAuth2ClientCreate) SetMfaChain(v []string) *OAuth2ClientCreate {
+	_c.mutation.SetMfaChain(v)
+	return _c
+}
+
+// SetPostLogoutRedirectUris sets the "post_logout_redirect_uris" field.
+func (_c *OAuth2ClientCreate) SetPostLogoutRedirectUris(v []string) *OAuth2ClientCreate {
+	_c.mutation.SetPostLogoutRedirectUris(v)
+	return _c
+}
+
+// SetSSOSharedWith sets the "sso_shared_with" field.
+func (_c *OAuth2ClientCreate) SetSSOSharedWith(v []string) *OAuth2ClientCreate {
+	_c.mutation.SetSSOSharedWith(v)
+	return _c
+}
+
+// SetBackchannelLogoutURI sets the "backchannel_logout_uri" field.
+func (_c *OAuth2ClientCreate) SetBackchannelLogoutURI(v string) *OAuth2ClientCreate {
+	_c.mutation.SetBackchannelLogoutURI(v)
+	return _c
+}
+
+// SetNillableBackchannelLogoutURI sets the "backchannel_logout_uri" field if the given value is not nil.
+func (_c *OAuth2ClientCreate) SetNillableBackchannelLogoutURI(v *string) *OAuth2ClientCreate {
+	if v != nil {
+		_c.SetBackchannelLogoutURI(*v)
+	}
+	return _c
+}
+
+// SetRefreshTokenLifetime sets the "refresh_token_lifetime" field.
+func (_c *OAuth2ClientCreate) SetRefreshTokenLifetime(v string) *OAuth2ClientCreate {
+	_c.mutation.SetRefreshTokenLifetime(v)
+	return _c
+}
+
+// SetNillableRefreshTokenLifetime sets the "refresh_token_lifetime" field if the given value is not nil.
+func (_c *OAuth2ClientCreate) SetNillableRefreshTokenLifetime(v *string) *OAuth2ClientCreate {
+	if v != nil {
+		_c.SetRefreshTokenLifetime(*v)
+	}
+	return _c
+}
+
+// SetClientCredentialsClaims sets the "client_credentials_claims" field.
+func (_c *OAuth2ClientCreate) SetClientCredentialsClaims(v *storage.ClientCredentialsClaims) *OAuth2ClientCreate {
+	_c.mutation.SetClientCredentialsClaims(v)
+	return _c
 }
 
 // SetID sets the "id" field.
-func (oc *OAuth2ClientCreate) SetID(s string) *OAuth2ClientCreate {
-	oc.mutation.SetID(s)
-	return oc
+func (_c *OAuth2ClientCreate) SetID(v string) *OAuth2ClientCreate {
+	_c.mutation.SetID(v)
+	return _c
 }
 
 // Mutation returns the OAuth2ClientMutation object of the builder.
-func (oc *OAuth2ClientCreate) Mutation() *OAuth2ClientMutation {
-	return oc.mutation
+func (_c *OAuth2ClientCreate) Mutation() *OAuth2ClientMutation {
+	return _c.mutation
 }
 
 // Save creates the OAuth2Client in the database.
-func (oc *OAuth2ClientCreate) Save(ctx context.Context) (*OAuth2Client, error) {
-	return withHooks(ctx, oc.sqlSave, oc.mutation, oc.hooks)
+func (_c *OAuth2ClientCreate) Save(ctx context.Context) (*OAuth2Client, error) {
+	_c.defaults()
+	return withHooks(ctx, _c.sqlSave, _c.mutation, _c.hooks)
 }
 
 // SaveX calls Save and panics if Save returns an error.
-func (oc *OAuth2ClientCreate) SaveX(ctx context.Context) *OAuth2Client {
-	v, err := oc.Save(ctx)
+func (_c *OAuth2ClientCreate) SaveX(ctx context.Context) *OAuth2Client {
+	v, err := _c.Save(ctx)
 	if err != nil {
 		panic(err)
 	}
@@ -81,48 +147,45 @@ func (oc *OAuth2ClientCreate) SaveX(ctx context.Context) *OAuth2Client {
 }
 
 // Exec executes the query.
-func (oc *OAuth2ClientCreate) Exec(ctx context.Context) error {
-	_, err := oc.Save(ctx)
+func (_c *OAuth2ClientCreate) Exec(ctx context.Context) error {
+	_, err := _c.Save(ctx)
 	return err
 }
 
 // ExecX is like Exec, but panics if an error occurs.
-func (oc *OAuth2ClientCreate) ExecX(ctx context.Context) {
-	if err := oc.Exec(ctx); err != nil {
+func (_c *OAuth2ClientCreate) ExecX(ctx context.Context) {
+	if err := _c.Exec(ctx); err != nil {
 		panic(err)
 	}
 }
 
+// defaults sets the default values of the builder before save.
+func (_c *OAuth2ClientCreate) defaults() {
+	if _, ok := _c.mutation.BackchannelLogoutURI(); !ok {
+		v := oauth2client.DefaultBackchannelLogoutURI
+		_c.mutation.SetBackchannelLogoutURI(v)
+	}
+	if _, ok := _c.mutation.RefreshTokenLifetime(); !ok {
+		v := oauth2client.DefaultRefreshTokenLifetime
+		_c.mutation.SetRefreshTokenLifetime(v)
+	}
+}
+
 // check runs all checks and user-defined validators on the builder.
-func (oc *OAuth2ClientCreate) check() error {
-	if _, ok := oc.mutation.Secret(); !ok {
+func (_c *OAuth2ClientCreate) check() error {
+	if _, ok := _c.mutation.Secret(); !ok {
 		return &ValidationError{Name: "secret", err: errors.New(`db: missing required field "OAuth2Client.secret"`)}
 	}
-	if v, ok := oc.mutation.Secret(); ok {
-		if err := oauth2client.SecretValidator(v); err != nil {
-			return &ValidationError{Name: "secret", err: fmt.Errorf(`db: validator failed for field "OAuth2Client.secret": %w`, err)}
-		}
-	}
-	if _, ok := oc.mutation.Public(); !ok {
+	if _, ok := _c.mutation.Public(); !ok {
 		return &ValidationError{Name: "public", err: errors.New(`db: missing required field "OAuth2Client.public"`)}
 	}
-	if _, ok := oc.mutation.Name(); !ok {
+	if _, ok := _c.mutation.Name(); !ok {
 		return &ValidationError{Name: "name", err: errors.New(`db: missing required field "OAuth2Client.name"`)}
 	}
-	if v, ok := oc.mutation.Name(); ok {
-		if err := oauth2client.NameValidator(v); err != nil {
-			return &ValidationError{Name: "name", err: fmt.Errorf(`db: validator failed for field "OAuth2Client.name": %w`, err)}
-		}
-	}
-	if _, ok := oc.mutation.LogoURL(); !ok {
+	if _, ok := _c.mutation.LogoURL(); !ok {
 		return &ValidationError{Name: "logo_url", err: errors.New(`db: missing required field "OAuth2Client.logo_url"`)}
 	}
-	if v, ok := oc.mutation.LogoURL(); ok {
-		if err := oauth2client.LogoURLValidator(v); err != nil {
-			return &ValidationError{Name: "logo_url", err: fmt.Errorf(`db: validator failed for field "OAuth2Client.logo_url": %w`, err)}
-		}
-	}
-	if v, ok := oc.mutation.ID(); ok {
+	if v, ok := _c.mutation.ID(); ok {
 		if err := oauth2client.IDValidator(v); err != nil {
 			return &ValidationError{Name: "id", err: fmt.Errorf(`db: validator failed for field "OAuth2Client.id": %w`, err)}
 		}
@@ -130,12 +193,12 @@ func (oc *OAuth2ClientCreate) check() error {
 	return nil
 }
 
-func (oc *OAuth2ClientCreate) sqlSave(ctx context.Context) (*OAuth2Client, error) {
-	if err := oc.check(); err != nil {
+func (_c *OAuth2ClientCreate) sqlSave(ctx context.Context) (*OAuth2Client, error) {
+	if err := _c.check(); err != nil {
 		return nil, err
 	}
-	_node, _spec := oc.createSpec()
-	if err := sqlgraph.CreateNode(ctx, oc.driver, _spec); err != nil {
+	_node, _spec := _c.createSpec()
+	if err := sqlgraph.CreateNode(ctx, _c.driver, _spec); err != nil {
 		if sqlgraph.IsConstraintError(err) {
 			err = &ConstraintError{msg: err.Error(), wrap: err}
 		}
@@ -148,43 +211,75 @@ func (oc *OAuth2ClientCreate) sqlSave(ctx context.Context) (*OAuth2Client, error
 			return nil, fmt.Errorf("unexpected OAuth2Client.ID type: %T", _spec.ID.Value)
 		}
 	}
-	oc.mutation.id = &_node.ID
-	oc.mutation.done = true
+	_c.mutation.id = &_node.ID
+	_c.mutation.done = true
 	return _node, nil
 }
 
-func (oc *OAuth2ClientCreate) createSpec() (*OAuth2Client, *sqlgraph.CreateSpec) {
+func (_c *OAuth2ClientCreate) createSpec() (*OAuth2Client, *sqlgraph.CreateSpec) {
 	var (
-		_node = &OAuth2Client{config: oc.config}
+		_node = &OAuth2Client{config: _c.config}
 		_spec = sqlgraph.NewCreateSpec(oauth2client.Table, sqlgraph.NewFieldSpec(oauth2client.FieldID, field.TypeString))
 	)
-	if id, ok := oc.mutation.ID(); ok {
+	if id, ok := _c.mutation.ID(); ok {
 		_node.ID = id
 		_spec.ID.Value = id
 	}
-	if value, ok := oc.mutation.Secret(); ok {
+	if value, ok := _c.mutation.Secret(); ok {
 		_spec.SetField(oauth2client.FieldSecret, field.TypeString, value)
 		_node.Secret = value
 	}
-	if value, ok := oc.mutation.RedirectUris(); ok {
+	if value, ok := _c.mutation.RedirectUris(); ok {
 		_spec.SetField(oauth2client.FieldRedirectUris, field.TypeJSON, value)
 		_node.RedirectUris = value
 	}
-	if value, ok := oc.mutation.TrustedPeers(); ok {
+	if value, ok := _c.mutation.TrustedPeers(); ok {
 		_spec.SetField(oauth2client.FieldTrustedPeers, field.TypeJSON, value)
 		_node.TrustedPeers = value
 	}
-	if value, ok := oc.mutation.Public(); ok {
+	if value, ok := _c.mutation.Public(); ok {
 		_spec.SetField(oauth2client.FieldPublic, field.TypeBool, value)
 		_node.Public = value
 	}
-	if value, ok := oc.mutation.Name(); ok {
+	if value, ok := _c.mutation.Name(); ok {
 		_spec.SetField(oauth2client.FieldName, field.TypeString, value)
 		_node.Name = value
 	}
-	if value, ok := oc.mutation.LogoURL(); ok {
+	if value, ok := _c.mutation.LogoURL(); ok {
 		_spec.SetField(oauth2client.FieldLogoURL, field.TypeString, value)
 		_node.LogoURL = value
+	}
+	if value, ok := _c.mutation.AllowedConnectors(); ok {
+		_spec.SetField(oauth2client.FieldAllowedConnectors, field.TypeJSON, value)
+		_node.AllowedConnectors = value
+	}
+	if value, ok := _c.mutation.GrantTypes(); ok {
+		_spec.SetField(oauth2client.FieldGrantTypes, field.TypeJSON, value)
+		_node.GrantTypes = value
+	}
+	if value, ok := _c.mutation.MfaChain(); ok {
+		_spec.SetField(oauth2client.FieldMfaChain, field.TypeJSON, value)
+		_node.MfaChain = value
+	}
+	if value, ok := _c.mutation.PostLogoutRedirectUris(); ok {
+		_spec.SetField(oauth2client.FieldPostLogoutRedirectUris, field.TypeJSON, value)
+		_node.PostLogoutRedirectUris = value
+	}
+	if value, ok := _c.mutation.SSOSharedWith(); ok {
+		_spec.SetField(oauth2client.FieldSSOSharedWith, field.TypeJSON, value)
+		_node.SSOSharedWith = value
+	}
+	if value, ok := _c.mutation.BackchannelLogoutURI(); ok {
+		_spec.SetField(oauth2client.FieldBackchannelLogoutURI, field.TypeString, value)
+		_node.BackchannelLogoutURI = value
+	}
+	if value, ok := _c.mutation.RefreshTokenLifetime(); ok {
+		_spec.SetField(oauth2client.FieldRefreshTokenLifetime, field.TypeString, value)
+		_node.RefreshTokenLifetime = value
+	}
+	if value, ok := _c.mutation.ClientCredentialsClaims(); ok {
+		_spec.SetField(oauth2client.FieldClientCredentialsClaims, field.TypeJSON, value)
+		_node.ClientCredentialsClaims = value
 	}
 	return _node, _spec
 }
@@ -197,16 +292,17 @@ type OAuth2ClientCreateBulk struct {
 }
 
 // Save creates the OAuth2Client entities in the database.
-func (ocb *OAuth2ClientCreateBulk) Save(ctx context.Context) ([]*OAuth2Client, error) {
-	if ocb.err != nil {
-		return nil, ocb.err
+func (_c *OAuth2ClientCreateBulk) Save(ctx context.Context) ([]*OAuth2Client, error) {
+	if _c.err != nil {
+		return nil, _c.err
 	}
-	specs := make([]*sqlgraph.CreateSpec, len(ocb.builders))
-	nodes := make([]*OAuth2Client, len(ocb.builders))
-	mutators := make([]Mutator, len(ocb.builders))
-	for i := range ocb.builders {
+	specs := make([]*sqlgraph.CreateSpec, len(_c.builders))
+	nodes := make([]*OAuth2Client, len(_c.builders))
+	mutators := make([]Mutator, len(_c.builders))
+	for i := range _c.builders {
 		func(i int, root context.Context) {
-			builder := ocb.builders[i]
+			builder := _c.builders[i]
+			builder.defaults()
 			var mut Mutator = MutateFunc(func(ctx context.Context, m Mutation) (Value, error) {
 				mutation, ok := m.(*OAuth2ClientMutation)
 				if !ok {
@@ -219,11 +315,11 @@ func (ocb *OAuth2ClientCreateBulk) Save(ctx context.Context) ([]*OAuth2Client, e
 				var err error
 				nodes[i], specs[i] = builder.createSpec()
 				if i < len(mutators)-1 {
-					_, err = mutators[i+1].Mutate(root, ocb.builders[i+1].mutation)
+					_, err = mutators[i+1].Mutate(root, _c.builders[i+1].mutation)
 				} else {
 					spec := &sqlgraph.BatchCreateSpec{Nodes: specs}
 					// Invoke the actual operation on the latest mutation in the chain.
-					if err = sqlgraph.BatchCreate(ctx, ocb.driver, spec); err != nil {
+					if err = sqlgraph.BatchCreate(ctx, _c.driver, spec); err != nil {
 						if sqlgraph.IsConstraintError(err) {
 							err = &ConstraintError{msg: err.Error(), wrap: err}
 						}
@@ -243,7 +339,7 @@ func (ocb *OAuth2ClientCreateBulk) Save(ctx context.Context) ([]*OAuth2Client, e
 		}(i, ctx)
 	}
 	if len(mutators) > 0 {
-		if _, err := mutators[0].Mutate(ctx, ocb.builders[0].mutation); err != nil {
+		if _, err := mutators[0].Mutate(ctx, _c.builders[0].mutation); err != nil {
 			return nil, err
 		}
 	}
@@ -251,8 +347,8 @@ func (ocb *OAuth2ClientCreateBulk) Save(ctx context.Context) ([]*OAuth2Client, e
 }
 
 // SaveX is like Save, but panics if an error occurs.
-func (ocb *OAuth2ClientCreateBulk) SaveX(ctx context.Context) []*OAuth2Client {
-	v, err := ocb.Save(ctx)
+func (_c *OAuth2ClientCreateBulk) SaveX(ctx context.Context) []*OAuth2Client {
+	v, err := _c.Save(ctx)
 	if err != nil {
 		panic(err)
 	}
@@ -260,14 +356,14 @@ func (ocb *OAuth2ClientCreateBulk) SaveX(ctx context.Context) []*OAuth2Client {
 }
 
 // Exec executes the query.
-func (ocb *OAuth2ClientCreateBulk) Exec(ctx context.Context) error {
-	_, err := ocb.Save(ctx)
+func (_c *OAuth2ClientCreateBulk) Exec(ctx context.Context) error {
+	_, err := _c.Save(ctx)
 	return err
 }
 
 // ExecX is like Exec, but panics if an error occurs.
-func (ocb *OAuth2ClientCreateBulk) ExecX(ctx context.Context) {
-	if err := ocb.Exec(ctx); err != nil {
+func (_c *OAuth2ClientCreateBulk) ExecX(ctx context.Context) {
+	if err := _c.Exec(ctx); err != nil {
 		panic(err)
 	}
 }

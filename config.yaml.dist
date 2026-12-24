@@ -46,6 +46,7 @@ storage:
   # type: kubernetes
   # config:
   #   kubeConfigFile: $HOME/.kube/config
+  #   # crdHandling: ensure # one of "ensure", "check" or "skip"; "skip" disables CRD detection and creation
 
 # HTTP service configuration
 web:
@@ -55,13 +56,15 @@ web:
   # https: 127.0.0.1:5554
   # tlsCert: /etc/dex/tls.crt
   # tlsKey: /etc/dex/tls.key
+  # Require client certificates signed by this CA on the HTTPS endpoint (mutual TLS).
+  # tlsClientCA: /etc/dex/client-ca.crt
   # tlsMinVersion: 1.2
   # tlsMaxVersion: 1.3
 
 # Dex UI configuration
 # frontend:
 #   issuer: dex
-#   logoURL: theme/logo.png
+#   logoURL: theme/logo.svg
 #   dir: ""
 #   theme: light
 
@@ -72,6 +75,8 @@ web:
 # logger:
 #   level: "debug"
 #   format: "text" # can also be "json"
+#   # Drop these attribute keys from all log output (useful for GDPR/PII suppression).
+#   # excludeFields: [email, username, preferred_username, groups]
 
 # gRPC API configuration
 # Uncomment this block to enable the gRPC API.
@@ -85,13 +90,34 @@ web:
 # Expiration configuration for tokens, signing keys, etc.
 # expiry:
 #   deviceRequests: "5m"
-#   signingKeys: "6h"
+#   signingKeys: "6h" # deprecated, use signer.config.keysRotationPeriod
 #   idTokens: "24h"
+#   idJAGTokens: "5m"
 #   refreshTokens:
 #     disableRotation: false
 #     reuseInterval: "3s"
 #     validIfNotUsedFor: "2160h" # 90 days
 #     absoluteLifetime: "3960h" # 165 days
+#
+# signer:
+#   type: local
+#   config:
+#     keysRotationPeriod: "6h"
+#     algorithm: "RS256" # supported values: "RS256" (default), "RS384", "RS512", "ES256", "ES384", "ES512", "ML-DSA-44", "ML-DSA-65" and "ML-DSA-87"; a change rotates the signing key on the next restart
+
+# Authentication sessions configuration.
+# Requires DEX_SESSIONS_ENABLED=true feature flag.
+# sessions:
+#   cookieName: "dex_session"
+#   absoluteLifetime: "24h"
+#   validIfNotUsedFor: "1h"
+#   rememberMeCheckedByDefault: false
+#   # AES key for encrypting session cookies. Must be 16, 24, or 32 bytes.
+#   # If empty, cookies are not encrypted.
+#   cookieEncryptionKey: ""
+#   # Default SSO sharing policy for clients without explicit ssoSharedWith.
+#   # "all" = share with all clients (Keycloak-like), "none" = no sharing (default).
+#   ssoSharedWithDefault: "none"
 
 # OAuth2 configuration
 # oauth2:
@@ -109,6 +135,21 @@ web:
 #
 #   # Uncomment to use a specific connector for password grants
 #   passwordConnector: local
+#
+#   # PKCE (Proof Key for Code Exchange) configuration
+#   pkce:
+#     # If true, PKCE is required for all authorization code flows (OAuth 2.1).
+#     enforce: false
+#     # Supported code challenge methods. Defaults to ["S256", "plain"].
+#     codeChallengeMethodsSupported: ["S256", "plain"]
+#
+#   # Token exchange (RFC 8693) configuration
+#   tokenExchange:
+#     # Listing id-jag enables issuing Identity Assertion JWT Authorization Grants.
+#     # ID and access tokens are always exchangeable.
+#     tokenTypes:
+#       - urn:ietf:params:oauth:token-type:id_token
+#       - urn:ietf:params:oauth:token-type:id-jag
 
 # Static clients registered in Dex by default.
 #
@@ -119,11 +160,87 @@ web:
 #       - 'http://127.0.0.1:5555/callback'
 #     name: 'Example App'
 #     secret: ZXhhbXBsZS1hcHAtc2VjcmV0
+#
+#   # Example using environment variables
+#   # These fields are mutually exclusive with id and secret respectively.
+#   - idEnv: DEX_CLIENT_ID
+#     secretEnv: DEX_CLIENT_SECRET
+#     redirectURIs:
+#       - 'https://app.example.com/callback'
+#     name: 'Production App'
+#
+#   # Example of a public client (no secret required)
+#   - id: example-device-client
+#     redirectURIs:
+#       - /device/callback
+#     name: 'Static Client for Device Flow'
+#     public: true
+#
+#   # Example of a client restricted to specific connectors
+#   - id: restricted-client
+#     secret: restricted-client-secret
+#     redirectURIs:
+#       - 'https://app.example.com/callback'
+#     name: 'Restricted Client'
+#     allowedConnectors:
+#       - github
+#       - google
+#
+#   # Example of SSO sharing between clients.
+#   # ssoSharedWith defines which other clients can reuse this client's session.
+#   # ["*"] = share with all, [] = share with no one.
+#   # If omitted, ssoSharedWithDefault from sessions config is used.
+#   - id: portal-app
+#     secret: portal-secret
+#     redirectURIs:
+#       - 'https://portal.example.com/callback'
+#     name: 'Portal'
+#     ssoSharedWith:
+#       - "dashboard-app"
+#       - "admin-app"
+#
+#   # Example of a client that may obtain ID-JAGs.
+#   # Clients without idJAGPolicies cannot obtain one.
+#   - id: wiki-app
+#     secret: wiki-secret
+#     redirectURIs:
+#       - 'https://wiki.example/callback'
+#     name: 'Wiki Application'
+#     idJAGPolicies:
+#       audiences:
+#         "https://chat.example/":
+#           scopes:
+#             - "chat.read"
+#           # The client's ID at this audience, when it differs from "wiki-app".
+#           clientID: "f53f191f9311af35"
 
 # Connectors are used to authenticate users against upstream identity providers.
 #
 # See the documentation (https://dexidp.io/docs/connectors/) for further information.
-# connectors: []
+#
+# For LDAP nested group resolution, set groupSearch.userMatchers[].recursionGroupAttr
+# in the connector config. See: https://dexidp.io/docs/connectors/ldap/
+#
+# Per-connector expiry overrides. Any field left unset inherits the top-level
+# `expiry` configuration. Overrides can only be stricter than the effective
+# global value: a duration that exceeds its global counterpart, or
+# `disableRotation: true` while rotation is enabled globally, is replaced by the
+# global value with a warning. `idTokens` is always capped by the effective global value (24h
+# when unset); refresh-token fields left unset globally impose no ceiling.
+# connectors:
+#   - type: oidc
+#     id: partner
+#     name: 'Partner SSO'
+#     expiry:
+#       idTokens: "15m"
+#       refreshTokens:
+#         absoluteLifetime: "24h"
+#         validIfNotUsedFor: "1h"
+#     config:
+#       issuer: https://accounts.partner.example
+#       clientID: partner-client-id
+#       clientSecret: partner-client-secret
+#       redirectURI: 'http://127.0.0.1:5556/dex/callback'
 
 # Enable the password database.
 #
@@ -135,4 +252,19 @@ enablePasswordDB: true
 # A static list of passwords for the password connector.
 #
 # Alternatively, passwords my be added/updated through the gRPC API.
-# staticPasswords: []
+# staticPasswords:
+#  - email: "user@example.com"
+#    # bcrypt hash of the string "password"
+#    hash: "$2a$10$examplehash..."
+#    username: "user-login"
+#    # Optional. Maps to OIDC "name" claim. Defaults to username.
+#    name: "User Full Name"
+#    # Optional. Maps to OIDC "email_verified" claim. Defaults to true.
+#    emailVerified: true
+#    # Optional. Maps to OIDC "preferred_username" claim.
+#    preferredUsername: "user-public"
+#    # Optional. Maps to OIDC "groups" claim (when 'groups' scope is requested).
+#    groups:
+#      - "team-a"
+#      - "team-a/admins"
+#    userID: "08a8684b-db88-4b73-90a9-3cd1661f5466"

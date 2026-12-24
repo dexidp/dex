@@ -19,6 +19,10 @@ const (
 	FieldResourceVersion = "resource_version"
 	// FieldConfig holds the string denoting the config field in the database.
 	FieldConfig = "config"
+	// FieldGrantTypes holds the string denoting the grant_types field in the database.
+	FieldGrantTypes = "grant_types"
+	// FieldExpiry holds the string denoting the expiry field in the database.
+	FieldExpiry = "expiry"
 	// Table holds the table name of the connector in the database.
 	Table = "connectors"
 )
@@ -30,6 +34,8 @@ var Columns = []string{
 	FieldName,
 	FieldResourceVersion,
 	FieldConfig,
+	FieldGrantTypes,
+	FieldExpiry,
 }
 
 // ValidColumn reports if the column name is valid (part of the table columns).
