@@ -181,10 +181,6 @@ func TestTokenExchangeIDJAGES256(t *testing.T) {
 	jws, err := jose.ParseSignedCompact(res.AccessToken, []jose.SignatureAlgorithm{jose.ES256})
 	require.NoError(t, err)
 	require.Equal(t, "oauth-id-jag+jwt", jws.Signatures[0].Protected.ExtraHeaders[jose.HeaderType])
-	values := exchangeValues("client_1", "", signSubjectToken(t, s, "client_1", "mock", true), oauth2.TokenTypeID, false)
-	values.Set("client_secret", "secret_1")
-	response := postToken(t, s, httpServer, values)
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 }
 
 func TestTokenExchangeIDJAGMetrics(t *testing.T) {
@@ -1012,4 +1008,37 @@ func TestTokenExchangeIDJAGDelegatedSubject(t *testing.T) {
 			require.Equal(t, "kilgore@kilgore.trout", claims.Email)
 		})
 	}
+}
+
+// A client named in the aud of another client's token cannot exchange it for a
+// token of its own and then get an ID-JAG from that one: no actor would be
+// recorded.
+func TestTokenExchangeIDJAGNoActorlessSwap(t *testing.T) {
+	httpServer, s, _, actorConn := delegationServer(t, time.Now(), func(c *Config) {
+		c.IDJAG = &grants.IDJAGConfig{Policies: map[string]grants.IDJAGPolicy{"gateway": {AllowedAudiences: []string{idJAGAudience}}}}
+	})
+	defer httpServer.Close()
+	theirs := signSubjectToken(t, s, "plain", "mock", true, "audience:server:client_id:gateway")
+
+	swap := func(withActor bool) *httptest.ResponseRecorder {
+		vals := exchangeValues("gateway", "", theirs, oauth2.TokenTypeID, withActor)
+		vals.Set("requested_token_type", oauth2.TokenTypeID)
+		return postToken(t, s, httpServer, vals)
+	}
+	rr := swap(false)
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "an actor_token is required without a connector_id")
+
+	actorConn.Claims = map[string]any{"iss": delegationActorIssuer, "sub": delegationActorSubject, "aud": "gateway"}
+	rr = swap(true)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var own tokens.Response
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &own))
+	vals := exchangeValues("gateway", "mock", own.AccessToken, oauth2.TokenTypeID, false)
+	vals.Set("requested_token_type", oauth2.TokenTypeIDJAG)
+	vals.Set("audience", idJAGAudience)
+	vals.Del("scope")
+	rr = postToken(t, s, httpServer, vals)
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "delegated subject tokens require an actor_token")
 }

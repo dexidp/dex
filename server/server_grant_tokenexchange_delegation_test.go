@@ -11,11 +11,13 @@ import (
 	"testing"
 	"time"
 
+	jose "github.com/go-jose/go-jose/v4"
 	"github.com/stretchr/testify/require"
 
 	"github.com/dexidp/dex/connector/mock"
 	"github.com/dexidp/dex/server/grants"
 	"github.com/dexidp/dex/server/oauth2"
+	"github.com/dexidp/dex/server/signer"
 	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
 )
@@ -367,16 +369,11 @@ func TestHandleTokenExchangeSelfIssuedSubject(t *testing.T) {
 	subjectConn.Claims = map[string]any{"sub": "person-1", "aud": []any{"gateway", "plain"}}
 	actorConn.Claims = map[string]any{"iss": delegationActorIssuer, "sub": delegationActorSubject, "aud": "gateway"}
 
-	t.Run("impersonation keeps sub and never outlives the subject", func(t *testing.T) {
-		first := exchangedToken(t, s, httpServer, exchangeValues("plain", "mock", "subject", oauth2.TokenTypeID, false))
-		second := exchangedToken(t, s, httpServer, exchangeValues("plain", "", first, oauth2.TokenTypeAccess, false))
-		a, b := jwtPayload(t, first), jwtPayload(t, second)
-		require.Equal(t, a["sub"], b["sub"])
-		require.Equal(t, a["email"], b["email"])
-		require.Equal(t, a["groups"], b["groups"])
-		require.Equal(t, a["name"], b["name"])
-		require.NotContains(t, b, "act")
-		require.Equal(t, a["exp"], b["exp"])
+	t.Run("without an actor", func(t *testing.T) {
+		own := exchangedToken(t, s, httpServer, exchangeValues("plain", "mock", "subject", oauth2.TokenTypeID, false))
+		rr := postToken(t, s, httpServer, exchangeValues("plain", "", own, oauth2.TokenTypeAccess, false))
+		require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+		require.Contains(t, rr.Body.String(), "an actor_token is required without a connector_id")
 	})
 
 	t.Run("delegation keeps sub", func(t *testing.T) {
@@ -386,6 +383,10 @@ func TestHandleTokenExchangeSelfIssuedSubject(t *testing.T) {
 		second := exchangedToken(t, s, httpServer, exchangeValues("gateway", "", first, oauth2.TokenTypeAccess, true))
 		a, b := jwtPayload(t, first), jwtPayload(t, second)
 		require.Equal(t, a["sub"], b["sub"])
+		require.Equal(t, a["email"], b["email"])
+		require.Equal(t, a["groups"], b["groups"])
+		require.Equal(t, a["name"], b["name"])
+		require.Equal(t, a["exp"], b["exp"], "never outlives the subject token")
 		require.Equal(t, map[string]any{"iss": delegationActorIssuer, "sub": delegationActorSubject}, b["act"])
 	})
 
@@ -402,11 +403,11 @@ func TestHandleTokenExchangeSelfIssuedSubject(t *testing.T) {
 		first := exchangedToken(t, s, httpServer, forBackend)
 		rr := postToken(t, s, httpServer, exchangeValues("backend", "", first, oauth2.TokenTypeAccess, false))
 		require.Equal(t, http.StatusBadRequest, rr.Code)
-		require.Contains(t, rr.Body.String(), "delegated subject tokens require an actor_token")
+		require.Contains(t, rr.Body.String(), "an actor_token is required without a connector_id")
 	})
 
 	t.Run("not a Dex token", func(t *testing.T) {
-		rr := postToken(t, s, httpServer, exchangeValues("plain", "", "foobar", oauth2.TokenTypeID, false))
+		rr := postToken(t, s, httpServer, exchangeValues("gateway", "", "foobar", oauth2.TokenTypeID, true))
 		require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
 		require.Contains(t, rr.Body.String(), "invalid subject_token")
 	})
@@ -416,10 +417,17 @@ func TestHandleTokenExchangeSelfIssuedSubject(t *testing.T) {
 // requesting client's connector policy and must not be one of its own actor
 // connectors.
 func TestHandleTokenExchangeSelfIssuedSubjectConnector(t *testing.T) {
-	httpServer, s, _, _ := delegationServer(t, time.Now(), func(c *Config) {
-		require.NoError(t, c.Storage.CreateClient(t.Context(), storage.Client{ID: "restricted", Secret: "secret", AllowedConnectors: []string{"other"}}))
+	httpServer, s, _, actorConn := delegationServer(t, time.Now(), func(c *Config) {
+		require.NoError(t, c.Storage.CreateClient(t.Context(), storage.Client{ID: "restricted", Secret: "secret", AllowedConnectors: []string{"actor"}}))
+		c.TokenExchangeDelegation = append(c.TokenExchangeDelegation,
+			grants.DelegationPolicy{ClientID: "restricted", ActorConnectors: []string{"actor"}},
+			grants.DelegationPolicy{ClientID: "plain", ActorConnectors: []string{"other-actor"}})
 	})
 	defer httpServer.Close()
+	actorConn.Claims = map[string]any{"iss": delegationActorIssuer, "sub": delegationActorSubject, "aud": "plain"}
+	otherActor, ok := s.connectors.Cached("other-actor")
+	require.True(t, ok)
+	otherActor.Connector.(*mock.Callback).Claims = actorConn.Claims
 	sign := func(client, connectorID string) string {
 		token, _, err := s.issuer.SignAccessToken(t.Context(), tokens.Authorization{
 			Client: storage.Client{ID: client}, Claims: storage.Claims{UserID: "person-1"}, ConnectorID: connectorID,
@@ -428,15 +436,15 @@ func TestHandleTokenExchangeSelfIssuedSubjectConnector(t *testing.T) {
 		return token
 	}
 
-	rr := postToken(t, s, httpServer, exchangeValues("restricted", "", sign("restricted", "mock"), oauth2.TokenTypeAccess, false))
+	rr := postToken(t, s, httpServer, exchangeValues("restricted", "", sign("restricted", "mock"), oauth2.TokenTypeAccess, true))
 	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
 	require.Contains(t, rr.Body.String(), "Connector not allowed for this client.")
 
-	rr = postToken(t, s, httpServer, exchangeValues("gateway", "", sign("gateway", "actor"), oauth2.TokenTypeAccess, false))
+	rr = postToken(t, s, httpServer, exchangeValues("gateway", "", sign("gateway", "actor"), oauth2.TokenTypeAccess, true))
 	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
 	require.Contains(t, rr.Body.String(), "connector only verifies actor tokens")
 
-	rr = postToken(t, s, httpServer, exchangeValues("plain", "", sign("plain", "actor"), oauth2.TokenTypeAccess, false))
+	rr = postToken(t, s, httpServer, exchangeValues("plain", "", sign("plain", "actor"), oauth2.TokenTypeAccess, true))
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 }
 
@@ -444,16 +452,19 @@ func TestHandleTokenExchangeSelfIssuedSubjectConnector(t *testing.T) {
 // ends, and only exchanged by a client that is bound to it as well; the issued
 // token keeps the sid, so introspection follows the session.
 func TestHandleTokenExchangeSelfIssuedSubjectSession(t *testing.T) {
-	httpServer, s := newTestServerWithSessions(t, func(c *Config) {
+	httpServer, s, _, actorConn := delegationServer(t, time.Now(), func(c *Config) {
+		c.SessionConfig = testSessionConfig()
 		for _, client := range []storage.Client{
 			{ID: "app", Secret: "secret", RefreshTokenLifetime: storage.RefreshTokenLifetimeSession},
 			{ID: "bound", Secret: "secret", RefreshTokenLifetime: storage.RefreshTokenLifetimeSession, TrustedPeers: []string{"app"}},
 			{ID: "unbound", Secret: "secret", TrustedPeers: []string{"app"}},
 		} {
 			require.NoError(t, c.Storage.CreateClient(t.Context(), client))
+			c.TokenExchangeDelegation = append(c.TokenExchangeDelegation, grants.DelegationPolicy{ClientID: client.ID, ActorConnectors: []string{"actor"}})
 		}
 	})
 	defer httpServer.Close()
+	actorConn.Claims = map[string]any{"iss": delegationActorIssuer, "sub": delegationActorSubject, "aud": []any{"bound", "unbound"}}
 	newTestAuthSession(t, s, "person-1", "mock", "session-1")
 	token, _, err := s.issuer.SignAccessToken(t.Context(), tokens.Authorization{
 		Client:      storage.Client{ID: "app"},
@@ -464,19 +475,35 @@ func TestHandleTokenExchangeSelfIssuedSubjectSession(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	rr := postToken(t, s, httpServer, exchangeValues("unbound", "", token, oauth2.TokenTypeAccess, false))
+	rr := postToken(t, s, httpServer, exchangeValues("unbound", "", token, oauth2.TokenTypeAccess, true))
 	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
 	require.Contains(t, rr.Body.String(), "subject token is bound to a session this client does not end with")
 
-	exchanged := exchangedToken(t, s, httpServer, exchangeValues("bound", "", token, oauth2.TokenTypeAccess, false))
+	exchanged := exchangedToken(t, s, httpServer, exchangeValues("bound", "", token, oauth2.TokenTypeAccess, true))
 	require.Equal(t, "session-1", jwtPayload(t, exchanged)["sid"])
 	require.Equal(t, true, introspect(t, s, httpServer, exchanged)["active"])
 
 	require.NoError(t, s.storage.DeleteAuthSession(t.Context(), "session-1"))
 	require.Equal(t, false, introspect(t, s, httpServer, exchanged)["active"], "ending the session deactivates the exchanged token")
-	rr = postToken(t, s, httpServer, exchangeValues("bound", "", token, oauth2.TokenTypeAccess, false))
+	rr = postToken(t, s, httpServer, exchangeValues("bound", "", token, oauth2.TokenTypeAccess, true))
 	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
 	require.Contains(t, rr.Body.String(), "subject token session has ended")
+}
+
+// A Dex-issued subject is verified with whatever algorithm Dex signs with.
+func TestHandleTokenExchangeSelfIssuedSubjectES256(t *testing.T) {
+	httpServer, s, _, actorConn := delegationServer(t, time.Now(), func(c *Config) {
+		localConfig := signer.LocalConfig{KeysRotationPeriod: time.Hour.String(), Algorithm: jose.ES256}
+		sig, err := localConfig.Open(t.Context(), c.Storage, time.Hour, time.Now, c.Logger)
+		require.NoError(t, err)
+		c.Signer = sig
+	})
+	defer httpServer.Close()
+	actorConn.Claims = map[string]any{"iss": delegationActorIssuer, "sub": delegationActorSubject, "aud": "gateway"}
+
+	subjectToken := signSubjectToken(t, s, "gateway", "mock", true)
+	exchanged := exchangedToken(t, s, httpServer, exchangeValues("gateway", "", subjectToken, oauth2.TokenTypeID, true))
+	require.Equal(t, jwtPayload(t, subjectToken)["sub"], jwtPayload(t, exchanged)["sub"])
 }
 
 // Gateway obtains a delegated token for relay, and relay
@@ -552,12 +579,10 @@ func TestHandleTokenExchangeDelegationChain(t *testing.T) {
 }
 
 // A client that re-exchanges its own delegated token with the same actor token
-// nests one more actor each time; maxActorChainDepth stops the chain.
+// nests one more actor each time, up to four.
 func TestHandleTokenExchangeDelegationChainDepth(t *testing.T) {
 	now := time.Now()
-	httpServer, s, subjectConn, actorConn := delegationServer(t, now, func(c *Config) {
-		c.TokenExchangeMaxActorChainDepth = 2
-	})
+	httpServer, s, subjectConn, actorConn := delegationServer(t, now, nil)
 	defer httpServer.Close()
 	subjectConn.Claims = map[string]any{"sub": "person-1", "aud": "gateway"}
 	actorConn.Claims = map[string]any{"iss": delegationActorIssuer, "sub": delegationActorSubject, "aud": "gateway", "exp": float64(now.Add(10 * time.Minute).Unix())}
@@ -568,11 +593,17 @@ func TestHandleTokenExchangeDelegationChainDepth(t *testing.T) {
 
 	again := exchangeValues("gateway", "", token, oauth2.TokenTypeAccess, true)
 	again.Set("scope", "openid tools:read")
-	token = exchangedToken(t, s, httpServer, again)
-	require.Equal(t, map[string]any{
-		"iss": delegationActorIssuer, "sub": delegationActorSubject,
-		"act": map[string]any{"iss": delegationActorIssuer, "sub": delegationActorSubject},
-	}, jwtPayload(t, token)["act"])
+	var act map[string]any
+	for range 4 {
+		next := map[string]any{"iss": delegationActorIssuer, "sub": delegationActorSubject}
+		if act != nil {
+			next["act"] = act
+			again.Set("subject_token", token)
+			token = exchangedToken(t, s, httpServer, again)
+		}
+		act = next
+		require.Equal(t, act, jwtPayload(t, token)["act"])
+	}
 
 	again.Set("subject_token", token)
 	rr := postToken(t, s, httpServer, again)

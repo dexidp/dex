@@ -183,9 +183,6 @@ func (c Config) validateDelegation() error {
 	for _, conn := range c.StaticConnectors {
 		staticConnectors[conn.ID] = true
 	}
-	if c.OAuth2.TokenExchange.MaxActorChainDepth < 0 {
-		return fmt.Errorf("oauth2.tokenExchange.maxActorChainDepth must not be negative; 0 or unset means 4")
-	}
 	clients := make(map[string]bool, len(c.OAuth2.TokenExchange.Delegation))
 	for _, policy := range c.OAuth2.TokenExchange.Delegation {
 		if policy.ClientID == "" {
@@ -351,9 +348,6 @@ type TokenExchange struct {
 	TokenTypes []string `json:"tokenTypes"`
 	// Delegation lists the clients allowed to present actor credentials.
 	Delegation []DelegationPolicy `json:"delegation"`
-	// MaxActorChainDepth bounds the number of actors in an issued act claim,
-	// the new actor included; 0 or unset means 4.
-	MaxActorChainDepth int `json:"maxActorChainDepth"`
 }
 
 func (t TokenExchange) idJAGEnabled() bool {

@@ -68,13 +68,10 @@ func TestEarliestExpiry(t *testing.T) {
 }
 
 func TestNewDelegationPolicies(t *testing.T) {
-	require.Equal(t, DefaultMaxActorChainDepth, newDelegationPolicies(nil, 0).maxActorChainDepth)
-	require.Equal(t, 2, newDelegationPolicies(nil, 2).maxActorChainDepth)
-
 	p := newDelegationPolicies([]DelegationPolicy{
 		{ClientID: "a", ActorConnectors: []string{"x"}},
 		{ClientID: "b", ActorConnectors: []string{"x", "y"}},
-	}, 0)
+	})
 	require.Equal(t, []string{"x", "y"}, p.byClient["b"].ActorConnectors)
 	_, ok := p.byClient["c"]
 	require.False(t, ok)

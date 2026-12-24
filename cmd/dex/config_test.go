@@ -934,7 +934,6 @@ oauth2:
         actorConnectors: [agent-runtime]
         allowedAudiences: [backend-api]
         allowedScopes: [tools:read]
-    maxActorChainDepth: 3
 connectors:
 - type: mockCallback
   id: agent-runtime
@@ -945,7 +944,6 @@ connectors:
 	var c Config
 	require.NoError(t, yaml.Unmarshal(rawConfig, &c))
 	require.Equal(t, []DelegationPolicy{{ClientID: "gateway", ActorConnectors: []string{"agent-runtime"}, AllowedAudiences: []string{"backend-api"}, AllowedScopes: []string{"tools:read"}}}, c.OAuth2.TokenExchange.Delegation)
-	require.Equal(t, 3, c.OAuth2.TokenExchange.MaxActorChainDepth)
 	require.NoError(t, c.Validate())
 
 	tests := []struct {
@@ -967,12 +965,6 @@ connectors:
 			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}
-
-	t.Run("negative maxActorChainDepth", func(t *testing.T) {
-		invalid := c
-		invalid.OAuth2.TokenExchange.MaxActorChainDepth = -1
-		require.ErrorContains(t, invalid.Validate(), "maxActorChainDepth must not be negative")
-	})
 
 	t.Run("connectors from storage only", func(t *testing.T) {
 		unchecked := c

@@ -54,8 +54,8 @@ func (g *tokenExchange) ScopePolicy() ScopePolicy {
 }
 
 // ConnectorID reads the connector_id parameter (an RFC 8693 extension). Empty
-// means the subject token was issued by Dex itself and is verified with its
-// own keys.
+// means the subject token was issued by Dex itself: it is verified with Dex's
+// own keys and needs an actor_token.
 func (g *tokenExchange) ConnectorID(ctx context.Context, req *Request, client storage.Client) (string, *oauth2.Error) {
 	return req.ConnectorID, nil
 }
@@ -177,8 +177,15 @@ type subject struct {
 // verifySubject verifies the subject token: with Dex's own keys when no
 // connector_id was sent, otherwise through that connector. A token that does
 // not verify is refused with invalid_request on every path (RFC 8693 §2.2.2).
+//
+// A Dex-issued subject needs an actor_token. Without one, a client named in the
+// aud of another client's token could turn it into a token issued to itself,
+// and use that where only its own tokens are accepted, as in an ID-JAG request.
 func (g *tokenExchange) verifySubject(ctx context.Context, req *Request, client storage.Client, conn connectors.Connector, delegating bool) (*subject, error) {
 	if req.ConnectorID == "" {
+		if !delegating {
+			return nil, invalidRequest("an actor_token is required without a connector_id")
+		}
 		return g.selfSubject(ctx, req, client, g.issuer.VerifyToken)
 	}
 	return g.connectorSubject(ctx, req, client, conn, delegating)
@@ -404,7 +411,7 @@ func (g *tokenExchange) authorizeActor(ctx context.Context, req *Request, client
 	if !slices.Contains([]string{oauth2.TokenTypeID, oauth2.TokenTypeJWT}, req.ActorTokenType) {
 		return nil, time.Time{}, invalidRequest("token type not supported for delegation")
 	}
-	prior, err := priorActor(subjectClaims["act"], g.delegation.maxActorChainDepth-1)
+	prior, err := priorActor(subjectClaims["act"], maxActorChainDepth-1)
 	if errors.Is(err, errActorChainTooDeep) {
 		return nil, time.Time{}, invalidRequest("delegation chain is too deep")
 	}

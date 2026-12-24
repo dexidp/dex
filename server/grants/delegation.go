@@ -38,9 +38,9 @@ var standardScopes = map[string]bool{
 	tokens.ScopeFederatedID: true,
 }
 
-// DefaultMaxActorChainDepth is the number of actors an issued act claim may
-// name when no limit is configured.
-const DefaultMaxActorChainDepth = 4
+// maxActorChainDepth bounds the actors in an issued act claim, the new actor
+// included, so repeated exchanges cannot grow a token without limit.
+const maxActorChainDepth = 4
 
 // maxActClaimBytes bounds the serialized act claim of an issued token. Actor
 // identities come from verified tokens but have no length limit of their own;
@@ -55,16 +55,10 @@ var errActorChainTooDeep = errors.New("act claim exceeds the maximum chain depth
 // delegationPolicies indexes the configured policies by client.
 type delegationPolicies struct {
 	byClient map[string]DelegationPolicy
-	// maxActorChainDepth bounds the actors in an issued act claim, the new
-	// actor included, so repeated exchanges cannot grow a token without limit.
-	maxActorChainDepth int
 }
 
-func newDelegationPolicies(policies []DelegationPolicy, maxActorChainDepth int) delegationPolicies {
-	if maxActorChainDepth <= 0 {
-		maxActorChainDepth = DefaultMaxActorChainDepth
-	}
-	p := delegationPolicies{byClient: make(map[string]DelegationPolicy, len(policies)), maxActorChainDepth: maxActorChainDepth}
+func newDelegationPolicies(policies []DelegationPolicy) delegationPolicies {
+	p := delegationPolicies{byClient: make(map[string]DelegationPolicy, len(policies))}
 	for _, policy := range policies {
 		p.byClient[policy.ClientID] = policy
 	}
