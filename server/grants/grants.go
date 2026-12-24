@@ -334,7 +334,7 @@ func (h *Handler) resolveConnector(ctx context.Context, connID string, client st
 		h.Logger.ErrorContext(ctx, "failed to get connector", "connector_id", connID, "err", err)
 		return connectors.Connector{}, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Requested connector does not exist.", Status: http.StatusBadRequest}
 	}
-	if !connectors.GrantTypeAllowed(conn.GrantTypes, grantType) {
+	if !oauth2.GrantTypeAllowed(conn.GrantTypes, grantType) {
 		h.Logger.ErrorContext(ctx, "connector does not allow grant", "connector_id", connID, "grant_type", grantType)
 		return connectors.Connector{}, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Requested connector does not support this grant type.", Status: http.StatusBadRequest}
 	}
@@ -387,7 +387,7 @@ func shouldIssueRefreshToken(conn connectors.Connector, client storage.Client, s
 	if _, ok := conn.Connector.(connector.RefreshConnector); !ok {
 		return false
 	}
-	if !connectors.GrantTypeAllowed(conn.GrantTypes, oauth2.GrantTypeRefreshToken) {
+	if !oauth2.GrantTypeAllowed(conn.GrantTypes, oauth2.GrantTypeRefreshToken) {
 		return false
 	}
 	if !client.AllowsGrantType(oauth2.GrantTypeRefreshToken) {
