@@ -287,6 +287,7 @@ type Client struct {
 	LogoURL string `json:"logoURL,omitempty"`
 
 	AllowedConnectors []string `json:"allowedConnectors,omitempty"`
+	GrantTypes        []string `json:"grantTypes,omitempty"`
 
 	MFAChain []string `json:"mfaChain,omitempty"`
 
@@ -326,6 +327,7 @@ func (cli *client) fromStorageClient(c storage.Client) Client {
 		Name:                    c.Name,
 		LogoURL:                 c.LogoURL,
 		AllowedConnectors:       c.AllowedConnectors,
+		GrantTypes:              c.GrantTypes,
 		MFAChain:                c.MFAChain,
 		PostLogoutRedirectURIs:  c.PostLogoutRedirectURIs,
 		SSOSharedWith:           c.SSOSharedWith,
@@ -345,6 +347,7 @@ func toStorageClient(c Client) storage.Client {
 		Name:                    c.Name,
 		LogoURL:                 c.LogoURL,
 		AllowedConnectors:       c.AllowedConnectors,
+		GrantTypes:              c.GrantTypes,
 		MFAChain:                c.MFAChain,
 		PostLogoutRedirectURIs:  c.PostLogoutRedirectURIs,
 		SSOSharedWith:           c.SSOSharedWith,

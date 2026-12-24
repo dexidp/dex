@@ -47,11 +47,12 @@ type Request struct {
 	Password string
 
 	// token exchange (RFC 8693)
-	SubjectToken       string
-	SubjectTokenType   string
-	RequestedTokenType string
-	Audience           []string
-	Resource           []string
+	SubjectToken         string
+	SubjectTokenType     string
+	RequestedTokenType   string
+	Audience             []string
+	Resource             []string
+	AuthorizationDetails []string
 
 	// refresh holds the refresh token the refresh grant looks up while resolving
 	// the connector, so it is fetched and decoded once and reused in Authorize.
@@ -72,21 +73,22 @@ func parseRequest(r *http.Request) (*Request, *oauth2.Error) {
 	}
 
 	req := &Request{
-		Scopes:             strings.Fields(r.PostFormValue("scope")),
-		Nonce:              r.PostFormValue("nonce"),
-		ConnectorID:        r.PostFormValue("connector_id"),
-		DeviceCode:         r.PostFormValue("device_code"),
-		Code:               r.PostFormValue("code"),
-		RedirectURI:        r.PostFormValue("redirect_uri"),
-		CodeVerifier:       r.PostFormValue("code_verifier"),
-		RefreshToken:       r.PostFormValue("refresh_token"),
-		Username:           r.PostFormValue("username"),
-		Password:           r.PostFormValue("password"),
-		SubjectToken:       r.PostFormValue("subject_token"),
-		SubjectTokenType:   r.PostFormValue("subject_token_type"),
-		RequestedTokenType: r.PostFormValue("requested_token_type"),
-		Audience:           r.PostForm["audience"],
-		Resource:           r.PostForm["resource"],
+		Scopes:               strings.Fields(r.PostFormValue("scope")),
+		Nonce:                r.PostFormValue("nonce"),
+		ConnectorID:          r.PostFormValue("connector_id"),
+		DeviceCode:           r.PostFormValue("device_code"),
+		Code:                 r.PostFormValue("code"),
+		RedirectURI:          r.PostFormValue("redirect_uri"),
+		CodeVerifier:         r.PostFormValue("code_verifier"),
+		RefreshToken:         r.PostFormValue("refresh_token"),
+		Username:             r.PostFormValue("username"),
+		Password:             r.PostFormValue("password"),
+		SubjectToken:         r.PostFormValue("subject_token"),
+		SubjectTokenType:     r.PostFormValue("subject_token_type"),
+		RequestedTokenType:   r.PostFormValue("requested_token_type"),
+		Audience:             r.PostForm["audience"],
+		Resource:             r.PostForm["resource"],
+		AuthorizationDetails: r.PostForm["authorization_details"],
 	}
 
 	var oerr *oauth2.Error
@@ -238,6 +240,10 @@ func (h *Handler) dispatch(w http.ResponseWriter, r *http.Request, grantType str
 		if !ok {
 			return true
 		}
+		if !client.AllowsGrantType(grantType) {
+			h.writeError(w, r, &oauth2.Error{Type: oauth2.UnauthorizedClient, Description: "Grant type is not allowed for this client.", Status: http.StatusBadRequest})
+			return true
+		}
 	}
 
 	// 2. Validate the requested scopes.
@@ -337,7 +343,7 @@ func (h *Handler) resolveConnector(ctx context.Context, connID string, client st
 		h.Logger.ErrorContext(ctx, "failed to get connector", "connector_id", connID, "err", err)
 		return connectors.Connector{}, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Requested connector does not exist.", Status: http.StatusBadRequest}
 	}
-	if !connectors.GrantTypeAllowed(conn.GrantTypes, grantType) {
+	if !oauth2.GrantTypeAllowed(conn.GrantTypes, grantType) {
 		h.Logger.ErrorContext(ctx, "connector does not allow grant", "connector_id", connID, "grant_type", grantType)
 		return connectors.Connector{}, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Requested connector does not support this grant type.", Status: http.StatusBadRequest}
 	}
@@ -383,13 +389,17 @@ func issueTokens(ctx context.Context, logger *slog.Logger, issuer *tokens.Issuer
 }
 
 // shouldIssueRefreshToken reports whether a refresh token should be issued: the
-// connector supports refresh, the connector permits the refresh_token grant, and
-// offline_access was requested. A refresh token is never mandatory (RFC 6749 §1.5).
-func shouldIssueRefreshToken(conn connectors.Connector, scopes []string) bool {
+// connector supports refresh, the connector and the client both permit the
+// refresh_token grant, and offline_access was requested. A refresh token is never
+// mandatory (RFC 6749 §1.5).
+func shouldIssueRefreshToken(conn connectors.Connector, client storage.Client, scopes []string) bool {
 	if _, ok := conn.Connector.(connector.RefreshConnector); !ok {
 		return false
 	}
-	if !connectors.GrantTypeAllowed(conn.GrantTypes, oauth2.GrantTypeRefreshToken) {
+	if !oauth2.GrantTypeAllowed(conn.GrantTypes, oauth2.GrantTypeRefreshToken) {
+		return false
+	}
+	if !client.AllowsGrantType(oauth2.GrantTypeRefreshToken) {
 		return false
 	}
 	return slices.Contains(scopes, tokens.ScopeOfflineAccess)

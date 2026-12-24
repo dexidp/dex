@@ -7,6 +7,7 @@ package authflow
 
 import (
 	"fmt"
+	"html"
 	"maps"
 	"net/http"
 	"net/url"
@@ -66,10 +67,10 @@ func (h *Handler) handleConnectorLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Check if the connector allows the requested grant type.
-	grantType := h.grantTypeFromAuthRequest(r)
-	if !connectors.GrantTypeAllowed(conn.GrantTypes, grantType) {
+	grantTypes := h.grantTypesFromAuthRequest(r)
+	if !oauth2.GrantTypesAllowed(conn.GrantTypes, grantTypes) {
 		h.Logger.ErrorContext(r.Context(), "connector does not allow requested grant type",
-			"connector_id", connID, "grant_type", grantType)
+			"connector_id", connID, "grant_types", grantTypes)
 		h.renderError(r, w, http.StatusBadRequest, "Requested connector does not support this grant type.")
 		return
 	}
@@ -169,7 +170,7 @@ func (h *Handler) handleConnectorLogin(w http.ResponseWriter, r *http.Request) {
 			// Include prompt=select_account so that handleAuthorization skips
 			// session-based connector reuse and shows the connector list.
 			backLink := ""
-			if offered, err := h.offeredConnectors(ctx, client, grantType); err != nil {
+			if offered, err := h.offeredConnectors(ctx, client, grantTypes); err != nil {
 				h.Logger.ErrorContext(r.Context(), "failed to get list of connectors", "err", err)
 			} else if len(offered) > 1 {
 				backLinkParams := make(url.Values)
@@ -224,7 +225,7 @@ func (h *Handler) handleConnectorLogin(w http.ResponseWriter, r *http.Request) {
 				    document.forms[0].submit();
 				</script>
 			  </body>
-			  </html>`, action, value, authReq.ID)
+			  </html>`, html.EscapeString(action), html.EscapeString(value), html.EscapeString(authReq.ID))
 		default:
 			h.renderError(r, w, http.StatusBadRequest, "Requested resource does not exist.")
 		}

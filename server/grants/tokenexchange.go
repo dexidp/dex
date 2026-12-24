@@ -82,7 +82,7 @@ func (g *tokenExchange) Authorize(ctx context.Context, req *Request, client stor
 	}
 	if err != nil {
 		g.logger.ErrorContext(ctx, "failed to verify subject token", "err", err)
-		return nil, &oauth2.Error{Type: oauth2.AccessDenied, Status: http.StatusUnauthorized}
+		return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Invalid subject_token.", Status: http.StatusBadRequest}
 	}
 
 	email := identity.Email

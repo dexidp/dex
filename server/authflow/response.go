@@ -23,11 +23,22 @@ import (
 // it mints the code (and, for implicit/hybrid flows, the tokens) and redirects
 // the browser back to the client, or renders the out-of-band page.
 func (h *Handler) writeResponse(w http.ResponseWriter, r *http.Request, authReq storage.AuthRequest) {
+	if slices.Contains(authReq.ResponseTypes, oauth2.ResponseTypeIDToken) || slices.Contains(authReq.ResponseTypes, oauth2.ResponseTypeToken) {
+		client, authError := h.getClientWithAuthError(r.Context(), authReq.ClientID)
+		if authError != nil {
+			h.renderError(r, w, authError.Status, authError.Error())
+			return
+		}
+		if !oauth2.GrantTypesAllowed(client.GrantTypes, oauth2.AuthorizationGrantTypes(h.IssuerURL.IsDeviceCallback(authReq.RedirectURI), authReq.ResponseTypes)) {
+			h.renderError(r, w, http.StatusBadRequest, "Grant type is not allowed for this client.")
+			return
+		}
+	}
 	h.Sessions.UpdateTokenIssuedAt(r, authReq.ClientID)
 
 	ctx := r.Context()
 	if h.Now().After(authReq.Expiry) {
-		h.renderError(r, w, http.StatusBadRequest, "User session has expired.")
+		h.renderLoginExpired(r, w)
 		return
 	}
 
@@ -36,7 +47,8 @@ func (h *Handler) writeResponse(w http.ResponseWriter, r *http.Request, authReq 
 			h.Logger.ErrorContext(r.Context(), "Failed to delete authorization request", "err", err)
 			h.renderError(r, w, http.StatusInternalServerError, "Internal server error.")
 		} else {
-			h.renderError(r, w, http.StatusBadRequest, "User session error.")
+			// Another request completed this auth request, or garbage collection removed it.
+			h.renderLoginExpired(r, w)
 		}
 		return
 	}

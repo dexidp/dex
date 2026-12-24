@@ -37,12 +37,15 @@ func (h *Handler) handleConnectorCallback(w http.ResponseWriter, r *http.Request
 	authReq, err := h.Storage.GetAuthRequest(ctx, authID)
 	if err != nil {
 		if err == storage.ErrNotFound {
-			h.Logger.ErrorContext(r.Context(), "invalid 'state' parameter provided", "err", err)
-			h.renderError(r, w, http.StatusBadRequest, "Requested resource does not exist.")
+			h.renderLoginExpired(r, w)
 			return
 		}
 		h.Logger.ErrorContext(r.Context(), "failed to get auth request", "err", err)
 		h.renderError(r, w, http.StatusInternalServerError, "Database error.")
+		return
+	}
+	if h.Now().After(authReq.Expiry) {
+		h.renderLoginExpired(r, w)
 		return
 	}
 
