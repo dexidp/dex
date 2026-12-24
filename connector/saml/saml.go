@@ -702,7 +702,7 @@ func (p *provider) HandlePOST(s connector.Scopes, samlResponse, inResponseTo str
 
 	if len(p.allowedGroups) > 0 && (!s.Groups || p.groupsAttr == "") {
 		// allowedGroups set but no groups or groupsAttr. Disallowing.
-		return ident, fmt.Errorf("user not a member of allowed groups")
+		return ident, &connector.UserNotInRequiredGroupsError{UserID: ident.UserID, Groups: p.allowedGroups}
 	}
 
 	// Grab the groups.

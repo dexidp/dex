@@ -107,7 +107,7 @@ func (g *refresh) Authorize(ctx context.Context, req *Request, client storage.Cl
 				return nil, &oauth2.Error{Type: oauth2.InvalidGrant, Description: "No user identity is stored for this refresh token.", Status: http.StatusBadRequest}
 			}
 			g.logger.ErrorContext(ctx, "failed to get user identity", "err", err)
-			return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Status: http.StatusInternalServerError}
+			return nil, &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
 		}
 		userIdent = &ui
 		if !ui.BlockedUntil.IsZero() && g.now().Before(ui.BlockedUntil) {
@@ -165,12 +165,12 @@ func (g *refresh) Authorize(ctx context.Context, req *Request, client storage.Cl
 	accessToken, _, err := g.issuer.SignAccessToken(ctx, auth)
 	if err != nil {
 		g.logger.ErrorContext(ctx, "failed to create new access token", "err", err)
-		return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Status: http.StatusInternalServerError}
+		return nil, &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
 	}
 	idToken, expiry, err := g.issuer.SignIDToken(ctx, auth, accessToken, "")
 	if err != nil {
 		g.logger.ErrorContext(ctx, "failed to create ID token", "err", err)
-		return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Status: http.StatusInternalServerError}
+		return nil, &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
 	}
 
 	ts := tokens.TokenSet{AccessToken: accessToken, IDToken: idToken, RefreshToken: rawNewToken, Expiry: expiry}
@@ -334,7 +334,7 @@ func refreshLookupError(err error) *oauth2.Error {
 	case errors.Is(err, tokens.ErrRefreshTokenExpired):
 		return &oauth2.Error{Type: oauth2.InvalidGrant, Description: "Refresh token expired.", Status: http.StatusBadRequest}
 	default:
-		return &oauth2.Error{Type: oauth2.InvalidRequest, Status: http.StatusInternalServerError}
+		return &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
 	}
 }
 
@@ -348,7 +348,7 @@ func rotateError(err error) *oauth2.Error {
 	if upstreamRejected(err) {
 		return &oauth2.Error{Type: oauth2.InvalidGrant, Description: "The upstream identity provider rejected the refresh token.", Status: http.StatusBadRequest}
 	}
-	return &oauth2.Error{Type: oauth2.InvalidRequest, Status: http.StatusInternalServerError}
+	return &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
 }
 
 // upstreamRejected reports whether the upstream answered the connector's refresh
