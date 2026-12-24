@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -193,7 +194,9 @@ func TestHandlePassword_LocalPasswordDBClaims(t *testing.T) {
 // password grant runs the same account-lock check the browser flow's finalize
 // step does, or a locked account could still mint tokens.
 func TestHandlePasswordLockedAccountDenied(t *testing.T) {
+	var logBuf bytes.Buffer
 	httpServer, s := newTestServer(t, func(c *Config) {
+		c.Logger = slog.New(slog.NewTextHandler(&logBuf, nil))
 		c.PasswordConnector = "local"
 		c.SessionConfig = testSessionConfig()
 	})
@@ -236,6 +239,7 @@ func TestHandlePasswordLockedAccountDenied(t *testing.T) {
 	rr := makeReq()
 	require.Equal(t, http.StatusBadRequest, rr.Code, "locked account must not get tokens: %s", rr.Body.String())
 	require.Contains(t, rr.Body.String(), "invalid_grant")
+	require.NotContains(t, logBuf.String(), "password grant successful")
 
 	// Clear the block: the same credentials must succeed again.
 	require.NoError(t, s.storage.UpdateUserIdentity(ctx, "user-id", "local", func(ui storage.UserIdentity) (storage.UserIdentity, error) {
@@ -244,6 +248,7 @@ func TestHandlePasswordLockedAccountDenied(t *testing.T) {
 	}))
 	rr = makeReq()
 	require.Equal(t, http.StatusOK, rr.Code, "unlocked account should get tokens: %s", rr.Body.String())
+	require.Contains(t, logBuf.String(), `msg="password grant successful" connector_id=local client_id=test user_id=user-id`)
 }
 
 // TestHandlePasswordAllowedConnectors verifies the password grant enforces the
