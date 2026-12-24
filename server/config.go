@@ -187,6 +187,11 @@ func normalizeConfig(c *Config) (resolvedConfig, error) {
 	if err != nil {
 		return resolvedConfig{}, fmt.Errorf("server: can't parse issuer URL")
 	}
+	// Without a scheme Go reads "dex.example.com/dex" as a relative path and
+	// "localhost:5556/dex" as an opaque URL. Dex can't serve either correctly.
+	if issuerURL.Opaque != "" || (issuerURL.Path != "" && !strings.HasPrefix(issuerURL.Path, "/")) {
+		return resolvedConfig{}, fmt.Errorf("server: issuer %q has no scheme, expected a URL like https://dex.example.com/dex", c.Issuer)
+	}
 
 	if len(c.SupportedResponseTypes) == 0 {
 		c.SupportedResponseTypes = []string{oauth2.ResponseTypeCode}

@@ -114,6 +114,16 @@ func TestNormalizeConfigRejects(t *testing.T) {
 			errMsg: "can't parse issuer URL",
 		},
 		{
+			name:   "issuer without a scheme",
+			mutate: func(c *Config) { c.Issuer = "dex.example.com/dex" },
+			errMsg: `issuer "dex.example.com/dex" has no scheme`,
+		},
+		{
+			name:   "issuer whose host reads as a scheme",
+			mutate: func(c *Config) { c.Issuer = "localhost:5556/dex" },
+			errMsg: `issuer "localhost:5556/dex" has no scheme`,
+		},
+		{
 			name:   "unknown response type",
 			mutate: func(c *Config) { c.SupportedResponseTypes = []string{"nonsense"} },
 			errMsg: `unsupported response_type "nonsense"`,

@@ -381,12 +381,12 @@ staticClients:
   secret: wiki-secret
   name: 'Wiki Application'
   idJAGPolicies:
-    allowedAudiences:
-    - https://chat.example/
-    allowedScopes:
-    - chat.read
-    audienceClientIDs:
-      https://chat.example/: f53f191f9311af35
+    audiences:
+      https://chat.example/:
+        clientID: f53f191f9311af35
+        scopes:
+        - chat.read
+      https://calendar.example/: {}
 - id: other-app
   secret: other-secret
   name: 'Other Application'
@@ -400,9 +400,10 @@ staticClients:
 		{
 			Client: storage.Client{ID: "wiki-app", Secret: "wiki-secret", Name: "Wiki Application"},
 			IDJAGPolicy: &IDJAGPolicy{
-				AllowedAudiences:  []string{"https://chat.example/"},
-				AllowedScopes:     []string{"chat.read"},
-				AudienceClientIDs: map[string]string{"https://chat.example/": "f53f191f9311af35"},
+				Audiences: map[string]IDJAGAudience{
+					"https://chat.example/":     {ClientID: "f53f191f9311af35", Scopes: []string{"chat.read"}},
+					"https://calendar.example/": {},
+				},
 			},
 		},
 		{Client: storage.Client{ID: "other-app", Secret: "other-secret", Name: "Other Application"}},
@@ -422,7 +423,7 @@ func TestInvalidIDJAGConfiguration(t *testing.T) {
 		c := base()
 		c.StaticClients = []staticClient{{
 			Client:      storage.Client{ID: "wiki-app"},
-			IDJAGPolicy: &IDJAGPolicy{AllowedAudiences: []string{"https://chat.example/"}},
+			IDJAGPolicy: &IDJAGPolicy{Audiences: map[string]IDJAGAudience{"https://chat.example/": {}}},
 		}}
 		err := c.Validate()
 		require.Error(t, err)
@@ -434,26 +435,11 @@ func TestInvalidIDJAGConfiguration(t *testing.T) {
 		c.OAuth2.TokenExchange.TokenTypes = []string{oauth2.TokenTypeIDJAG}
 		c.StaticClients = []staticClient{{
 			Client:      storage.Client{ID: "cli", Public: true},
-			IDJAGPolicy: &IDJAGPolicy{AllowedAudiences: []string{"https://chat.example/"}},
+			IDJAGPolicy: &IDJAGPolicy{Audiences: map[string]IDJAGAudience{"https://chat.example/": {}}},
 		}}
 		err := c.Validate()
 		require.Error(t, err)
 		require.Contains(t, err.Error(), `client "cli" is public`)
-	})
-
-	t.Run("client ID for an audience not in allowedAudiences", func(t *testing.T) {
-		c := base()
-		c.OAuth2.TokenExchange.TokenTypes = []string{oauth2.TokenTypeIDJAG}
-		c.StaticClients = []staticClient{{
-			Client: storage.Client{ID: "wiki-app"},
-			IDJAGPolicy: &IDJAGPolicy{
-				AllowedAudiences:  []string{"https://chat.example/"},
-				AudienceClientIDs: map[string]string{"https://other.example/": "f53f191f9311af35"},
-			},
-		}}
-		err := c.Validate()
-		require.Error(t, err)
-		require.Contains(t, err.Error(), `"https://other.example/" needs a client ID and must be in allowedAudiences`)
 	})
 
 	t.Run("unknown token type", func(t *testing.T) {

@@ -29,14 +29,19 @@ type IDJAGConfig struct {
 	Policies map[string]IDJAGPolicy
 }
 
-// IDJAGPolicy lists the Resource Authorization Servers (audiences) a client may
-// request an ID-JAG for, and the scopes it may request at them.
+// IDJAGPolicy maps the Resource Authorization Servers (audiences) a client may
+// request an ID-JAG for to what it may request at each of them.
 type IDJAGPolicy struct {
-	AllowedAudiences []string
-	AllowedScopes    []string
-	// AudienceClientIDs maps an audience to the client's ID at that Resource
-	// Authorization Server. Without an entry, client_id is the dex client ID.
-	AudienceClientIDs map[string]string
+	Audiences map[string]IDJAGAudience
+}
+
+// IDJAGAudience is what a client may request at one audience.
+type IDJAGAudience struct {
+	// ClientID is the client's ID at that Resource Authorization Server. Empty
+	// means the dex client ID.
+	ClientID string
+	// Scopes the client may request at the audience.
+	Scopes []string
 }
 
 // IDJAGMetrics counts ID-JAG requests. A nil *IDJAGMetrics records nothing.
@@ -206,7 +211,7 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 	}
 
 	clientID := client.ID
-	if id, ok := g.config.Policies[client.ID].AudienceClientIDs[audience]; ok {
+	if id := g.config.Policies[client.ID].Audiences[audience].ClientID; id != "" {
 		clientID = id
 	}
 	claims := tokens.IDJAGClaims{
@@ -253,7 +258,7 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 func (c IDJAGConfig) evaluate(clientID, audience string, scopes []string) ([]string, string) {
 	known := false
 	for _, p := range c.Policies {
-		if slices.Contains(p.AllowedAudiences, audience) {
+		if _, ok := p.Audiences[audience]; ok {
 			known = true
 			break
 		}
@@ -266,13 +271,14 @@ func (c IDJAGConfig) evaluate(clientID, audience string, scopes []string) ([]str
 	if !ok {
 		return nil, idJAGClientHasNoPolicy
 	}
-	if !slices.Contains(policy.AllowedAudiences, audience) {
+	entry, ok := policy.Audiences[audience]
+	if !ok {
 		return nil, idJAGAudienceNotAllowed
 	}
 
 	var granted []string
 	for _, scope := range scopes {
-		if slices.Contains(policy.AllowedScopes, scope) && !slices.Contains(granted, scope) {
+		if slices.Contains(entry.Scopes, scope) && !slices.Contains(granted, scope) {
 			granted = append(granted, scope)
 		}
 	}

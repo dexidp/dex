@@ -250,11 +250,11 @@ func runServe(options serveOptions) error {
 				client.Secret = os.Getenv(client.SecretEnv)
 			}
 			if sc.IDJAGPolicy != nil {
-				idJAGPolicies[client.ID] = grants.IDJAGPolicy{
-					AllowedAudiences:  sc.IDJAGPolicy.AllowedAudiences,
-					AllowedScopes:     sc.IDJAGPolicy.AllowedScopes,
-					AudienceClientIDs: sc.IDJAGPolicy.AudienceClientIDs,
+				audiences := make(map[string]grants.IDJAGAudience, len(sc.IDJAGPolicy.Audiences))
+				for audience, policy := range sc.IDJAGPolicy.Audiences {
+					audiences[audience] = grants.IDJAGAudience(policy)
 				}
+				idJAGPolicies[client.ID] = grants.IDJAGPolicy{Audiences: audiences}
 			}
 			logger.Info("config static client", "client_name", client.Name)
 			clients[i] = client

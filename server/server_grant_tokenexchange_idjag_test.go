@@ -96,7 +96,7 @@ func postToken(t *testing.T, s *Server, httpServer *httptest.Server, vals url.Va
 
 func TestTokenExchangeIDJAG(t *testing.T) {
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		idJAGClientID: {AllowedAudiences: []string{idJAGAudience}, AllowedScopes: []string{idJAGReadScope}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {Scopes: []string{idJAGReadScope}}}},
 	}, nil)
 	defer httpServer.Close()
 
@@ -137,7 +137,7 @@ func TestTokenExchangeIDJAG(t *testing.T) {
 func TestTokenExchangeIDJAGWithoutConnectorID(t *testing.T) {
 	var logs bytes.Buffer
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		idJAGClientID: {AllowedAudiences: []string{idJAGAudience}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 	}, func(configuration *Config) {
 		configuration.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	})
@@ -169,7 +169,7 @@ func TestTokenExchangeIDJAGWithoutConnectorID(t *testing.T) {
 
 func TestTokenExchangeIDJAGWithoutConnectorIDConnectorGrantTypeNotAllowed(t *testing.T) {
 	httpServer, server := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		idJAGClientID: {AllowedAudiences: []string{idJAGAudience}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 	}, nil)
 	defer httpServer.Close()
 
@@ -194,7 +194,7 @@ func TestTokenExchangeIDJAGWithoutConnectorIDConnectorGrantTypeNotAllowed(t *tes
 
 func TestTokenExchangeIDJAGWithoutConnectorIDConnectorNotAllowed(t *testing.T) {
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		"client_2": {AllowedAudiences: []string{idJAGAudience}},
+		"client_2": {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 	}, func(c *Config) {
 		require.NoError(t, c.Storage.CreateClient(t.Context(), storage.Client{ID: "client_2", Secret: "secret_2", AllowedConnectors: []string{"disallowed-connector"}}))
 	})
@@ -233,7 +233,7 @@ func (s *failOnceSigner) ValidationKeys(ctx context.Context) ([]*jose.JSONWebKey
 func TestTokenExchangeIDJAGWithoutConnectorIDVerifiesSubjectOnce(t *testing.T) {
 	keys := &failOnceSigner{}
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		"client_2": {AllowedAudiences: []string{idJAGAudience}},
+		"client_2": {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 	}, func(c *Config) {
 		keys.Signer = c.Signer
 		c.Signer = keys
@@ -260,7 +260,7 @@ func TestTokenExchangeIDJAGWithoutConnectorIDVerifiesSubjectOnce(t *testing.T) {
 
 func TestTokenExchangeIDJAGScopeReduced(t *testing.T) {
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		idJAGClientID: {AllowedAudiences: []string{idJAGAudience}, AllowedScopes: []string{idJAGReadScope}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {Scopes: []string{idJAGReadScope}}}},
 	}, nil)
 	defer httpServer.Close()
 
@@ -281,7 +281,7 @@ func TestTokenExchangeIDJAGAuthorizationDetails(t *testing.T) {
 		t.Run(authorizationDetails, func(t *testing.T) {
 			var logs bytes.Buffer
 			httpServer, server := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-				"client_1": {AllowedAudiences: []string{idJAGAudience}},
+				"client_1": {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 			}, func(configuration *Config) {
 				configuration.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 			})
@@ -303,7 +303,7 @@ func TestTokenExchangeIDJAGAuthorizationDetails(t *testing.T) {
 
 func TestTokenExchangeIDJAGES256(t *testing.T) {
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		idJAGClientID: {AllowedAudiences: []string{idJAGAudience}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 	}, func(c *Config) {
 		localConfig := signer.LocalConfig{KeysRotationPeriod: time.Hour.String(), Algorithm: jose.ES256}
 		sig, err := localConfig.Open(t.Context(), c.Storage, time.Hour, time.Now, c.Logger)
@@ -325,7 +325,7 @@ func TestTokenExchangeIDJAGES256(t *testing.T) {
 func TestTokenExchangeIDJAGMetrics(t *testing.T) {
 	var registry *prometheus.Registry
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		idJAGClientID: {AllowedAudiences: []string{idJAGAudience}, AllowedScopes: []string{idJAGReadScope}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {Scopes: []string{idJAGReadScope}}}},
 	}, func(c *Config) {
 		registry = c.PrometheusRegistry
 	})
@@ -358,7 +358,7 @@ dex_id_jag_scope_modifications_total 1
 
 func TestTokenExchangeIDJAGUnverifiedEmail(t *testing.T) {
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		idJAGClientID: {AllowedAudiences: []string{idJAGAudience}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 	}, nil)
 	defer httpServer.Close()
 
@@ -373,7 +373,7 @@ func TestTokenExchangeIDJAGUnverifiedEmail(t *testing.T) {
 
 func TestTokenExchangeIDJAGAuthTime(t *testing.T) {
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		idJAGClientID: {AllowedAudiences: []string{idJAGAudience}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 	}, nil)
 	defer httpServer.Close()
 
@@ -402,8 +402,10 @@ func TestTokenExchangeIDJAGAuthTime(t *testing.T) {
 func TestTokenExchangeIDJAGAudienceClientID(t *testing.T) {
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
 		idJAGClientID: {
-			AllowedAudiences:  []string{idJAGAudience, "https://wiki.example/"},
-			AudienceClientIDs: map[string]string{idJAGAudience: "f53f191f9311af35"},
+			Audiences: map[string]grants.IDJAGAudience{
+				idJAGAudience:           {ClientID: "f53f191f9311af35"},
+				"https://wiki.example/": {},
+			},
 		},
 	}, nil)
 	defer httpServer.Close()
@@ -423,9 +425,49 @@ func TestTokenExchangeIDJAGAudienceClientID(t *testing.T) {
 	}
 }
 
+func TestTokenExchangeIDJAGAudienceScopes(t *testing.T) {
+	const wikiAudience = "https://wiki.example/"
+	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
+		idJAGClientID: {
+			Audiences: map[string]grants.IDJAGAudience{
+				idJAGAudience: {Scopes: []string{idJAGReadScope}},
+				wikiAudience:  {Scopes: []string{"wiki.read"}},
+			},
+		},
+	}, nil)
+	defer httpServer.Close()
+
+	subjectToken := signSubjectToken(t, s, idJAGClientID, idJAGConnectorID, true)
+	for audience, want := range map[string]string{
+		idJAGAudience: idJAGReadScope,
+		wikiAudience:  "wiki.read",
+	} {
+		vals := idJAGRequest(subjectToken)
+		vals.Set("audience", audience)
+		vals.Set("scope", "chat.read wiki.read")
+		rr := postToken(t, s, httpServer, vals)
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		var res tokens.Response
+		require.NoError(t, json.NewDecoder(rr.Body).Decode(&res))
+		require.Equal(t, want, res.Scope, audience)
+		require.Equal(t, want, decodeIDJAG(t, res.AccessToken).Scope, audience)
+	}
+
+	vals := idJAGRequest(subjectToken)
+	vals.Set("audience", wikiAudience)
+	vals.Set("scope", idJAGReadScope)
+	rr := postToken(t, s, httpServer, vals)
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	var res struct {
+		Error string `json:"error"`
+	}
+	require.NoError(t, json.NewDecoder(rr.Body).Decode(&res))
+	require.Equal(t, oauth2.InvalidScope, res.Error)
+}
+
 func TestTokenExchangeIDJAGCustomExpiry(t *testing.T) {
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		idJAGClientID: {AllowedAudiences: []string{idJAGAudience}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 	}, func(c *Config) {
 		c.IDJAG.ValidFor = 10 * time.Minute
 	})
@@ -441,10 +483,10 @@ func TestTokenExchangeIDJAGCustomExpiry(t *testing.T) {
 
 func TestTokenExchangeIDJAGRejected(t *testing.T) {
 	policies := map[string]grants.IDJAGPolicy{
-		idJAGClientID:               {AllowedAudiences: []string{idJAGAudience}, AllowedScopes: []string{idJAGReadScope}},
-		"public_client":             {AllowedAudiences: []string{idJAGAudience}},
-		"public_client_with_secret": {AllowedAudiences: []string{idJAGAudience}},
-		idJAGOtherClientID:          {AllowedAudiences: []string{"https://calendar.example/"}},
+		idJAGClientID:               {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {Scopes: []string{idJAGReadScope}}}},
+		"public_client":             {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
+		"public_client_with_secret": {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
+		idJAGOtherClientID:          {Audiences: map[string]grants.IDJAGAudience{"https://calendar.example/": {}}},
 	}
 
 	tests := []struct {
@@ -630,7 +672,7 @@ func TestTokenExchangeIDJAGRejected(t *testing.T) {
 
 func TestTokenExchangeIDJAGClientWithoutPolicy(t *testing.T) {
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		idJAGOtherClientID: {AllowedAudiences: []string{idJAGAudience}},
+		idJAGOtherClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 	}, nil)
 	defer httpServer.Close()
 
@@ -652,7 +694,7 @@ func TestTokenExchangeIDJAGDisabled(t *testing.T) {
 
 func TestTokenExchangeIDJAGEnabledPlainExchange(t *testing.T) {
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		idJAGClientID: {AllowedAudiences: []string{idJAGAudience}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 	}, nil)
 	defer httpServer.Close()
 
@@ -676,7 +718,7 @@ func TestTokenExchangeIDJAGEnabledPlainExchange(t *testing.T) {
 func TestTokenExchangeIDJAGExpiredSubject(t *testing.T) {
 	now := time.Now()
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		idJAGClientID: {AllowedAudiences: []string{idJAGAudience}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 	}, func(c *Config) {
 		c.Now = func() time.Time { return now }
 	})
@@ -741,7 +783,7 @@ func jwtSubject(t *testing.T, token string) string {
 func TestTokenExchangeIDJAGNotADexToken(t *testing.T) {
 	var sig signer.Signer
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		idJAGClientID: {AllowedAudiences: []string{idJAGAudience, idJAGClientID}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}, idJAGClientID: {}}},
 	}, func(c *Config) {
 		sig = c.Signer
 	})
@@ -787,8 +829,8 @@ func TestTokenExchangeIDJAGEndedSession(t *testing.T) {
 		require.NoError(t, c.Storage.CreateClient(ctx, storage.Client{ID: idJAGSessionBoundClientID, Secret: idJAGSessionBoundClientSecret, RefreshTokenLifetime: storage.RefreshTokenLifetimeSession}))
 		require.NoError(t, c.Storage.CreateClient(ctx, storage.Client{ID: idJAGClientID, Secret: idJAGClientSecret}))
 		c.IDJAG = &grants.IDJAGConfig{Policies: map[string]grants.IDJAGPolicy{
-			idJAGSessionBoundClientID: {AllowedAudiences: []string{idJAGAudience}},
-			idJAGClientID:             {AllowedAudiences: []string{idJAGAudience}},
+			idJAGSessionBoundClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
+			idJAGClientID:             {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 		}}
 	})
 	defer httpServer.Close()
@@ -820,7 +862,7 @@ func TestTokenExchangeIDJAGEndedSession(t *testing.T) {
 // (draft-ietf-oauth-identity-assertion-authz-grant-06 §4.3.3).
 func TestTokenExchangeIDJAGAccessTokenSubject(t *testing.T) {
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		idJAGClientID: {AllowedAudiences: []string{idJAGAudience}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 	}, nil)
 	defer httpServer.Close()
 
@@ -851,7 +893,7 @@ func tokenTyp(t *testing.T, token string) string {
 // one, also when the policy client is among that token's audiences.
 func TestTokenExchangeIDJAGOtherClientAccessToken(t *testing.T) {
 	httpServer, s := newIDJAGTestServer(t, map[string]grants.IDJAGPolicy{
-		idJAGClientID: {AllowedAudiences: []string{idJAGAudience}},
+		idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
 	}, func(c *Config) {
 		require.NoError(t, c.Storage.CreateClient(t.Context(), storage.Client{ID: idJAGOtherClientID, Secret: "secret_3"}))
 	})
