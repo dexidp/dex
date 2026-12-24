@@ -3287,8 +3287,8 @@ func TestGroupsWhitelistDisallowedWhenGroupsNotRequested(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn.now = func() time.Time { return now }
-	if conn.validator != nil && len(conn.certs) > 0 {
-		conn.validator.Clock = dsig.NewFakeClockAt(conn.certs[0].NotBefore.Add(time.Hour))
+	if conn.state.validator != nil && len(conn.state.certs) > 0 {
+		conn.state.validator.Clock = dsig.NewFakeClockAt(conn.state.certs[0].NotBefore.Add(time.Hour))
 	}
 
 	resp, err := os.ReadFile("testdata/good-resp.xml")
