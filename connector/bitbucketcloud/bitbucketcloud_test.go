@@ -212,3 +212,32 @@ func TestRefreshUpstreamRejection(t *testing.T) {
 		t.Fatalf("expected the upstream invalid_grant in the error chain, got %v", err)
 	}
 }
+
+// TestRequiredTeamsDenialIsTyped verifies that a user outside the configured
+// teams produces a connector.UserNotInRequiredGroupsError, so the callback
+// handler can tell that denial apart from an internal failure.
+func TestRequiredTeamsDenialIsTyped(t *testing.T) {
+	s := newTestServer(map[string]interface{}{
+		"/user/workspaces": workspacesResponse{
+			pagedResponse: pagedResponse{
+				Size:    1,
+				Page:    1,
+				PageLen: 10,
+			},
+			Values: []workspaceAccess{
+				{Workspace: workspaceRef{Slug: "team-1"}},
+			},
+		},
+	})
+	defer s.Close()
+
+	b := bitbucketConnector{apiURL: s.URL, teams: []string{"team-2"}}
+	_, err := b.getGroups(context.Background(), newClient(), true, "joebloggs")
+
+	var groupsErr *connector.UserNotInRequiredGroupsError
+	if !errors.As(err, &groupsErr) {
+		t.Fatalf("got %T (%v), want *connector.UserNotInRequiredGroupsError", err, err)
+	}
+	expectEquals(t, groupsErr.UserID, "joebloggs")
+	expectEquals(t, groupsErr.Groups, []string{"team-2"})
+}

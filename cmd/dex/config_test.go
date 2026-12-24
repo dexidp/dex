@@ -70,6 +70,28 @@ func TestInvalidConfiguration(t *testing.T) {
 	}
 }
 
+func TestWebTLSClientCARequiresHTTPS(t *testing.T) {
+	configuration := Config{
+		Issuer:  "http://127.0.0.1:5556/dex",
+		Storage: Storage{Type: "sqlite3", Config: &sql.SQLite3{File: "examples/dex.db"}},
+		Web:     Web{HTTP: "127.0.0.1:5556", TLSClientCA: "/etc/dex/client-ca.crt"},
+	}
+	err := configuration.Validate()
+	if err == nil || !strings.Contains(err.Error(), "cannot specify a TLS client CA without HTTPS") {
+		t.Fatalf("expected a TLS client CA without HTTPS to be invalid, got %v", err)
+	}
+
+	configuration.Web = Web{
+		HTTPS:       "127.0.0.1:5554",
+		TLSCert:     "/etc/dex/tls.crt",
+		TLSKey:      "/etc/dex/tls.key",
+		TLSClientCA: "/etc/dex/client-ca.crt",
+	}
+	if err := configuration.Validate(); err != nil {
+		t.Fatalf("this configuration should have been valid: %v", err)
+	}
+}
+
 // TestInvalidRefreshTokenLifetime: a misspelled lifetime must not read as the
 // default, leaving tokens the client wanted bound outliving the session.
 func TestInvalidRefreshTokenLifetime(t *testing.T) {
@@ -85,6 +107,35 @@ func TestInvalidRefreshTokenLifetime(t *testing.T) {
 	err := configuration.Validate()
 	require.Error(t, err)
 	require.Contains(t, err.Error(), `client "proxy"`)
+}
+
+// TestStaticClientGrantTypes: a misspelled grant must fail at load instead of
+// refusing every request the client makes.
+func TestStaticClientGrantTypes(t *testing.T) {
+	for _, testCase := range []struct {
+		name       string
+		grantTypes string
+		wantErr    string
+	}{
+		{name: "omitted"},
+		{name: "known", grantTypes: "grantTypes: [client_credentials]"},
+		{name: "unknown", grantTypes: "grantTypes: [client_credential]", wantErr: `client "application": unknown grant type "client_credential"`},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			configuration := Config{
+				Issuer:  "http://127.0.0.1:5556/dex",
+				Storage: Storage{Type: "sqlite3", Config: &sql.SQLite3{File: "examples/dex.db"}},
+				Web:     Web{HTTP: "127.0.0.1:5556"},
+			}
+			require.NoError(t, yaml.Unmarshal([]byte("staticClients:\n- id: application\n  "+testCase.grantTypes+"\n"), &configuration))
+			err := configuration.Validate()
+			if testCase.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, testCase.wantErr)
+		})
+	}
 }
 
 // TestInvalidTLSPreferences: bad cipher suite and curve names must be reported
@@ -150,6 +201,10 @@ connectors:
   grantTypes:
   - authorization_code
   - "urn:ietf:params:oauth:grant-type:token-exchange"
+  expiry:
+    idTokens: "15m"
+    refreshTokens:
+      absoluteLifetime: "24h"
 - type: oidc
   id: google
   name: Google
@@ -245,6 +300,12 @@ additionalFeatures: [
 				ID:     "mock",
 				Name:   "Example",
 				Config: &mock.CallbackConfig{},
+				Expiry: &storage.ConnectorExpiry{
+					IDTokens: "15m",
+					RefreshTokens: &storage.ConnectorRefreshExpiry{
+						AbsoluteLifetime: "24h",
+					},
+				},
 				GrantTypes: []string{
 					"authorization_code",
 					"urn:ietf:params:oauth:grant-type:token-exchange",
@@ -686,6 +747,34 @@ enablePasswordDB: true
 			},
 		},
 		{
+			name: "local signer with ML-DSA-65 algorithm",
+			config: `
+issuer: http://127.0.0.1:5556/dex
+storage:
+  type: memory
+web:
+  http: 0.0.0.0:5556
+signer:
+  type: local
+  config:
+    keysRotationPeriod: 6h
+    algorithm: ML-DSA-65
+enablePasswordDB: true
+`,
+			wantErr: false,
+			check: func(c *Config) error {
+				localConfig, ok := c.Signer.Config.(*signer.LocalConfig)
+				if !ok {
+					t.Error("expected LocalConfig")
+					return nil
+				}
+				if localConfig.Algorithm != jose.MLDSA65 {
+					t.Errorf("expected algorithm 'ML-DSA-65', got %q", localConfig.Algorithm)
+				}
+				return nil
+			},
+		},
+		{
 			name: "local signer with invalid algorithm",
 			config: `
 issuer: http://127.0.0.1:5556/dex
@@ -697,11 +786,11 @@ signer:
   type: local
   config:
     keysRotationPeriod: 6h
-    algorithm: ES512
+    algorithm: PS256
 enablePasswordDB: true
 `,
 			wantErr:     true,
-			errContains: `parse signer config: unsupported local signer algorithm "ES512"`,
+			errContains: `parse signer config: unsupported local signer algorithm "PS256"`,
 		},
 		{
 			name: "local signer without config",
@@ -810,4 +899,23 @@ enablePasswordDB: true
 			}
 		})
 	}
+}
+
+func TestToStorageConnectorCarriesExpiry(t *testing.T) {
+	expiry := &storage.ConnectorExpiry{
+		IDTokens: "15m",
+		RefreshTokens: &storage.ConnectorRefreshExpiry{
+			DisableRotation:   boolPtr(true),
+			AbsoluteLifetime:  "24h",
+			ValidIfNotUsedFor: "1h",
+			ReuseInterval:     "3s",
+		},
+	}
+	sc, err := ToStorageConnector(Connector{ID: "c1", Type: "mockCallback", Name: "c1", Expiry: expiry})
+	require.NoError(t, err)
+	require.Equal(t, expiry, sc.Expiry)
+
+	sc, err = ToStorageConnector(Connector{ID: "c1", Type: "mockCallback", Name: "c1"})
+	require.NoError(t, err)
+	require.Nil(t, sc.Expiry)
 }

@@ -103,7 +103,7 @@ type Config struct {
 	PromptType *string `json:"promptType"`
 
 	// PKCEChallenge specifies which PKCE algorithm will be used
-	// If not setted it will be auto-detected the best-fit for the connector.
+	// If not set it will be auto-detected the best-fit for the connector.
 	PKCEChallenge string `json:"pkceChallenge"`
 
 	// OverrideClaimMapping will be used to override the options defined in claimMappings.
@@ -356,7 +356,7 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 	if err := provider.Claims(&metadata); err != nil {
 		logger.Warn("failed to parse provider metadata")
 	}
-	// if PKCEChallenge method has not been setted in the config, auto-detect the best fit
+	// if PKCEChallenge method has not been set in the config, auto-detect the best fit
 	if c.PKCEChallenge == "" {
 		if contains(metadata.CodeChallengeMethodsSupported, codeChallengeMethodS256) {
 			c.PKCEChallenge = codeChallengeMethodS256
@@ -364,7 +364,7 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 			c.PKCEChallenge = codeChallengeMethodPlain
 		}
 	} else {
-		// if PKCEChallenge method has been setted in the config, check if it is supported
+		// if PKCEChallenge method has been set in the config, check if it is supported
 		if !contains(metadata.CodeChallengeMethodsSupported, c.PKCEChallenge) {
 			logger.Warn("provided PKCEChallenge method not supported by the connector")
 		}
@@ -388,9 +388,9 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 
 	// go-oidc fetches the issuer's signing keys in the background, on a context
 	// detached from the request, and every verification that needs the keys
-	// waits on that one fetch. httpClient has no overall timeout, so a keys
-	// endpoint that accepts the connection and never answers would stall every
-	// verification. Bound the key fetch, keeping the transport so rootCAs and
+	// waits on that one fetch. A keys endpoint that accepts the connection and
+	// never answers would stall every verification until the client timeout,
+	// so bound the key fetch more tightly, keeping the transport so rootCAs and
 	// proxy settings still apply.
 	keysCtx := context.WithValue(ctx, oauth2.HTTPClient, &http.Client{
 		Transport: httpClient.Transport,
@@ -512,18 +512,6 @@ func (c *oidcConnector) LoginURL(s connector.Scopes, callbackURL, state string) 
 	return c.oauth2Config.AuthCodeURL(state, opts...), connectorData, nil
 }
 
-type oauth2Error struct {
-	error            string
-	errorDescription string
-}
-
-func (e *oauth2Error) Error() string {
-	if e.errorDescription == "" {
-		return e.error
-	}
-	return e.error + ": " + e.errorDescription
-}
-
 type caller uint
 
 const (
@@ -535,7 +523,7 @@ const (
 func (c *oidcConnector) HandleCallback(s connector.Scopes, connData []byte, r *http.Request) (identity connector.Identity, err error) {
 	q := r.URL.Query()
 	if errType := q.Get("error"); errType != "" {
-		return identity, &oauth2Error{errType, q.Get("error_description")}
+		return identity, connector.CallbackError(errType, q.Get("error_description"))
 	}
 
 	ctx := context.WithValue(r.Context(), oauth2.HTTPClient, c.httpClient)
@@ -554,7 +542,7 @@ func (c *oidcConnector) HandleCallback(s connector.Scopes, connData []byte, r *h
 
 	token, err := c.oauth2Config.Exchange(ctx, q.Get("code"), opts...)
 	if err != nil {
-		return identity, fmt.Errorf("oidc: failed to get token: %v", err)
+		return identity, connector.ExchangeError("oidc", err)
 	}
 	return c.createIdentity(ctx, identity, token, createCaller)
 }
@@ -758,7 +746,7 @@ func (c *oidcConnector) createIdentity(ctx context.Context, identity connector.I
 
 			if len(groupMatches) == 0 {
 				// No group membership matches found, disallowing
-				return identity, fmt.Errorf("user not a member of allowed groups")
+				return identity, &connector.UserNotInRequiredGroupsError{UserID: subject, Groups: c.allowedGroups}
 			}
 
 			if c.insecureEnableGroups {

@@ -69,10 +69,16 @@ func TestHandlePassword(t *testing.T) {
 				return rr
 			}
 
-			// Check unauthorized error
+			// Wrong resource owner credentials are an invalid grant (RFC 6749 §5.2).
 			{
 				rr := makeReq("test", "invalid")
-				require.Equal(t, 401, rr.Code)
+				require.Equal(t, http.StatusBadRequest, rr.Code)
+
+				var errResp struct {
+					Error string `json:"error"`
+				}
+				require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &errResp))
+				require.Equal(t, "invalid_grant", errResp.Error)
 			}
 
 			// Check that we received expected refresh token

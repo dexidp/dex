@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/hex"
@@ -34,32 +35,56 @@ type rotationStrategy struct {
 	// Algorithm used for newly generated signing keys.
 	algorithm jose.SignatureAlgorithm
 
-	// Local signer keys can be RSA or ECDSA depending on the configured algorithm.
+	// Local signer keys can be RSA, ECDSA or ML-DSA depending on the configured algorithm.
 	key func() (crypto.Signer, error)
+}
+
+// localKeyGenerators maps each algorithm supported for local key rotation to a
+// function generating a new key for it. RSA key sizes grow with the hash size so
+// that the key strength matches the strength of the digest.
+var localKeyGenerators = map[jose.SignatureAlgorithm]func() (crypto.Signer, error){
+	jose.RS256:   rsaKeyGenerator(2048),
+	jose.RS384:   rsaKeyGenerator(3072),
+	jose.RS512:   rsaKeyGenerator(4096),
+	jose.ES256:   ecdsaKeyGenerator(elliptic.P256()),
+	jose.ES384:   ecdsaKeyGenerator(elliptic.P384()),
+	jose.ES512:   ecdsaKeyGenerator(elliptic.P521()),
+	jose.MLDSA44: mldsaKeyGenerator(mldsa.MLDSA44()),
+	jose.MLDSA65: mldsaKeyGenerator(mldsa.MLDSA65()),
+	jose.MLDSA87: mldsaKeyGenerator(mldsa.MLDSA87()),
+}
+
+func rsaKeyGenerator(bits int) func() (crypto.Signer, error) {
+	return func() (crypto.Signer, error) {
+		return rsa.GenerateKey(rand.Reader, bits)
+	}
+}
+
+func ecdsaKeyGenerator(curve elliptic.Curve) func() (crypto.Signer, error) {
+	return func() (crypto.Signer, error) {
+		return ecdsa.GenerateKey(curve, rand.Reader)
+	}
+}
+
+func mldsaKeyGenerator(params mldsa.Parameters) func() (crypto.Signer, error) {
+	return func() (crypto.Signer, error) {
+		return mldsa.GenerateKey(params)
+	}
 }
 
 // rotationStrategyForAlgorithm builds a key rotation strategy for the provided
 // local signer algorithm.
 func rotationStrategyForAlgorithm(rotationFrequency, idTokenValidFor time.Duration, algorithm jose.SignatureAlgorithm) (rotationStrategy, error) {
-	strategy := rotationStrategy{
+	key, ok := localKeyGenerators[algorithm]
+	if !ok {
+		return rotationStrategy{}, fmt.Errorf("unsupported local signer algorithm %q", algorithm)
+	}
+	return rotationStrategy{
 		rotationFrequency: rotationFrequency,
 		idTokenValidFor:   idTokenValidFor,
 		algorithm:         algorithm,
-	}
-	// Only RS256 and ES256 are supported for local key rotation; all other algorithms are handled by the default case.
-	switch algorithm { //nolint:exhaustive
-	case jose.RS256:
-		strategy.key = func() (crypto.Signer, error) {
-			return rsa.GenerateKey(rand.Reader, 2048)
-		}
-	case jose.ES256:
-		strategy.key = func() (crypto.Signer, error) {
-			return ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		}
-	default:
-		return rotationStrategy{}, fmt.Errorf("unsupported local signer algorithm %q", algorithm)
-	}
-	return strategy, nil
+		key:               key,
+	}, nil
 }
 
 func newJWKPair(key crypto.Signer, algorithm jose.SignatureAlgorithm) (priv, pub *jose.JSONWebKey, err error) {

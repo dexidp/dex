@@ -26,6 +26,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -603,6 +604,10 @@ func (r responseTest) run(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn.now = func() time.Time { return now }
+	st := conn.stateSnapshot()
+	if st.validator != nil && len(st.certs) > 0 {
+		st.validator.Clock = dsig.NewFakeClockAt(st.certs[0].NotBefore.Add(time.Hour))
+	}
 	resp, err := os.ReadFile(r.respFile)
 	if err != nil {
 		t.Fatal(err)
@@ -649,6 +654,16 @@ func (r responseTest) run(t *testing.T) {
 
 	if diff := pretty.Compare(ident, r.wantIdent); diff != "" {
 		t.Error(diff)
+	}
+}
+
+func TestConfigMetadataFields(t *testing.T) {
+	cfg := Config{}
+	if err := json.Unmarshal([]byte(`{"metadataURL":"https://idp.example.com/metadata"}`), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MetadataURL != "https://idp.example.com/metadata" {
+		t.Errorf("expected metadataURL to be parsed, got %q", cfg.MetadataURL)
 	}
 }
 
@@ -748,6 +763,7 @@ func runVerify(t *testing.T, ca string, resp string, shouldSucceed bool) {
 	s := certStore{[]*x509.Certificate{cert}}
 
 	validator := dsig.NewDefaultValidationContext(s)
+	validator.Clock = dsig.NewFakeClockAt(cert.NotBefore.Add(time.Hour))
 
 	data, err := os.ReadFile(resp)
 	if err != nil {
@@ -1094,6 +1110,54 @@ func TestSAMLRefresh(t *testing.T) {
 			t.Error("expected groups when groups scope is requested")
 		}
 	})
+}
+
+// Attribute values are user data, so only the names may show up above debug.
+func TestHandlePOSTAttributeLogging(t *testing.T) {
+	resp, err := os.ReadFile("testdata/good-resp.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now, err := time.Parse(timeFormat, "2017-04-04T04:34:59.330Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		level      slog.Level
+		wantValues bool
+	}{
+		{slog.LevelInfo, false},
+		{slog.LevelDebug, true},
+	} {
+		t.Run(tc.level.String(), func(t *testing.T) {
+			c := Config{
+				CA:           "testdata/ca.crt",
+				UsernameAttr: "Name",
+				EmailAttr:    "email",
+				RedirectURI:  "http://127.0.0.1:5556/dex/callback",
+				SSOURL:       "http://foo.bar/",
+			}
+			var logs bytes.Buffer
+			conn, err := c.openConnector(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: tc.level})))
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn.now = func() time.Time { return now }
+
+			ident, err := conn.HandlePOST(connector.Scopes{}, base64.StdEncoding.EncodeToString(resp), "6zmm5mguyebwvajyf2sdwwcw6m")
+			if err != nil {
+				t.Fatalf("HandlePOST failed: %v", err)
+			}
+
+			if !strings.Contains(logs.String(), "names=\"[email Name groups]\"") {
+				t.Errorf("expected attribute names in the log, got: %s", logs.String())
+			}
+			if got := strings.Contains(logs.String(), ident.Email); got != tc.wantValues {
+				t.Errorf("email in the log: got %t, want %t: %s", got, tc.wantValues, logs.String())
+			}
+		})
+	}
 }
 
 func TestHandlePOSTPopulatesSLOFields(t *testing.T) {
@@ -2532,5 +2596,913 @@ func TestSLOEndToEnd(t *testing.T) {
 		nil)
 	if err := conn.HandleLogoutCallbackWithState(context.Background(), badCallbackReq, connectorState); err == nil {
 		t.Error("expected error for InResponseTo mismatch")
+	}
+}
+
+func TestApplyMetadataFillsUnsetFields(t *testing.T) {
+	p := &provider{
+		manualSSOURL:    "https://manual.example.com/sso",
+		manualSSOIssuer: "",
+		manualCerts:     nil,
+		logger:          slog.New(slog.DiscardHandler),
+	}
+	ca, err := os.ReadFile("testdata/ca.crt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(ca)
+	if block == nil {
+		t.Fatal("no PEM block")
+	}
+	discCert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	meta := &IdPMetadata{
+		EntityID: "https://idp.example.com",
+		SSOEndpoints: []SSOEndpoint{
+			{Binding: bindingRedirect, Location: "https://idp.example.com/sso/redirect"},
+			{Binding: bindingPOST, Location: "https://idp.example.com/sso/post"},
+		},
+		SigningCerts: []*x509.Certificate{discCert},
+	}
+
+	if err := p.applyMetadata(meta); err != nil {
+		t.Fatal(err)
+	}
+
+	st := p.stateSnapshot()
+	// Explicitly set ssoURL wins over discovered endpoint.
+	if st.ssoURL != "https://manual.example.com/sso" {
+		t.Errorf("expected manual ssoURL to win, got %q", st.ssoURL)
+	}
+	// Unset ssoIssuer is filled from the discovered entityID.
+	if st.ssoIssuer != "https://idp.example.com" {
+		t.Errorf("expected discovered entityID as ssoIssuer, got %q", st.ssoIssuer)
+	}
+	// Discovered certs are used for validation.
+	if st.validator == nil {
+		t.Fatal("expected a validation context")
+	}
+	if got, _ := st.validator.CertificateStore.Certificates(); len(got) != 1 {
+		t.Errorf("expected 1 cert in validator, got %d", len(got))
+	}
+}
+
+func TestApplyMetadataDiscoverSSOURL(t *testing.T) {
+	p := &provider{logger: slog.New(slog.DiscardHandler), insecureSkipSigValidation: true}
+	meta := &IdPMetadata{
+		EntityID: "https://idp.example.com",
+		SSOEndpoints: []SSOEndpoint{
+			{Binding: bindingRedirect, Location: "https://idp.example.com/sso/redirect"},
+			{Binding: bindingPOST, Location: "https://idp.example.com/sso/post"},
+		},
+		SigningCerts: []*x509.Certificate{},
+	}
+	if err := p.applyMetadata(meta); err != nil {
+		t.Fatal(err)
+	}
+	// With no manual ssoURL, the POST endpoint is preferred.
+	if got := p.stateSnapshot().ssoURL; got != "https://idp.example.com/sso/post" {
+		t.Errorf("expected discovered POST ssoURL, got %q", got)
+	}
+}
+
+func TestApplyMetadataNoSSOEndpoint(t *testing.T) {
+	p := &provider{logger: slog.New(slog.DiscardHandler), insecureSkipSigValidation: true}
+	meta := &IdPMetadata{EntityID: "https://idp.example.com", SigningCerts: []*x509.Certificate{}}
+	if err := p.applyMetadata(meta); err == nil {
+		t.Error("expected an error when no SSO endpoint exists and ssoURL is not set")
+	}
+}
+
+func TestApplyMetadataRedirectOnlySSOEndpointRejected(t *testing.T) {
+	p := &provider{logger: slog.New(slog.DiscardHandler), insecureSkipSigValidation: true}
+	meta := &IdPMetadata{
+		EntityID: "https://idp.example.com",
+		SSOEndpoints: []SSOEndpoint{
+			{Binding: bindingRedirect, Location: "https://idp.example.com/sso/redirect"},
+		},
+		SigningCerts: []*x509.Certificate{},
+	}
+	if err := p.applyMetadata(meta); err == nil {
+		t.Error("expected an error when only an HTTP-Redirect SSO endpoint exists and ssoURL is not set")
+	}
+
+	// A manually configured ssoURL still wins when metadata only offers HTTP-Redirect.
+	p = &provider{
+		manualSSOURL:              "https://manual.example.com/sso",
+		logger:                    slog.New(slog.DiscardHandler),
+		insecureSkipSigValidation: true,
+	}
+	if err := p.applyMetadata(meta); err != nil {
+		t.Fatalf("expected manual ssoURL to work with redirect-only metadata: %v", err)
+	}
+	if got := p.stateSnapshot().ssoURL; got != "https://manual.example.com/sso" {
+		t.Errorf("expected manual ssoURL, got %q", got)
+	}
+}
+
+func TestApplyMetadataRejectsUnsafeDiscoveredSSOURL(t *testing.T) {
+	p := &provider{logger: slog.New(slog.DiscardHandler), insecureSkipSigValidation: true}
+	valid := &IdPMetadata{
+		EntityID: "https://idp.example.com",
+		SSOEndpoints: []SSOEndpoint{
+			{Binding: bindingPOST, Location: "https://idp.example.com/sso"},
+		},
+	}
+	if err := p.applyMetadata(valid); err != nil {
+		t.Fatalf("expected normal HTTPS POST endpoint to be accepted: %v", err)
+	}
+	before := p.stateSnapshot()
+
+	tests := []struct {
+		name     string
+		location string
+	}{
+		{"http scheme", "http://idp.example.com/sso"},
+		{"javascript scheme", "javascript:alert(1)"},
+		{"relative URL", "/sso"},
+		{"missing host", "https:///sso"},
+		{"double quotes", `https://idp.example.com/sso"><script>alert(1)</script>`},
+		{"single quote", `https://idp.example.com/sso'onmouseover='alert(1)`},
+		{"angle brackets", `https://idp.example.com/sso<script>`},
+		{"backtick", "https://idp.example.com/sso`onmouseover=alert(1)"},
+		{"raw whitespace", "https://idp.example.com/sso path"},
+		{"control character", "https://idp.example.com/sso\n"},
+		{"userinfo", "https://user:pass@idp.example.com/sso"},
+		{"backslash", `https://idp.example.com\@evil.example/sso`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			meta := &IdPMetadata{
+				EntityID: "https://evil.example.com",
+				SSOEndpoints: []SSOEndpoint{
+					{Binding: bindingPOST, Location: tc.location},
+				},
+			}
+			err := p.applyMetadata(meta)
+			if err == nil {
+				t.Fatalf("expected discovered SSO Location %q to be rejected", tc.location)
+			}
+			if !strings.Contains(err.Error(), "discovered SSO Location") {
+				t.Errorf("expected a clear discovered SSO Location error, got %v", err)
+			}
+			after := p.stateSnapshot()
+			if after.ssoURL != before.ssoURL || after.ssoIssuer != before.ssoIssuer {
+				t.Errorf("failed applyMetadata changed state: got ssoURL=%q ssoIssuer=%q, want ssoURL=%q ssoIssuer=%q",
+					after.ssoURL, after.ssoIssuer, before.ssoURL, before.ssoIssuer)
+			}
+		})
+	}
+}
+
+func TestConfigValidationWithMetadataURL(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+
+	t.Run("metadataURL makes ssoURL optional", func(t *testing.T) {
+		// No ssoURL and no ca/caData: allowed because metadata supplies both.
+		c := Config{
+			UsernameAttr: "Name",
+			EmailAttr:    "email",
+			RedirectURI:  "http://127.0.0.1:5556/dex/callback",
+			MetadataURL:  "https://idp.example.com/metadata",
+		}
+		if _, err := c.openConnector(logger); err != nil {
+			t.Fatalf("expected connector to open without ssoURL when metadataURL is set: %v", err)
+		}
+	})
+
+	t.Run("no metadataURL keeps old requirements", func(t *testing.T) {
+		c := Config{
+			UsernameAttr: "Name",
+			EmailAttr:    "email",
+			RedirectURI:  "http://127.0.0.1:5556/dex/callback",
+		}
+		if _, err := c.openConnector(logger); err == nil {
+			t.Fatal("expected error for missing ssoURL when metadataURL is unset")
+		}
+	})
+
+	t.Run("no metadataURL requires ca", func(t *testing.T) {
+		c := Config{
+			UsernameAttr: "Name",
+			EmailAttr:    "email",
+			RedirectURI:  "http://127.0.0.1:5556/dex/callback",
+			SSOURL:       "http://foo.bar/",
+		}
+		if _, err := c.openConnector(logger); err == nil {
+			t.Fatal("expected error for missing ca/caData when metadataURL is unset")
+		}
+	})
+
+	t.Run("https metadataURL accepted", func(t *testing.T) {
+		c := Config{
+			UsernameAttr: "Name",
+			EmailAttr:    "email",
+			RedirectURI:  "http://127.0.0.1:5556/dex/callback",
+			MetadataURL:  "https://idp.example.com/metadata",
+		}
+		if _, err := c.openConnector(logger); err != nil {
+			t.Fatalf("expected https metadataURL to be accepted: %v", err)
+		}
+	})
+
+	t.Run("http metadataURL rejected", func(t *testing.T) {
+		c := Config{
+			UsernameAttr: "Name",
+			EmailAttr:    "email",
+			RedirectURI:  "http://127.0.0.1:5556/dex/callback",
+			MetadataURL:  "http://idp.example.com/metadata",
+		}
+		if _, err := c.openConnector(logger); err == nil {
+			t.Fatal("expected http metadataURL to be rejected")
+		}
+	})
+
+	t.Run("metadataURL with explicit ca still works", func(t *testing.T) {
+		c := Config{
+			CA:           "testdata/ca.crt",
+			UsernameAttr: "Name",
+			EmailAttr:    "email",
+			RedirectURI:  "http://127.0.0.1:5556/dex/callback",
+			SSOURL:       "http://foo.bar/",
+			MetadataURL:  "https://idp.example.com/metadata",
+		}
+		if _, err := c.openConnector(logger); err != nil {
+			t.Fatalf("expected connector to open: %v", err)
+		}
+	})
+}
+
+func TestMetadataPollerRefreshesCerts(t *testing.T) {
+	ca, err := os.ReadFile("testdata/ca.crt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	caBlock, _ := pem.Decode(ca)
+	if caBlock == nil {
+		t.Fatal("no PEM block")
+	}
+
+	keyDescriptor := func(certPEM []byte) string {
+		block, _ := pem.Decode(certPEM)
+		if block == nil {
+			t.Fatal("no PEM block")
+		}
+		return `<md:KeyDescriptor use="signing"><ds:KeyInfo><ds:X509Data><ds:X509Certificate>` +
+			base64.StdEncoding.EncodeToString(block.Bytes) +
+			`</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor>`
+	}
+	ssoServices := `<md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="https://idp.example.com/sso"/>`
+
+	var current atomic.Value
+	current.Store([]byte(metadataXML(t, keyDescriptor(ca), ssoServices)))
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(current.Load().([]byte))
+	}))
+	defer srv.Close()
+
+	c := Config{
+		UsernameAttr: "Name",
+		EmailAttr:    "email",
+		RedirectURI:  "http://127.0.0.1:5556/dex/callback",
+		MetadataURL:  srv.URL,
+	}
+	conn, err := c.openConnector(slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := conn
+	p.httpClient.Transport = srv.Client().Transport
+	// Override the fixed production interval so the test runs quickly.
+	p.refreshInterval = 50 * time.Millisecond
+
+	if err := p.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+
+	signingCerts := func() int {
+		st := p.stateSnapshot()
+		if st.validator == nil {
+			return 0
+		}
+		certs, _ := st.validator.CertificateStore.Certificates()
+		return len(certs)
+	}
+
+	// Initial fetch populated the validator.
+	if n := signingCerts(); n != 1 {
+		t.Fatalf("expected 1 cert after initial fetch, got %d", n)
+	}
+
+	// Rotate: serve the second CA cert alongside the first.
+	okta, err := os.ReadFile("testdata/okta-ca.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	current.Store([]byte(metadataXML(t, keyDescriptor(ca)+keyDescriptor(okta), ssoServices)))
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if signingCerts() == 2 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("expected poller to pick up the second certificate within 5s")
+}
+
+func TestMetadataPollerKeepsLastStateOnFailure(t *testing.T) {
+	ca, err := os.ReadFile("testdata/ca.crt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	caBlock, _ := pem.Decode(ca)
+	if caBlock == nil {
+		t.Fatal("no PEM block")
+	}
+	metaXML := metadataXML(t,
+		`<md:KeyDescriptor use="signing"><ds:KeyInfo><ds:X509Data><ds:X509Certificate>`+
+			base64.StdEncoding.EncodeToString(caBlock.Bytes)+
+			`</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor>`,
+		`<md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="https://idp.example.com/sso"/>`)
+
+	var fail atomic.Bool
+	hits := atomic.Int32{}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if fail.Load() {
+			http.Error(w, "boom", http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(metaXML))
+	}))
+	defer srv.Close()
+
+	c := Config{
+		UsernameAttr: "Name",
+		EmailAttr:    "email",
+		RedirectURI:  "http://127.0.0.1:5556/dex/callback",
+		MetadataURL:  srv.URL,
+	}
+	conn, err := c.openConnector(slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := conn
+	p.httpClient.Transport = srv.Client().Transport
+	p.refreshInterval = 50 * time.Millisecond
+
+	if err := p.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+
+	storeCerts := func() int {
+		certs, _ := p.stateSnapshot().validator.CertificateStore.Certificates()
+		return len(certs)
+	}
+
+	if got := storeCerts(); got != 1 {
+		t.Fatalf("expected 1 cert, got %d", got)
+	}
+
+	// Subsequent polls fail; the last known validator must be kept. Wait until
+	// at least two failed polls have been served so the poller has processed a
+	// failure before checking the retained state.
+	fail.Store(true)
+	deadline := time.Now().Add(5 * time.Second)
+	for hits.Load() < 3 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if hits.Load() < 3 {
+		t.Fatalf("expected metadata poller to continue polling after failures, got %d requests", hits.Load())
+	}
+	if got := storeCerts(); got != 1 {
+		t.Fatalf("expected last known cert to be retained, got %d", got)
+	}
+}
+
+// TestMetadataPollerHandlesKeyRotation verifies the feature's core promise: a
+// login signed by the original IdP key keeps working, and after the IdP rotates
+// to a new key (published alongside the old one in its metadata), a login signed
+// by the new key is accepted too.
+func TestMetadataPollerHandlesKeyRotation(t *testing.T) {
+	ca, err := os.ReadFile("testdata/ca.crt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	okta, err := os.ReadFile("testdata/okta-ca.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	keyDescriptor := func(certPEM []byte) string {
+		block, _ := pem.Decode(certPEM)
+		if block == nil {
+			t.Fatal("no PEM block")
+		}
+		return `<md:KeyDescriptor use="signing"><ds:KeyInfo><ds:X509Data><ds:X509Certificate>` +
+			base64.StdEncoding.EncodeToString(block.Bytes) +
+			`</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor>`
+	}
+	ssoServices := `<md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="https://idp.example.com/sso"/>`
+	// Both test responses carry this issuer, so the discovered entityID must
+	// match it for the HandlePOST issuer check to pass.
+	entityID := "http://www.okta.com/exk91cb99lKkKSYoy0h7"
+
+	var current atomic.Value
+	current.Store([]byte(metadataXMLWithEntity(t, entityID, keyDescriptor(ca), ssoServices)))
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(current.Load().([]byte))
+	}))
+	defer srv.Close()
+
+	c := Config{
+		UsernameAttr: "Name",
+		EmailAttr:    "email",
+		RedirectURI:  "http://127.0.0.1:5556/dex/callback",
+		MetadataURL:  srv.URL,
+	}
+	conn, err := c.openConnector(slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := conn
+	p.httpClient.Transport = srv.Client().Transport
+	p.refreshInterval = 50 * time.Millisecond
+	// Pin certificate validity checks to a time where both test certificates
+	// (including okta-ca.pem, which expired in December 2026) are valid.
+	p.validationClock = func() time.Time {
+		return time.Date(2018, 1, 1, 0, 0, 0, 0, time.UTC)
+	}
+
+	now, err := time.Parse(timeFormat, "2017-04-04T04:34:59.330Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.now = func() time.Time { return now }
+
+	if err := p.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+
+	signingCerts := func() int {
+		st := p.stateSnapshot()
+		if st.validator == nil {
+			return 0
+		}
+		certs, _ := st.validator.CertificateStore.Certificates()
+		return len(certs)
+	}
+
+	scopes := connector.Scopes{Groups: true}
+	handle := func(respFile string) error {
+		resp, err := os.ReadFile(respFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = p.HandlePOST(scopes, base64.StdEncoding.EncodeToString(resp), "6zmm5mguyebwvajyf2sdwwcw6m")
+		return err
+	}
+
+	// Login signed by the original key succeeds.
+	if err := handle("testdata/good-resp.xml"); err != nil {
+		t.Fatalf("login signed by original key failed: %v", err)
+	}
+
+	// Rotate: the IdP publishes its new key alongside the old one.
+	current.Store([]byte(metadataXMLWithEntity(t, entityID, keyDescriptor(ca)+keyDescriptor(okta), ssoServices)))
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if signingCerts() == 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := signingCerts(); n != 2 {
+		t.Fatalf("expected poller to pick up both certs after rotation, got %d", n)
+	}
+
+	// Login signed by the rotated key is accepted.
+	if err := handle("testdata/okta-resp.xml"); err != nil {
+		t.Fatalf("login signed by rotated key failed: %v", err)
+	}
+}
+
+// TestApplyMetadataUnionsManualAndDiscoveredCerts verifies that the validator
+// uses the union of manually configured certs and certs discovered from
+// metadata.
+func TestApplyMetadataUnionsManualAndDiscoveredCerts(t *testing.T) {
+	ca, err := os.ReadFile("testdata/ca.crt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	okta, err := os.ReadFile("testdata/okta-ca.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loadCert := func(pemData []byte) *x509.Certificate {
+		block, _ := pem.Decode(pemData)
+		if block == nil {
+			t.Fatal("no PEM block")
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cert
+	}
+
+	p := &provider{
+		manualCerts: []*x509.Certificate{loadCert(ca)},
+		logger:      slog.New(slog.DiscardHandler),
+	}
+	meta := &IdPMetadata{
+		EntityID: "https://idp.example.com",
+		SSOEndpoints: []SSOEndpoint{
+			{Binding: bindingPOST, Location: "https://idp.example.com/sso"},
+		},
+		SigningCerts: []*x509.Certificate{loadCert(okta)},
+	}
+	if err := p.applyMetadata(meta); err != nil {
+		t.Fatal(err)
+	}
+
+	certs, _ := p.stateSnapshot().validator.CertificateStore.Certificates()
+	if len(certs) != 2 {
+		t.Fatalf("expected manual + discovered certs to be unioned, got %d certs", len(certs))
+	}
+}
+
+func TestMetadataPollerFirstFetchFailsWithoutFallback(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	c := Config{
+		UsernameAttr: "Name",
+		EmailAttr:    "email",
+		RedirectURI:  "http://127.0.0.1:5556/dex/callback",
+		MetadataURL:  srv.URL,
+	}
+	conn, err := c.openConnector(slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := conn
+	p.httpClient.Transport = srv.Client().Transport
+	if err := p.Start(context.Background()); err == nil {
+		t.Fatal("expected Start to fail when the first fetch fails without manual certs")
+	}
+	p.Close()
+}
+
+func TestMetadataPollerFirstFetchFailsWithManualFallback(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	c := Config{
+		CA:           "testdata/ca.crt",
+		UsernameAttr: "Name",
+		EmailAttr:    "email",
+		RedirectURI:  "http://127.0.0.1:5556/dex/callback",
+		SSOURL:       "http://foo.bar/",
+		MetadataURL:  srv.URL,
+	}
+	conn, err := c.openConnector(slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := conn
+	p.httpClient.Transport = srv.Client().Transport
+	if err := p.Start(context.Background()); err != nil {
+		t.Fatalf("expected Start to tolerate a failing first fetch when manual certs exist: %v", err)
+	}
+	p.Close()
+}
+
+func TestMetadataPollerFirstFetchFailsManualCAWithoutSSOURL(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	c := Config{
+		CA:           "testdata/ca.crt",
+		UsernameAttr: "Name",
+		EmailAttr:    "email",
+		RedirectURI:  "http://127.0.0.1:5556/dex/callback",
+		MetadataURL:  srv.URL,
+	}
+	conn, err := c.openConnector(slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := conn
+	p.httpClient.Transport = srv.Client().Transport
+	if err := p.Start(context.Background()); err == nil {
+		t.Fatal("expected Start to fail when the first fetch fails and no manual ssoURL is set")
+	}
+	p.Close()
+}
+
+func TestMetadataPollerFirstFetchFailsInsecureSkipWithoutSSOURL(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	c := Config{
+		InsecureSkipSignatureValidation: true,
+		UsernameAttr:                    "Name",
+		EmailAttr:                       "email",
+		RedirectURI:                     "http://127.0.0.1:5556/dex/callback",
+		MetadataURL:                     srv.URL,
+	}
+	conn, err := c.openConnector(slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := conn
+	p.httpClient.Transport = srv.Client().Transport
+	if err := p.Start(context.Background()); err == nil {
+		t.Fatal("expected Start to fail when the first fetch fails and no manual ssoURL is set")
+	}
+	p.Close()
+}
+
+func TestMetadataPollerRedirectOnlySSOFailsStart(t *testing.T) {
+	meta := metadataXML(t, "",
+		`<md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://idp.example.com/sso/redirect"/>`)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(meta))
+	}))
+	defer srv.Close()
+
+	c := Config{
+		InsecureSkipSignatureValidation: true,
+		UsernameAttr:                    "Name",
+		EmailAttr:                       "email",
+		RedirectURI:                     "http://127.0.0.1:5556/dex/callback",
+		MetadataURL:                     srv.URL,
+	}
+	conn, err := c.openConnector(slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := conn
+	p.httpClient.Transport = srv.Client().Transport
+	if err := p.Start(context.Background()); err == nil {
+		t.Fatal("expected Start to fail when metadata only advertises an HTTP-Redirect SSO endpoint")
+	}
+	p.Close()
+}
+
+func TestMetadataRedirectToHTTPRejected(t *testing.T) {
+	var plainHits atomic.Int32
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		plainHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer httpSrv.Close()
+
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, httpSrv.URL+"/metadata", http.StatusFound)
+	}))
+	defer tlsSrv.Close()
+
+	c := Config{
+		UsernameAttr: "Name",
+		EmailAttr:    "email",
+		RedirectURI:  "http://127.0.0.1:5556/dex/callback",
+		MetadataURL:  tlsSrv.URL,
+	}
+	p, err := c.openConnector(slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.httpClient.Transport = tlsSrv.Client().Transport
+
+	if _, err := p.fetchMetadata(context.Background()); err == nil {
+		t.Fatal("expected redirect from https to http to be rejected")
+	} else if !strings.Contains(err.Error(), "non-HTTPS") {
+		t.Fatalf("expected non-HTTPS redirect error, got %v", err)
+	}
+	if hits := plainHits.Load(); hits != 0 {
+		t.Fatalf("expected plain http redirect target not to be requested, got %d hits", hits)
+	}
+}
+
+func TestFetchMetadataRejectsOversizedBody(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(bytes.Repeat([]byte("a"), maxMetadataBodySize+1))
+	}))
+	defer srv.Close()
+
+	p := &provider{
+		metadataURL: srv.URL,
+		httpClient:  &http.Client{Transport: srv.Client().Transport},
+	}
+	if _, err := p.fetchMetadata(context.Background()); err == nil {
+		t.Fatal("expected oversized metadata document to be rejected")
+	} else if !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("expected size limit error, got %v", err)
+	}
+}
+
+func TestFetchMetadataHonorsContextCancellation(t *testing.T) {
+	inFlight := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(inFlight)
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	p := &provider{
+		metadataURL: srv.URL,
+		httpClient:  &http.Client{Transport: srv.Client().Transport},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.fetchMetadata(ctx)
+		done <- err
+	}()
+
+	select {
+	case <-inFlight:
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("timed out waiting for metadata request to start")
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected context cancellation error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("fetchMetadata did not return after context cancellation")
+	}
+}
+
+func TestMetadataPollerCloseAbortsInFlightRequest(t *testing.T) {
+	meta := metadataXML(t, "",
+		`<md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="https://idp.example.com/sso"/>`)
+	var first atomic.Bool
+	inFlight := make(chan struct{})
+	aborted := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !first.Swap(true) {
+			_, _ = w.Write([]byte(meta))
+			return
+		}
+		close(inFlight)
+		<-r.Context().Done()
+		close(aborted)
+	}))
+	defer srv.Close()
+
+	c := Config{
+		InsecureSkipSignatureValidation: true,
+		UsernameAttr:                    "Name",
+		EmailAttr:                       "email",
+		RedirectURI:                     "http://127.0.0.1:5556/dex/callback",
+		MetadataURL:                     srv.URL,
+	}
+	conn, err := c.openConnector(slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := conn
+	p.httpClient.Transport = srv.Client().Transport
+	p.refreshInterval = 20 * time.Millisecond
+	if err := p.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-inFlight:
+	case <-time.After(5 * time.Second):
+		p.Close()
+		t.Fatal("timed out waiting for poll request")
+	}
+	p.Close()
+
+	select {
+	case <-aborted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not abort in-flight metadata request")
+	}
+}
+
+// TestGroupsWhitelistDisallowedErrorType verifies that a response from a user
+// outside allowedGroups produces a connector.UserNotInRequiredGroupsError, so
+// the callback handler can tell that denial apart from an internal failure.
+func TestGroupsWhitelistDisallowedErrorType(t *testing.T) {
+	c := Config{
+		CA:            "testdata/ca.crt",
+		UsernameAttr:  "Name",
+		EmailAttr:     "email",
+		GroupsAttr:    "groups",
+		AllowedGroups: []string{"Nope"},
+		RedirectURI:   "http://127.0.0.1:5556/dex/callback",
+		// Never logging in, don't need this.
+		SSOURL: "http://foo.bar/",
+	}
+
+	now, err := time.Parse(timeFormat, "2017-04-04T04:34:59.330Z")
+	if err != nil {
+		t.Fatalf("parse test time: %v", err)
+	}
+
+	conn, err := c.openConnector(slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.now = func() time.Time { return now }
+	st := conn.stateSnapshot()
+	if st.validator != nil && len(st.certs) > 0 {
+		st.validator.Clock = dsig.NewFakeClockAt(st.certs[0].NotBefore.Add(time.Hour))
+	}
+
+	resp, err := os.ReadFile("testdata/good-resp.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	scopes := connector.Scopes{Groups: true}
+	_, err = conn.HandlePOST(scopes, base64.StdEncoding.EncodeToString(resp), "6zmm5mguyebwvajyf2sdwwcw6m")
+
+	var groupsErr *connector.UserNotInRequiredGroupsError
+	if !errors.As(err, &groupsErr) {
+		t.Fatalf("got %T (%v), want *connector.UserNotInRequiredGroupsError", err, err)
+	}
+	if groupsErr.UserID != "eric.chiang+okta@coreos.com" {
+		t.Errorf("got user id %q, want %q", groupsErr.UserID, "eric.chiang+okta@coreos.com")
+	}
+	if len(groupsErr.Groups) != 1 || groupsErr.Groups[0] != "Nope" {
+		t.Errorf("got allowed groups %v, want [Nope]", groupsErr.Groups)
+	}
+}
+
+// TestGroupsWhitelistDisallowedWhenGroupsNotRequested covers the sibling denial
+// branch: allowedGroups is configured but the login carries no groups scope, so
+// dex cannot evaluate membership. That is still a membership denial, so it must
+// produce the same connector.UserNotInRequiredGroupsError the callback handler
+// renders as 403 rather than a bare error it renders as a 500.
+func TestGroupsWhitelistDisallowedWhenGroupsNotRequested(t *testing.T) {
+	c := Config{
+		CA:            "testdata/ca.crt",
+		UsernameAttr:  "Name",
+		EmailAttr:     "email",
+		GroupsAttr:    "groups",
+		AllowedGroups: []string{"Nope"},
+		RedirectURI:   "http://127.0.0.1:5556/dex/callback",
+		// Never logging in, don't need this.
+		SSOURL: "http://foo.bar/",
+	}
+
+	now, err := time.Parse(timeFormat, "2017-04-04T04:34:59.330Z")
+	if err != nil {
+		t.Fatalf("parse test time: %v", err)
+	}
+
+	conn, err := c.openConnector(slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.now = func() time.Time { return now }
+	if conn.state.validator != nil && len(conn.state.certs) > 0 {
+		conn.state.validator.Clock = dsig.NewFakeClockAt(conn.state.certs[0].NotBefore.Add(time.Hour))
+	}
+
+	resp, err := os.ReadFile("testdata/good-resp.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	scopes := connector.Scopes{Groups: false}
+	_, err = conn.HandlePOST(scopes, base64.StdEncoding.EncodeToString(resp), "6zmm5mguyebwvajyf2sdwwcw6m")
+
+	var groupsErr *connector.UserNotInRequiredGroupsError
+	if !errors.As(err, &groupsErr) {
+		t.Fatalf("got %T (%v), want *connector.UserNotInRequiredGroupsError", err, err)
+	}
+	if groupsErr.UserID != "eric.chiang+okta@coreos.com" {
+		t.Errorf("got user id %q, want %q", groupsErr.UserID, "eric.chiang+okta@coreos.com")
+	}
+	if len(groupsErr.Groups) != 1 || groupsErr.Groups[0] != "Nope" {
+		t.Errorf("got allowed groups %v, want [Nope]", groupsErr.Groups)
 	}
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/dexidp/dex/api/v2"
 	"github.com/dexidp/dex/server/internal"
+	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
 	"github.com/dexidp/dex/storage/memory"
 )
@@ -35,13 +36,19 @@ func newLogger(t *testing.T) *slog.Logger {
 
 // newAPI constructs a gRCP client connected to a backing server.
 func newAPI(t *testing.T, s storage.Storage, logger *slog.Logger) *apiClient {
+	return newAPIWithExpiry(t, s, logger, nil)
+}
+
+// newAPIWithExpiry is like newAPI but wires an expiry registry into the gRPC
+// handlers, enabling the validation paths for per-connector expiry overrides.
+func newAPIWithExpiry(t *testing.T, s storage.Storage, logger *slog.Logger, expiry *tokens.ExpiryPolicy) *apiClient {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	serv := grpc.NewServer()
-	api.RegisterDexServer(serv, NewAPI(s, logger, "test", nil, nil, nil))
+	api.RegisterDexServer(serv, NewAPI(s, logger, "test", nil, nil, nil, expiry))
 	go serv.Serve(l)
 
 	// NewClient will retry automatically if the serv.Serve() goroutine
@@ -248,6 +255,18 @@ func TestPassword(t *testing.T) {
 		t.Fatal("CreatePassword accepted an empty username")
 	}
 	if _, err := s.GetPassword(ctx, emptyUsername.Email); err != storage.ErrNotFound {
+		t.Fatalf("Rejected CreatePassword stored a password. Expected %v retrieved %v", storage.ErrNotFound, err)
+	}
+
+	emptyEmail := api.Password{
+		Hash:     p.Hash,
+		Username: "empty-email",
+		UserId:   "empty-email",
+	}
+	if _, err := client.CreatePassword(ctx, &api.CreatePasswordReq{Password: &emptyEmail}); err == nil {
+		t.Fatal("CreatePassword accepted an empty email")
+	}
+	if _, err := s.GetPassword(ctx, emptyEmail.Email); err != storage.ErrNotFound {
 		t.Fatalf("Rejected CreatePassword stored a password. Expected %v retrieved %v", storage.ErrNotFound, err)
 	}
 
@@ -525,6 +544,138 @@ func TestUpdateClient(t *testing.T) {
 	}
 }
 
+func TestUpdateClientClearFields(t *testing.T) {
+	logger := newLogger(t)
+	s := memory.New(logger)
+
+	client := newAPI(t, s, logger)
+	defer client.Close()
+
+	ctx := t.Context()
+
+	clientID := "clear-fields"
+
+	resp, err := client.CreateClient(ctx, &api.CreateClientReq{
+		Client: &api.Client{
+			Id:                     clientID,
+			Secret:                 "secret",
+			RedirectUris:           []string{"https://redirect"},
+			TrustedPeers:           []string{"peer"},
+			Public:                 true,
+			Name:                   "clear-fields",
+			LogoUrl:                "https://logo",
+			AllowedConnectors:      []string{"conn"},
+			SsoSharedWith:          []string{"other-client"},
+			PostLogoutRedirectUris: []string{"https://out"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("unable to create the client: %v", err)
+	}
+	if resp.Client == nil {
+		t.Fatal("no client created")
+	}
+
+	// A request that does not mention the new_* fields must leave the stored
+	// lists alone: the plain fields keep their partial-update semantics.
+	if _, err := client.UpdateClient(ctx, &api.UpdateClientReq{
+		Id:   clientID,
+		Name: "renamed",
+	}); err != nil {
+		t.Fatalf("failed to update the client name: %v", err)
+	}
+	got, err := client.GetClient(ctx, &api.GetClientReq{Id: clientID})
+	if err != nil {
+		t.Fatalf("failed to get the client: %v", err)
+	}
+	if got.Client.Name != "renamed" {
+		t.Errorf("expected stored client name %q, got %q", "renamed", got.Client.Name)
+	}
+	if !slices.Equal(got.Client.RedirectUris, []string{"https://redirect"}) {
+		t.Errorf("expected redirect URIs preserved, got %v", got.Client.RedirectUris)
+	}
+	if !slices.Equal(got.Client.TrustedPeers, []string{"peer"}) {
+		t.Errorf("expected trusted peers preserved, got %v", got.Client.TrustedPeers)
+	}
+	if !slices.Equal(got.Client.AllowedConnectors, []string{"conn"}) {
+		t.Errorf("expected allowed connectors preserved, got %v", got.Client.AllowedConnectors)
+	}
+	if !slices.Equal(got.Client.SsoSharedWith, []string{"other-client"}) {
+		t.Errorf("expected sso_shared_with preserved, got %v", got.Client.SsoSharedWith)
+	}
+	if !slices.Equal(got.Client.PostLogoutRedirectUris, []string{"https://out"}) {
+		t.Errorf("expected post-logout redirect URIs preserved, got %v", got.Client.PostLogoutRedirectUris)
+	}
+	if got.Client.LogoUrl != "https://logo" {
+		t.Errorf("expected logo URL preserved, got %q", got.Client.LogoUrl)
+	}
+
+	// Sending the new_* fields as empty clears the corresponding stored
+	// fields, which the plain repeated fields cannot express.
+	emptyLogo := ""
+	if _, err := client.UpdateClient(ctx, &api.UpdateClientReq{
+		Id:                        clientID,
+		NewRedirectUris:           &api.StringList{},
+		NewTrustedPeers:           &api.StringList{},
+		NewAllowedConnectors:      &api.StringList{},
+		NewSsoSharedWith:          &api.StringList{},
+		NewPostLogoutRedirectUris: &api.StringList{},
+		NewLogoUrl:                &emptyLogo,
+	}); err != nil {
+		t.Fatalf("failed to clear client fields: %v", err)
+	}
+	got, err = client.GetClient(ctx, &api.GetClientReq{Id: clientID})
+	if err != nil {
+		t.Fatalf("failed to get the client: %v", err)
+	}
+	if len(got.Client.RedirectUris) != 0 {
+		t.Errorf("expected redirect URIs cleared, got %v", got.Client.RedirectUris)
+	}
+	if len(got.Client.TrustedPeers) != 0 {
+		t.Errorf("expected trusted peers cleared, got %v", got.Client.TrustedPeers)
+	}
+	if len(got.Client.AllowedConnectors) != 0 {
+		t.Errorf("expected allowed connectors cleared, got %v", got.Client.AllowedConnectors)
+	}
+	if len(got.Client.SsoSharedWith) != 0 {
+		t.Errorf("expected sso_shared_with cleared, got %v", got.Client.SsoSharedWith)
+	}
+	if len(got.Client.PostLogoutRedirectUris) != 0 {
+		t.Errorf("expected post-logout redirect URIs cleared, got %v", got.Client.PostLogoutRedirectUris)
+	}
+	if got.Client.LogoUrl != "" {
+		t.Errorf("expected logo URL cleared, got %q", got.Client.LogoUrl)
+	}
+
+	// The wire cannot tell a nil list from an empty one, so check storage:
+	// sso_shared_with must be an explicit empty slice (share with no one),
+	// not nil (fall back to the configured default).
+	stored, err := s.GetClient(ctx, clientID)
+	if err != nil {
+		t.Fatalf("failed to read the stored client: %v", err)
+	}
+	if stored.SSOSharedWith == nil {
+		t.Error("expected stored sso_shared_with to be an explicit empty list, got nil")
+	}
+
+	// A populated new_* field replaces the stored list and takes precedence
+	// over the plain field sent in the same request.
+	if _, err := client.UpdateClient(ctx, &api.UpdateClientReq{
+		Id:              clientID,
+		RedirectUris:    []string{"https://ignored"},
+		NewRedirectUris: &api.StringList{Values: []string{"https://new"}},
+	}); err != nil {
+		t.Fatalf("failed to replace redirect URIs: %v", err)
+	}
+	got, err = client.GetClient(ctx, &api.GetClientReq{Id: clientID})
+	if err != nil {
+		t.Fatalf("failed to get the client: %v", err)
+	}
+	if !slices.Equal(got.Client.RedirectUris, []string{"https://new"}) {
+		t.Errorf("expected redirect URIs [https://new], got %v", got.Client.RedirectUris)
+	}
+}
+
 func TestCreateConnector(t *testing.T) {
 	t.Setenv("DEX_API_CONNECTORS_CRUD", "true")
 
@@ -572,6 +723,109 @@ func TestCreateConnector(t *testing.T) {
 		t.Fatal("Expected an error for invalid JSON config, but none occurred")
 	} else if !strings.Contains(err.Error(), "invalid config supplied") {
 		t.Fatalf("Unexpected error: %v", err)
+	}
+}
+
+func TestCreateConnectorExpiryHierarchy(t *testing.T) {
+	t.Setenv("DEX_API_CONNECTORS_CRUD", "true")
+
+	logger := newLogger(t)
+	s := memory.New(logger)
+
+	expiry := tokens.NewExpiryPolicy(time.Hour, nil, logger)
+	client := newAPIWithExpiry(t, s, logger, expiry)
+	defer client.Close()
+
+	ctx := t.Context()
+	base := &api.Connector{
+		Id:     "c1",
+		Name:   "c1",
+		Type:   "mockCallback",
+		Config: []byte(`{}`),
+	}
+
+	// Test that an override exceeding the global value is rejected.
+	createReq := &api.CreateConnectorReq{
+		Connector: &api.Connector{
+			Id: "looser", Name: base.Name, Type: base.Type, Config: base.Config,
+			Expiry: &api.ConnectorExpiry{IdTokens: "48h"},
+		},
+	}
+	if _, err := client.CreateConnector(ctx, createReq); err == nil {
+		t.Fatal("expected validation error for override above global")
+	} else if !strings.Contains(err.Error(), "exceeds the global value") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Test that an override within the ceiling is accepted and installed.
+	createReq = &api.CreateConnectorReq{
+		Connector: &api.Connector{
+			Id: base.Id, Name: base.Name, Type: base.Type, Config: base.Config,
+			Expiry: &api.ConnectorExpiry{IdTokens: "10m"},
+		},
+	}
+	if _, err := client.CreateConnector(ctx, createReq); err != nil {
+		t.Fatalf("create connector: %v", err)
+	}
+	if got := expiry.IDTokensValidFor(base.Id); got != 10*time.Minute {
+		t.Fatalf("override not installed: got %s, want 10m", got)
+	}
+	stored, err := s.GetConnector(ctx, base.Id)
+	if err != nil {
+		t.Fatalf("get connector: %v", err)
+	}
+	if stored.Expiry == nil || stored.Expiry.IDTokens != "10m" {
+		t.Fatalf("override not persisted: got %+v, want idTokens 10m", stored.Expiry)
+	}
+
+	// Test that an update can install a new override.
+	updateReq := &api.UpdateConnectorReq{
+		Id:        base.Id,
+		NewExpiry: &api.ConnectorExpiryUpdate{Value: &api.ConnectorExpiry{IdTokens: "20m"}},
+	}
+	if _, err := client.UpdateConnector(ctx, updateReq); err != nil {
+		t.Fatalf("update connector: %v", err)
+	}
+	if got := expiry.IDTokensValidFor(base.Id); got != 20*time.Minute {
+		t.Fatalf("override not replaced: got %s, want 20m", got)
+	}
+	if stored, err = s.GetConnector(ctx, base.Id); err != nil || stored.Expiry == nil || stored.Expiry.IDTokens != "20m" {
+		t.Fatalf("replaced override not persisted: got %+v, %v", stored.Expiry, err)
+	}
+
+	// Test that an update without NewExpiry leaves the override alone.
+	if _, err := client.UpdateConnector(ctx, &api.UpdateConnectorReq{Id: base.Id, NewName: "renamed"}); err != nil {
+		t.Fatalf("update connector: %v", err)
+	}
+	if got := expiry.IDTokensValidFor(base.Id); got != 20*time.Minute {
+		t.Fatalf("override lost on unrelated update: got %s, want 20m", got)
+	}
+
+	// Test that an update can clear the override.
+	updateReq = &api.UpdateConnectorReq{
+		Id:        base.Id,
+		NewExpiry: &api.ConnectorExpiryUpdate{}, // set without a value = clear
+	}
+	if _, err := client.UpdateConnector(ctx, updateReq); err != nil {
+		t.Fatalf("update connector: %v", err)
+	}
+	if got := expiry.IDTokensValidFor(base.Id); got != time.Hour {
+		t.Fatalf("override not cleared: got %s, want 1h", got)
+	}
+	if stored, err = s.GetConnector(ctx, base.Id); err != nil || stored.Expiry != nil {
+		t.Fatalf("cleared override still persisted: got %+v, %v", stored.Expiry, err)
+	}
+
+	// Test that deleting the connector drops its override.
+	updateReq.NewExpiry = &api.ConnectorExpiryUpdate{Value: &api.ConnectorExpiry{IdTokens: "10m"}}
+	if _, err := client.UpdateConnector(ctx, updateReq); err != nil {
+		t.Fatalf("update connector: %v", err)
+	}
+	if _, err := client.DeleteConnector(ctx, &api.DeleteConnectorReq{Id: base.Id}); err != nil {
+		t.Fatalf("delete connector: %v", err)
+	}
+	if got := expiry.IDTokensValidFor(base.Id); got != time.Hour {
+		t.Fatalf("override survived connector deletion: got %s, want 1h", got)
 	}
 }
 
@@ -639,6 +893,13 @@ func TestUpdateConnector(t *testing.T) {
 	if _, err := client.UpdateConnector(ctx, &updateReq); err == nil {
 		t.Fatal("Expected an error for invalid JSON config in update, but none occurred")
 	} else if !strings.Contains(err.Error(), "invalid config supplied") {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+
+	// Test update request without an id
+	if _, err := client.UpdateConnector(ctx, &api.UpdateConnectorReq{NewName: newConnectorName}); err == nil {
+		t.Fatal("Expected an error for a missing id in update, but none occurred")
+	} else if !strings.Contains(err.Error(), "no id supplied") {
 		t.Fatalf("Unexpected error: %v", err)
 	}
 }
