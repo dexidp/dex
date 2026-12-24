@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/go-jose/go-jose/v4"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/dexidp/dex/pkg/featureflags"
@@ -102,6 +101,7 @@ func (c Config) Validate() error {
 		{c.Web.HTTP == "" && c.Web.HTTPS == "", "must supply a HTTP/HTTPS  address to listen on"},
 		{c.Web.HTTPS != "" && c.Web.TLSCert == "", "no cert specified for HTTPS"},
 		{c.Web.HTTPS != "" && c.Web.TLSKey == "", "no private key specified for HTTPS"},
+		{c.Web.HTTPS == "" && c.Web.TLSClientCA != "", "cannot specify a TLS client CA without HTTPS"},
 		{c.Web.TLSMinVersion != "" && c.Web.TLSMinVersion != "1.2" && c.Web.TLSMinVersion != "1.3", "supported TLS versions are: 1.2, 1.3"},
 		{c.Web.TLSMaxVersion != "" && c.Web.TLSMaxVersion != "1.2" && c.Web.TLSMaxVersion != "1.3", "supported TLS versions are: 1.2, 1.3"},
 		{c.Web.TLSMaxVersion != "" && c.Web.TLSMinVersion != "" && c.Web.TLSMinVersion > c.Web.TLSMaxVersion, "TLSMinVersion greater than TLSMaxVersion"},
@@ -156,6 +156,9 @@ func (c Config) Validate() error {
 		if err := storage.ValidateRefreshTokenLifetime(client.RefreshTokenLifetime); err != nil {
 			return fmt.Errorf("staticClients: client %q: %w", client.ID, err)
 		}
+		if err := storage.ValidateGrantTypes(client.GrantTypes); err != nil {
+			return fmt.Errorf("staticClients: client %q: %w", client.ID, err)
+		}
 		if client.IDJAGPolicy != nil && !c.OAuth2.TokenExchange.idJAGEnabled() {
 			return fmt.Errorf("staticClients: client %q has idJAGPolicies but %s is not listed in oauth2.tokenExchange.tokenTypes", client.ID, oauth2.TokenTypeIDJAG)
 		}
@@ -163,9 +166,11 @@ func (c Config) Validate() error {
 			return fmt.Errorf("staticClients: client %q is public and cannot have idJAGPolicies", client.ID)
 		}
 		if client.IDJAGPolicy != nil {
-			for aud, id := range client.IDJAGPolicy.AudienceClientIDs {
-				if !slices.Contains(client.IDJAGPolicy.AllowedAudiences, aud) || id == "" {
-					return fmt.Errorf("staticClients: client %q: idJAGPolicies.audienceClientIDs: %q needs a client ID and must be in allowedAudiences", client.ID, aud)
+			for aud, policy := range client.IDJAGPolicy.Audiences {
+				for _, claim := range policy.Claims {
+					if claim != "groups" {
+						return fmt.Errorf("staticClients: client %q: idJAGPolicies.audiences: unsupported claim %q for %q", client.ID, claim, aud)
+					}
 				}
 			}
 		}
@@ -236,9 +241,20 @@ type staticClient struct {
 
 // IDJAGPolicy is a client's ID-JAG policy.
 type IDJAGPolicy struct {
-	AllowedAudiences  []string          `json:"allowedAudiences"`
-	AllowedScopes     []string          `json:"allowedScopes"`
-	AudienceClientIDs map[string]string `json:"audienceClientIDs,omitempty"`
+	// Audiences maps each audience the client may request an ID-JAG for to what
+	// it may request there.
+	Audiences map[string]IDJAGAudience `json:"audiences"`
+}
+
+// IDJAGAudience is a client's ID-JAG policy at one audience.
+type IDJAGAudience struct {
+	// ClientID is the client's ID at the audience, when it differs from its ID
+	// in dex.
+	ClientID string   `json:"clientID,omitempty"`
+	Scopes   []string `json:"scopes,omitempty"`
+	// Claims lists the subject token claims to copy into the ID-JAGs for the
+	// audience. Only "groups" is supported.
+	Claims []string `json:"claims,omitempty"`
 }
 
 type password storage.Password
@@ -340,6 +356,7 @@ type Web struct {
 	Headers             Headers        `json:"headers"`
 	TLSCert             string         `json:"tlsCert"`
 	TLSKey              string         `json:"tlsKey"`
+	TLSClientCA         string         `json:"tlsClientCA"`
 	TLSMinVersion       string         `json:"tlsMinVersion"`
 	TLSMaxVersion       string         `json:"tlsMaxVersion"`
 	TLSCiphers          []string       `json:"tlsCiphers"`
@@ -638,14 +655,12 @@ func (s *Signer) UnmarshalJSON(b []byte) error {
 }
 
 func normalizeLocalSignerConfig(c *signer.LocalConfig) error {
-	if c.Algorithm == "" {
-		c.Algorithm = jose.RS256
-		return nil
+	alg, err := c.SigningAlgorithm()
+	if err != nil {
+		return err
 	}
-	if c.Algorithm == jose.RS256 || c.Algorithm == jose.ES256 {
-		return nil
-	}
-	return fmt.Errorf("unsupported local signer algorithm %q", c.Algorithm)
+	c.Algorithm = alg
+	return nil
 }
 
 // Connector is a magical type that can unmarshal YAML dynamically. The
@@ -657,6 +672,11 @@ type Connector struct {
 
 	Config     connectors.ConnectorConfig `json:"config"`
 	GrantTypes []string                   `json:"grantTypes"`
+
+	// Expiry, when set, overrides the corresponding fields of the top-level
+	// expiry config for tokens issued through this connector. Any field left
+	// unset falls back to the global value.
+	Expiry *storage.ConnectorExpiry `json:"expiry"`
 }
 
 // UnmarshalJSON allows Connector to implement the unmarshaler interface to
@@ -667,8 +687,9 @@ func (c *Connector) UnmarshalJSON(b []byte) error {
 		Name string `json:"name"`
 		ID   string `json:"id"`
 
-		Config     json.RawMessage `json:"config"`
-		GrantTypes []string        `json:"grantTypes"`
+		Config     json.RawMessage          `json:"config"`
+		GrantTypes []string                 `json:"grantTypes"`
+		Expiry     *storage.ConnectorExpiry `json:"expiry"`
 	}
 	if err := configUnmarshaller(b, &conn); err != nil {
 		return fmt.Errorf("parse connector: %v", err)
@@ -711,6 +732,7 @@ func (c *Connector) UnmarshalJSON(b []byte) error {
 		ID:         conn.ID,
 		Config:     connConfig,
 		GrantTypes: conn.GrantTypes,
+		Expiry:     conn.Expiry,
 	}
 	return nil
 }
@@ -728,6 +750,7 @@ func ToStorageConnector(c Connector) (storage.Connector, error) {
 		Name:       c.Name,
 		Config:     data,
 		GrantTypes: c.GrantTypes,
+		Expiry:     c.Expiry,
 	}, nil
 }
 

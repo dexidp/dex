@@ -7,6 +7,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/go-ldap/ldap/v3"
 	"github.com/kylelemons/godebug/pretty"
 
 	"github.com/dexidp/dex/connector"
@@ -591,6 +592,25 @@ func TestDefaultPort(t *testing.T) {
 				t.Errorf("got host %q, want %q", conn.Host, tt.want)
 			}
 		})
+	}
+}
+
+func TestGetAttrsIgnoresNameCase(t *testing.T) {
+	c := &ldapConnector{logger: slog.New(slog.DiscardHandler)}
+	entry := *ldap.NewEntry("cn=jane,dc=example,dc=org", map[string][]string{
+		"sAMAccountName": {"jane"},
+	})
+
+	for name, want := range map[string]string{
+		"sAMAccountName": "jane",
+		"samaccountname": "jane",
+		"dn":             "cn=jane,dc=example,dc=org",
+		"DN":             "cn=jane,dc=example,dc=org",
+		"mail":           "",
+	} {
+		if got := c.getAttr(entry, name); got != want {
+			t.Errorf("getAttr(%q) = %q, want %q", name, got, want)
+		}
 	}
 }
 
