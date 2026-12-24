@@ -51,6 +51,8 @@ type Request struct {
 	Audience             []string
 	Resource             []string
 	AuthorizationDetails []string
+	ActorToken           string
+	ActorTokenType       string
 
 	// refresh holds the refresh token the refresh grant looks up while resolving
 	// the connector, so it is fetched and decoded once and reused in Authorize.
@@ -82,6 +84,8 @@ func parseRequest(r *http.Request) (*Request, *oauth2.Error) {
 		Audience:             r.PostForm["audience"],
 		Resource:             r.PostForm["resource"],
 		AuthorizationDetails: r.PostForm["authorization_details"],
+		ActorToken:           r.PostFormValue("actor_token"),
+		ActorTokenType:       r.PostFormValue("actor_token_type"),
 	}
 
 	var oerr *oauth2.Error
@@ -160,6 +164,9 @@ type Handler struct {
 	SupportedGrantTypes []string
 	IDJAG               *IDJAGConfig
 	IDJAGMetrics        *IDJAGMetrics
+	// Delegation enables RFC 8693 delegation on the token-exchange grant for
+	// the listed clients.
+	Delegation []DelegationPolicy
 
 	grants map[string]Grant
 }
@@ -180,7 +187,7 @@ func (h *Handler) Mount(m router.Mux) {
 	h.register(h.SupportedGrantTypes,
 		&clientCredentials{issuer: h.Issuer, logger: h.Logger},
 		&password{issuer: h.Issuer, logger: h.Logger, connectorID: h.PasswordConnector, storage: h.Storage, sessionsEnabled: h.SessionsEnabled, now: h.Now},
-		&tokenExchange{issuer: h.Issuer, logger: h.Logger, idJAG: newIDJAG(h.IDJAG, h.Issuer, h.Sessions, h.IDJAGMetrics, h.Logger)},
+		&tokenExchange{issuer: h.Issuer, storage: h.Storage, logger: h.Logger, idJAG: newIDJAG(h.IDJAG, h.Issuer, h.Sessions, h.IDJAGMetrics, h.Logger), delegation: newDelegationPolicies(h.Delegation), resolveConnector: h.resolveConnector},
 		&authorizationCode{issuer: h.Issuer, storage: h.Storage, connectors: h.Connectors, now: h.Now, logger: h.Logger},
 		&refresh{storage: h.Storage, issuer: h.Issuer, expiry: h.ExpiryPolicy, sessions: h.Sessions, sessionsEnabled: h.SessionsEnabled, now: h.Now, logger: h.Logger},
 		&deviceCode{storage: h.Storage, now: h.Now, logger: h.Logger},
