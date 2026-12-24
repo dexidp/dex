@@ -173,7 +173,7 @@ func (c *conn) CreateAuthRequest(ctx context.Context, a storage.AuthRequest) err
 }
 
 func (c *conn) UpdateAuthRequest(ctx context.Context, id string, updater func(a storage.AuthRequest) (storage.AuthRequest, error)) error {
-	return c.ExecTx(func(tx *trans) error {
+	return c.execTxWithRetry(func(tx *trans) error {
 		r, err := getAuthRequest(ctx, tx, id)
 		if err != nil {
 			return err
@@ -214,7 +214,7 @@ func (c *conn) UpdateAuthRequest(ctx context.Context, id string, updater func(a 
 			r.ID,
 		)
 		if err != nil {
-			return fmt.Errorf("update auth request: %v", err)
+			return fmt.Errorf("update auth request: %w", err)
 		}
 		return nil
 	})
@@ -253,7 +253,7 @@ func getAuthRequest(ctx context.Context, q querier, id string) (a storage.AuthRe
 		if err == sql.ErrNoRows {
 			return a, storage.ErrNotFound
 		}
-		return a, fmt.Errorf("select auth request: %v", err)
+		return a, fmt.Errorf("select auth request: %w", err)
 	}
 	a.AuthTime = fromStoredTime(a.AuthTime)
 	return a, nil
