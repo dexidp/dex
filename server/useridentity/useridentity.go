@@ -54,10 +54,8 @@ func RecordLogin(ctx context.Context, s storage.Storage, logger *slog.Logger, no
 		return fmt.Errorf("failed to look up user identity: %w", err)
 	}
 
-	if !stored.BlockedUntil.IsZero() && now().Before(stored.BlockedUntil) {
-		logger.WarnContext(ctx, "login rejected for locked account",
-			"connector_id", connectorID, "user_id", identity.UserID, "blocked_until", stored.BlockedUntil)
-		return &LockedError{Until: stored.BlockedUntil}
+	if err := checkLock(ctx, logger, now, stored); err != nil {
+		return err
 	}
 
 	if err := s.UpdateUserIdentity(ctx, identity.UserID, connectorID, func(old storage.UserIdentity) (storage.UserIdentity, error) {
@@ -69,4 +67,30 @@ func RecordLogin(ctx context.Context, s storage.Storage, logger *slog.Logger, no
 		return err
 	}
 	return nil
+}
+
+// CheckLock returns a LockedError for a locked account and leaves the stored
+// identity unchanged. It is for grants that issue tokens for a user without a
+// login of their own. A user with no stored identity cannot be locked.
+//
+// Like RecordLogin, call it only when the sessions feature is enabled.
+func CheckLock(ctx context.Context, s storage.Storage, logger *slog.Logger, now func() time.Time, userID, connectorID string) error {
+	stored, err := s.GetUserIdentity(ctx, userID, connectorID)
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		logger.ErrorContext(ctx, "failed to get user identity", "err", err)
+		return fmt.Errorf("failed to look up user identity: %w", err)
+	}
+	return checkLock(ctx, logger, now, stored)
+}
+
+func checkLock(ctx context.Context, logger *slog.Logger, now func() time.Time, stored storage.UserIdentity) error {
+	if stored.BlockedUntil.IsZero() || !now().Before(stored.BlockedUntil) {
+		return nil
+	}
+	logger.WarnContext(ctx, "login rejected for locked account",
+		"connector_id", stored.ConnectorID, "user_id", stored.UserID, "blocked_until", stored.BlockedUntil)
+	return &LockedError{Until: stored.BlockedUntil}
 }
