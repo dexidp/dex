@@ -29,6 +29,9 @@ message Client {
   repeated string grant_types = 13;
   // Where the client starts a login that a SAML provider asked for (OIDC Core 1.0 Section 4).
   string initiate_login_uri = 14;
+  // Scopes added when omitted on /auth (code, implicit, hybrid, and the device
+  // flow's browser step). Token-endpoint grants use their own scope rules.
+  repeated string default_scopes = 15;
 }
 
 // ClientInfo represents an OAuth2 client without sensitive information.
@@ -46,6 +49,9 @@ message ClientInfo {
   string refresh_token_lifetime = 11;
   repeated string grant_types = 12;
   string initiate_login_uri = 13;
+  // Default scopes for /auth (code, implicit, hybrid, and the device flow's
+  // browser step). Token-endpoint grants use their own scope rules.
+  repeated string default_scopes = 14;
 }
 
 // GetClientReq is a request to retrieve client details.
@@ -124,6 +130,10 @@ message UpdateClientReq {
     GrantTypes grant_types = 17;
     // Absent preserves the URI; an empty string clears it.
     optional string initiate_login_uri = 18;
+    // Default scopes for /auth (code, implicit, hybrid, and the device flow's
+    // browser step). Token-endpoint grants use their own scope rules.
+    // Omit to preserve the defaults or pass an empty list to clear them.
+    StringList new_default_scopes = 19;
 }
 
 // UpdateClientResp returns the response from updating a client.

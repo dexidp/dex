@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/dexidp/dex/api/v2"
 	"github.com/dexidp/dex/storage"
 )
@@ -31,6 +34,7 @@ func (d dexAPI) GetClient(ctx context.Context, req *api.GetClientReq) (*api.GetC
 			PostLogoutRedirectUris: c.PostLogoutRedirectURIs,
 			RefreshTokenLifetime:   c.RefreshTokenLifetime,
 			InitiateLoginUri:       c.InitiateLoginURI,
+			DefaultScopes:          c.DefaultScopes,
 		},
 	}, nil
 }
@@ -56,6 +60,9 @@ func (d dexAPI) CreateClient(ctx context.Context, req *api.CreateClientReq) (*ap
 	if err := storage.ValidateInitiateLoginURI(req.Client.InitiateLoginUri); err != nil {
 		return nil, err
 	}
+	if err := storage.ValidateDefaultScopes(req.Client.DefaultScopes); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 
 	c := storage.Client{
 		ID:                     req.Client.Id,
@@ -72,6 +79,7 @@ func (d dexAPI) CreateClient(ctx context.Context, req *api.CreateClientReq) (*ap
 		PostLogoutRedirectURIs: req.Client.PostLogoutRedirectUris,
 		RefreshTokenLifetime:   req.Client.RefreshTokenLifetime,
 		InitiateLoginURI:       req.Client.InitiateLoginUri,
+		DefaultScopes:          req.Client.DefaultScopes,
 	}
 	if err := d.s.CreateClient(ctx, c); err != nil {
 		if err == storage.ErrAlreadyExists {
@@ -98,6 +106,9 @@ func (d dexAPI) UpdateClient(ctx context.Context, req *api.UpdateClientReq) (*ap
 	}
 	if err := storage.ValidateInitiateLoginURI(req.GetInitiateLoginUri()); err != nil {
 		return nil, err
+	}
+	if err := storage.ValidateDefaultScopes(req.GetNewDefaultScopes().GetValues()); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
 	err := d.s.UpdateClient(ctx, req.Id, func(old storage.Client) (storage.Client, error) {
@@ -158,6 +169,9 @@ func (d dexAPI) UpdateClient(ctx context.Context, req *api.UpdateClientReq) (*ap
 		if req.InitiateLoginUri != nil {
 			old.InitiateLoginURI = req.GetInitiateLoginUri()
 		}
+		if req.NewDefaultScopes != nil {
+			old.DefaultScopes = req.NewDefaultScopes.Values
+		}
 		return old, nil
 	})
 	if err != nil {
@@ -205,6 +219,7 @@ func (d dexAPI) ListClients(ctx context.Context, req *api.ListClientReq) (*api.L
 			PostLogoutRedirectUris: client.PostLogoutRedirectURIs,
 			RefreshTokenLifetime:   client.RefreshTokenLifetime,
 			InitiateLoginUri:       client.InitiateLoginURI,
+			DefaultScopes:          client.DefaultScopes,
 		}
 		clients = append(clients, &c)
 	}
