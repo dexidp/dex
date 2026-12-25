@@ -247,10 +247,16 @@ func loadTemplates(c Config, templatesDir, assetVersion string) (*Templates, err
 
 	filenames := []string{}
 	for _, file := range files {
-		if file.IsDir() {
+		filename := path.Join(templatesDir, file.Name())
+		// Stat follows links: in a mounted ConfigMap "..data" links to a directory.
+		info, err := fs.Stat(c.WebFS, filename)
+		if err != nil {
+			return nil, fmt.Errorf("stat template: %v", err)
+		}
+		if info.IsDir() {
 			continue
 		}
-		filenames = append(filenames, path.Join(templatesDir, file.Name()))
+		filenames = append(filenames, filename)
 	}
 	if len(filenames) == 0 {
 		return nil, fmt.Errorf("no files in template dir %q", templatesDir)
