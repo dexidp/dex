@@ -75,6 +75,7 @@ type AuthCodeMutation struct {
 	code_challenge            *string
 	code_challenge_method     *string
 	auth_time                 *time.Time
+	session_id                *string
 	clearedFields             map[string]struct{}
 	done                      bool
 	oldValue                  func(context.Context) (*AuthCode, error)
@@ -845,6 +846,55 @@ func (m *AuthCodeMutation) ResetAuthTime() {
 	delete(m.clearedFields, authcode.FieldAuthTime)
 }
 
+// SetSessionID sets the "session_id" field.
+func (m *AuthCodeMutation) SetSessionID(s string) {
+	m.session_id = &s
+}
+
+// SessionID returns the value of the "session_id" field in the mutation.
+func (m *AuthCodeMutation) SessionID() (r string, exists bool) {
+	v := m.session_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSessionID returns the old "session_id" field's value of the AuthCode entity.
+// If the AuthCode object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AuthCodeMutation) OldSessionID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSessionID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSessionID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSessionID: %w", err)
+	}
+	return oldValue.SessionID, nil
+}
+
+// ClearSessionID clears the value of the "session_id" field.
+func (m *AuthCodeMutation) ClearSessionID() {
+	m.session_id = nil
+	m.clearedFields[authcode.FieldSessionID] = struct{}{}
+}
+
+// SessionIDCleared returns if the "session_id" field was cleared in this mutation.
+func (m *AuthCodeMutation) SessionIDCleared() bool {
+	_, ok := m.clearedFields[authcode.FieldSessionID]
+	return ok
+}
+
+// ResetSessionID resets all changes to the "session_id" field.
+func (m *AuthCodeMutation) ResetSessionID() {
+	m.session_id = nil
+	delete(m.clearedFields, authcode.FieldSessionID)
+}
+
 // Where appends a list predicates to the AuthCodeMutation builder.
 func (m *AuthCodeMutation) Where(ps ...predicate.AuthCode) {
 	m.predicates = append(m.predicates, ps...)
@@ -879,7 +929,7 @@ func (m *AuthCodeMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *AuthCodeMutation) Fields() []string {
-	fields := make([]string, 0, 16)
+	fields := make([]string, 0, 17)
 	if m.client_id != nil {
 		fields = append(fields, authcode.FieldClientID)
 	}
@@ -928,6 +978,9 @@ func (m *AuthCodeMutation) Fields() []string {
 	if m.auth_time != nil {
 		fields = append(fields, authcode.FieldAuthTime)
 	}
+	if m.session_id != nil {
+		fields = append(fields, authcode.FieldSessionID)
+	}
 	return fields
 }
 
@@ -968,6 +1021,8 @@ func (m *AuthCodeMutation) Field(name string) (ent.Value, bool) {
 		return m.CodeChallengeMethod()
 	case authcode.FieldAuthTime:
 		return m.AuthTime()
+	case authcode.FieldSessionID:
+		return m.SessionID()
 	}
 	return nil, false
 }
@@ -1009,6 +1064,8 @@ func (m *AuthCodeMutation) OldField(ctx context.Context, name string) (ent.Value
 		return m.OldCodeChallengeMethod(ctx)
 	case authcode.FieldAuthTime:
 		return m.OldAuthTime(ctx)
+	case authcode.FieldSessionID:
+		return m.OldSessionID(ctx)
 	}
 	return nil, fmt.Errorf("unknown AuthCode field %s", name)
 }
@@ -1130,6 +1187,13 @@ func (m *AuthCodeMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetAuthTime(v)
 		return nil
+	case authcode.FieldSessionID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSessionID(v)
+		return nil
 	}
 	return fmt.Errorf("unknown AuthCode field %s", name)
 }
@@ -1172,6 +1236,9 @@ func (m *AuthCodeMutation) ClearedFields() []string {
 	if m.FieldCleared(authcode.FieldAuthTime) {
 		fields = append(fields, authcode.FieldAuthTime)
 	}
+	if m.FieldCleared(authcode.FieldSessionID) {
+		fields = append(fields, authcode.FieldSessionID)
+	}
 	return fields
 }
 
@@ -1197,6 +1264,9 @@ func (m *AuthCodeMutation) ClearField(name string) error {
 		return nil
 	case authcode.FieldAuthTime:
 		m.ClearAuthTime()
+		return nil
+	case authcode.FieldSessionID:
+		m.ClearSessionID()
 		return nil
 	}
 	return fmt.Errorf("unknown AuthCode nullable field %s", name)
@@ -1253,6 +1323,9 @@ func (m *AuthCodeMutation) ResetField(name string) error {
 		return nil
 	case authcode.FieldAuthTime:
 		m.ResetAuthTime()
+		return nil
+	case authcode.FieldSessionID:
+		m.ResetSessionID()
 		return nil
 	}
 	return fmt.Errorf("unknown AuthCode field %s", name)
@@ -3146,14 +3219,16 @@ type AuthSessionMutation struct {
 	id              *string
 	user_id         *string
 	connector_id    *string
-	nonce           *string
+	secret          *string
 	client_states   *[]byte
+	connector_data  *[]byte
 	created_at      *time.Time
 	last_activity   *time.Time
 	ip_address      *string
 	user_agent      *string
 	absolute_expiry *time.Time
 	idle_expiry     *time.Time
+	logout_state    *[]byte
 	clearedFields   map[string]struct{}
 	done            bool
 	oldValue        func(context.Context) (*AuthSession, error)
@@ -3336,40 +3411,40 @@ func (m *AuthSessionMutation) ResetConnectorID() {
 	m.connector_id = nil
 }
 
-// SetNonce sets the "nonce" field.
-func (m *AuthSessionMutation) SetNonce(s string) {
-	m.nonce = &s
+// SetSecret sets the "secret" field.
+func (m *AuthSessionMutation) SetSecret(s string) {
+	m.secret = &s
 }
 
-// Nonce returns the value of the "nonce" field in the mutation.
-func (m *AuthSessionMutation) Nonce() (r string, exists bool) {
-	v := m.nonce
+// Secret returns the value of the "secret" field in the mutation.
+func (m *AuthSessionMutation) Secret() (r string, exists bool) {
+	v := m.secret
 	if v == nil {
 		return
 	}
 	return *v, true
 }
 
-// OldNonce returns the old "nonce" field's value of the AuthSession entity.
+// OldSecret returns the old "secret" field's value of the AuthSession entity.
 // If the AuthSession object wasn't provided to the builder, the object is fetched from the database.
 // An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *AuthSessionMutation) OldNonce(ctx context.Context) (v string, err error) {
+func (m *AuthSessionMutation) OldSecret(ctx context.Context) (v string, err error) {
 	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldNonce is only allowed on UpdateOne operations")
+		return v, errors.New("OldSecret is only allowed on UpdateOne operations")
 	}
 	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldNonce requires an ID field in the mutation")
+		return v, errors.New("OldSecret requires an ID field in the mutation")
 	}
 	oldValue, err := m.oldValue(ctx)
 	if err != nil {
-		return v, fmt.Errorf("querying old value for OldNonce: %w", err)
+		return v, fmt.Errorf("querying old value for OldSecret: %w", err)
 	}
-	return oldValue.Nonce, nil
+	return oldValue.Secret, nil
 }
 
-// ResetNonce resets all changes to the "nonce" field.
-func (m *AuthSessionMutation) ResetNonce() {
-	m.nonce = nil
+// ResetSecret resets all changes to the "secret" field.
+func (m *AuthSessionMutation) ResetSecret() {
+	m.secret = nil
 }
 
 // SetClientStates sets the "client_states" field.
@@ -3406,6 +3481,55 @@ func (m *AuthSessionMutation) OldClientStates(ctx context.Context) (v []byte, er
 // ResetClientStates resets all changes to the "client_states" field.
 func (m *AuthSessionMutation) ResetClientStates() {
 	m.client_states = nil
+}
+
+// SetConnectorData sets the "connector_data" field.
+func (m *AuthSessionMutation) SetConnectorData(b []byte) {
+	m.connector_data = &b
+}
+
+// ConnectorData returns the value of the "connector_data" field in the mutation.
+func (m *AuthSessionMutation) ConnectorData() (r []byte, exists bool) {
+	v := m.connector_data
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldConnectorData returns the old "connector_data" field's value of the AuthSession entity.
+// If the AuthSession object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AuthSessionMutation) OldConnectorData(ctx context.Context) (v []byte, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldConnectorData is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldConnectorData requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldConnectorData: %w", err)
+	}
+	return oldValue.ConnectorData, nil
+}
+
+// ClearConnectorData clears the value of the "connector_data" field.
+func (m *AuthSessionMutation) ClearConnectorData() {
+	m.connector_data = nil
+	m.clearedFields[authsession.FieldConnectorData] = struct{}{}
+}
+
+// ConnectorDataCleared returns if the "connector_data" field was cleared in this mutation.
+func (m *AuthSessionMutation) ConnectorDataCleared() bool {
+	_, ok := m.clearedFields[authsession.FieldConnectorData]
+	return ok
+}
+
+// ResetConnectorData resets all changes to the "connector_data" field.
+func (m *AuthSessionMutation) ResetConnectorData() {
+	m.connector_data = nil
+	delete(m.clearedFields, authsession.FieldConnectorData)
 }
 
 // SetCreatedAt sets the "created_at" field.
@@ -3624,6 +3748,55 @@ func (m *AuthSessionMutation) ResetIdleExpiry() {
 	m.idle_expiry = nil
 }
 
+// SetLogoutState sets the "logout_state" field.
+func (m *AuthSessionMutation) SetLogoutState(b []byte) {
+	m.logout_state = &b
+}
+
+// LogoutState returns the value of the "logout_state" field in the mutation.
+func (m *AuthSessionMutation) LogoutState() (r []byte, exists bool) {
+	v := m.logout_state
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLogoutState returns the old "logout_state" field's value of the AuthSession entity.
+// If the AuthSession object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AuthSessionMutation) OldLogoutState(ctx context.Context) (v []byte, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLogoutState is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLogoutState requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLogoutState: %w", err)
+	}
+	return oldValue.LogoutState, nil
+}
+
+// ClearLogoutState clears the value of the "logout_state" field.
+func (m *AuthSessionMutation) ClearLogoutState() {
+	m.logout_state = nil
+	m.clearedFields[authsession.FieldLogoutState] = struct{}{}
+}
+
+// LogoutStateCleared returns if the "logout_state" field was cleared in this mutation.
+func (m *AuthSessionMutation) LogoutStateCleared() bool {
+	_, ok := m.clearedFields[authsession.FieldLogoutState]
+	return ok
+}
+
+// ResetLogoutState resets all changes to the "logout_state" field.
+func (m *AuthSessionMutation) ResetLogoutState() {
+	m.logout_state = nil
+	delete(m.clearedFields, authsession.FieldLogoutState)
+}
+
 // Where appends a list predicates to the AuthSessionMutation builder.
 func (m *AuthSessionMutation) Where(ps ...predicate.AuthSession) {
 	m.predicates = append(m.predicates, ps...)
@@ -3658,18 +3831,21 @@ func (m *AuthSessionMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *AuthSessionMutation) Fields() []string {
-	fields := make([]string, 0, 10)
+	fields := make([]string, 0, 12)
 	if m.user_id != nil {
 		fields = append(fields, authsession.FieldUserID)
 	}
 	if m.connector_id != nil {
 		fields = append(fields, authsession.FieldConnectorID)
 	}
-	if m.nonce != nil {
-		fields = append(fields, authsession.FieldNonce)
+	if m.secret != nil {
+		fields = append(fields, authsession.FieldSecret)
 	}
 	if m.client_states != nil {
 		fields = append(fields, authsession.FieldClientStates)
+	}
+	if m.connector_data != nil {
+		fields = append(fields, authsession.FieldConnectorData)
 	}
 	if m.created_at != nil {
 		fields = append(fields, authsession.FieldCreatedAt)
@@ -3689,6 +3865,9 @@ func (m *AuthSessionMutation) Fields() []string {
 	if m.idle_expiry != nil {
 		fields = append(fields, authsession.FieldIdleExpiry)
 	}
+	if m.logout_state != nil {
+		fields = append(fields, authsession.FieldLogoutState)
+	}
 	return fields
 }
 
@@ -3701,10 +3880,12 @@ func (m *AuthSessionMutation) Field(name string) (ent.Value, bool) {
 		return m.UserID()
 	case authsession.FieldConnectorID:
 		return m.ConnectorID()
-	case authsession.FieldNonce:
-		return m.Nonce()
+	case authsession.FieldSecret:
+		return m.Secret()
 	case authsession.FieldClientStates:
 		return m.ClientStates()
+	case authsession.FieldConnectorData:
+		return m.ConnectorData()
 	case authsession.FieldCreatedAt:
 		return m.CreatedAt()
 	case authsession.FieldLastActivity:
@@ -3717,6 +3898,8 @@ func (m *AuthSessionMutation) Field(name string) (ent.Value, bool) {
 		return m.AbsoluteExpiry()
 	case authsession.FieldIdleExpiry:
 		return m.IdleExpiry()
+	case authsession.FieldLogoutState:
+		return m.LogoutState()
 	}
 	return nil, false
 }
@@ -3730,10 +3913,12 @@ func (m *AuthSessionMutation) OldField(ctx context.Context, name string) (ent.Va
 		return m.OldUserID(ctx)
 	case authsession.FieldConnectorID:
 		return m.OldConnectorID(ctx)
-	case authsession.FieldNonce:
-		return m.OldNonce(ctx)
+	case authsession.FieldSecret:
+		return m.OldSecret(ctx)
 	case authsession.FieldClientStates:
 		return m.OldClientStates(ctx)
+	case authsession.FieldConnectorData:
+		return m.OldConnectorData(ctx)
 	case authsession.FieldCreatedAt:
 		return m.OldCreatedAt(ctx)
 	case authsession.FieldLastActivity:
@@ -3746,6 +3931,8 @@ func (m *AuthSessionMutation) OldField(ctx context.Context, name string) (ent.Va
 		return m.OldAbsoluteExpiry(ctx)
 	case authsession.FieldIdleExpiry:
 		return m.OldIdleExpiry(ctx)
+	case authsession.FieldLogoutState:
+		return m.OldLogoutState(ctx)
 	}
 	return nil, fmt.Errorf("unknown AuthSession field %s", name)
 }
@@ -3769,12 +3956,12 @@ func (m *AuthSessionMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetConnectorID(v)
 		return nil
-	case authsession.FieldNonce:
+	case authsession.FieldSecret:
 		v, ok := value.(string)
 		if !ok {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
-		m.SetNonce(v)
+		m.SetSecret(v)
 		return nil
 	case authsession.FieldClientStates:
 		v, ok := value.([]byte)
@@ -3782,6 +3969,13 @@ func (m *AuthSessionMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetClientStates(v)
+		return nil
+	case authsession.FieldConnectorData:
+		v, ok := value.([]byte)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetConnectorData(v)
 		return nil
 	case authsession.FieldCreatedAt:
 		v, ok := value.(time.Time)
@@ -3825,6 +4019,13 @@ func (m *AuthSessionMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetIdleExpiry(v)
 		return nil
+	case authsession.FieldLogoutState:
+		v, ok := value.([]byte)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLogoutState(v)
+		return nil
 	}
 	return fmt.Errorf("unknown AuthSession field %s", name)
 }
@@ -3854,7 +4055,14 @@ func (m *AuthSessionMutation) AddField(name string, value ent.Value) error {
 // ClearedFields returns all nullable fields that were cleared during this
 // mutation.
 func (m *AuthSessionMutation) ClearedFields() []string {
-	return nil
+	var fields []string
+	if m.FieldCleared(authsession.FieldConnectorData) {
+		fields = append(fields, authsession.FieldConnectorData)
+	}
+	if m.FieldCleared(authsession.FieldLogoutState) {
+		fields = append(fields, authsession.FieldLogoutState)
+	}
+	return fields
 }
 
 // FieldCleared returns a boolean indicating if a field with the given name was
@@ -3867,6 +4075,14 @@ func (m *AuthSessionMutation) FieldCleared(name string) bool {
 // ClearField clears the value of the field with the given name. It returns an
 // error if the field is not defined in the schema.
 func (m *AuthSessionMutation) ClearField(name string) error {
+	switch name {
+	case authsession.FieldConnectorData:
+		m.ClearConnectorData()
+		return nil
+	case authsession.FieldLogoutState:
+		m.ClearLogoutState()
+		return nil
+	}
 	return fmt.Errorf("unknown AuthSession nullable field %s", name)
 }
 
@@ -3880,11 +4096,14 @@ func (m *AuthSessionMutation) ResetField(name string) error {
 	case authsession.FieldConnectorID:
 		m.ResetConnectorID()
 		return nil
-	case authsession.FieldNonce:
-		m.ResetNonce()
+	case authsession.FieldSecret:
+		m.ResetSecret()
 		return nil
 	case authsession.FieldClientStates:
 		m.ResetClientStates()
+		return nil
+	case authsession.FieldConnectorData:
+		m.ResetConnectorData()
 		return nil
 	case authsession.FieldCreatedAt:
 		m.ResetCreatedAt()
@@ -3903,6 +4122,9 @@ func (m *AuthSessionMutation) ResetField(name string) error {
 		return nil
 	case authsession.FieldIdleExpiry:
 		m.ResetIdleExpiry()
+		return nil
+	case authsession.FieldLogoutState:
+		m.ResetLogoutState()
 		return nil
 	}
 	return fmt.Errorf("unknown AuthSession field %s", name)
@@ -3968,6 +4190,7 @@ type ConnectorMutation struct {
 	_config           *[]byte
 	grant_types       *[]string
 	appendgrant_types []string
+	expiry            **storage.ConnectorExpiry
 	clearedFields     map[string]struct{}
 	done              bool
 	oldValue          func(context.Context) (*Connector, error)
@@ -4287,6 +4510,55 @@ func (m *ConnectorMutation) ResetGrantTypes() {
 	delete(m.clearedFields, connector.FieldGrantTypes)
 }
 
+// SetExpiry sets the "expiry" field.
+func (m *ConnectorMutation) SetExpiry(se *storage.ConnectorExpiry) {
+	m.expiry = &se
+}
+
+// Expiry returns the value of the "expiry" field in the mutation.
+func (m *ConnectorMutation) Expiry() (r *storage.ConnectorExpiry, exists bool) {
+	v := m.expiry
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldExpiry returns the old "expiry" field's value of the Connector entity.
+// If the Connector object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConnectorMutation) OldExpiry(ctx context.Context) (v *storage.ConnectorExpiry, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldExpiry is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldExpiry requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldExpiry: %w", err)
+	}
+	return oldValue.Expiry, nil
+}
+
+// ClearExpiry clears the value of the "expiry" field.
+func (m *ConnectorMutation) ClearExpiry() {
+	m.expiry = nil
+	m.clearedFields[connector.FieldExpiry] = struct{}{}
+}
+
+// ExpiryCleared returns if the "expiry" field was cleared in this mutation.
+func (m *ConnectorMutation) ExpiryCleared() bool {
+	_, ok := m.clearedFields[connector.FieldExpiry]
+	return ok
+}
+
+// ResetExpiry resets all changes to the "expiry" field.
+func (m *ConnectorMutation) ResetExpiry() {
+	m.expiry = nil
+	delete(m.clearedFields, connector.FieldExpiry)
+}
+
 // Where appends a list predicates to the ConnectorMutation builder.
 func (m *ConnectorMutation) Where(ps ...predicate.Connector) {
 	m.predicates = append(m.predicates, ps...)
@@ -4321,7 +4593,7 @@ func (m *ConnectorMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *ConnectorMutation) Fields() []string {
-	fields := make([]string, 0, 5)
+	fields := make([]string, 0, 6)
 	if m._type != nil {
 		fields = append(fields, connector.FieldType)
 	}
@@ -4336,6 +4608,9 @@ func (m *ConnectorMutation) Fields() []string {
 	}
 	if m.grant_types != nil {
 		fields = append(fields, connector.FieldGrantTypes)
+	}
+	if m.expiry != nil {
+		fields = append(fields, connector.FieldExpiry)
 	}
 	return fields
 }
@@ -4355,6 +4630,8 @@ func (m *ConnectorMutation) Field(name string) (ent.Value, bool) {
 		return m.Config()
 	case connector.FieldGrantTypes:
 		return m.GrantTypes()
+	case connector.FieldExpiry:
+		return m.Expiry()
 	}
 	return nil, false
 }
@@ -4374,6 +4651,8 @@ func (m *ConnectorMutation) OldField(ctx context.Context, name string) (ent.Valu
 		return m.OldConfig(ctx)
 	case connector.FieldGrantTypes:
 		return m.OldGrantTypes(ctx)
+	case connector.FieldExpiry:
+		return m.OldExpiry(ctx)
 	}
 	return nil, fmt.Errorf("unknown Connector field %s", name)
 }
@@ -4418,6 +4697,13 @@ func (m *ConnectorMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetGrantTypes(v)
 		return nil
+	case connector.FieldExpiry:
+		v, ok := value.(*storage.ConnectorExpiry)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetExpiry(v)
+		return nil
 	}
 	return fmt.Errorf("unknown Connector field %s", name)
 }
@@ -4451,6 +4737,9 @@ func (m *ConnectorMutation) ClearedFields() []string {
 	if m.FieldCleared(connector.FieldGrantTypes) {
 		fields = append(fields, connector.FieldGrantTypes)
 	}
+	if m.FieldCleared(connector.FieldExpiry) {
+		fields = append(fields, connector.FieldExpiry)
+	}
 	return fields
 }
 
@@ -4467,6 +4756,9 @@ func (m *ConnectorMutation) ClearField(name string) error {
 	switch name {
 	case connector.FieldGrantTypes:
 		m.ClearGrantTypes()
+		return nil
+	case connector.FieldExpiry:
+		m.ClearExpiry()
 		return nil
 	}
 	return fmt.Errorf("unknown Connector nullable field %s", name)
@@ -4490,6 +4782,9 @@ func (m *ConnectorMutation) ResetField(name string) error {
 		return nil
 	case connector.FieldGrantTypes:
 		m.ResetGrantTypes()
+		return nil
+	case connector.FieldExpiry:
+		m.ResetExpiry()
 		return nil
 	}
 	return fmt.Errorf("unknown Connector field %s", name)
@@ -6466,12 +6761,16 @@ type OAuth2ClientMutation struct {
 	logo_url                        *string
 	allowed_connectors              *[]string
 	appendallowed_connectors        []string
+	grant_types                     *[]string
+	appendgrant_types               []string
 	mfa_chain                       *[]string
 	appendmfa_chain                 []string
 	post_logout_redirect_uris       *[]string
 	appendpost_logout_redirect_uris []string
 	sso_shared_with                 *[]string
 	appendsso_shared_with           []string
+	backchannel_logout_uri          *string
+	refresh_token_lifetime          *string
 	client_credentials_claims       **storage.ClientCredentialsClaims
 	clearedFields                   map[string]struct{}
 	done                            bool
@@ -6922,6 +7221,71 @@ func (m *OAuth2ClientMutation) ResetAllowedConnectors() {
 	delete(m.clearedFields, oauth2client.FieldAllowedConnectors)
 }
 
+// SetGrantTypes sets the "grant_types" field.
+func (m *OAuth2ClientMutation) SetGrantTypes(s []string) {
+	m.grant_types = &s
+	m.appendgrant_types = nil
+}
+
+// GrantTypes returns the value of the "grant_types" field in the mutation.
+func (m *OAuth2ClientMutation) GrantTypes() (r []string, exists bool) {
+	v := m.grant_types
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldGrantTypes returns the old "grant_types" field's value of the OAuth2Client entity.
+// If the OAuth2Client object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *OAuth2ClientMutation) OldGrantTypes(ctx context.Context) (v []string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldGrantTypes is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldGrantTypes requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldGrantTypes: %w", err)
+	}
+	return oldValue.GrantTypes, nil
+}
+
+// AppendGrantTypes adds s to the "grant_types" field.
+func (m *OAuth2ClientMutation) AppendGrantTypes(s []string) {
+	m.appendgrant_types = append(m.appendgrant_types, s...)
+}
+
+// AppendedGrantTypes returns the list of values that were appended to the "grant_types" field in this mutation.
+func (m *OAuth2ClientMutation) AppendedGrantTypes() ([]string, bool) {
+	if len(m.appendgrant_types) == 0 {
+		return nil, false
+	}
+	return m.appendgrant_types, true
+}
+
+// ClearGrantTypes clears the value of the "grant_types" field.
+func (m *OAuth2ClientMutation) ClearGrantTypes() {
+	m.grant_types = nil
+	m.appendgrant_types = nil
+	m.clearedFields[oauth2client.FieldGrantTypes] = struct{}{}
+}
+
+// GrantTypesCleared returns if the "grant_types" field was cleared in this mutation.
+func (m *OAuth2ClientMutation) GrantTypesCleared() bool {
+	_, ok := m.clearedFields[oauth2client.FieldGrantTypes]
+	return ok
+}
+
+// ResetGrantTypes resets all changes to the "grant_types" field.
+func (m *OAuth2ClientMutation) ResetGrantTypes() {
+	m.grant_types = nil
+	m.appendgrant_types = nil
+	delete(m.clearedFields, oauth2client.FieldGrantTypes)
+}
+
 // SetMfaChain sets the "mfa_chain" field.
 func (m *OAuth2ClientMutation) SetMfaChain(s []string) {
 	m.mfa_chain = &s
@@ -7117,6 +7481,104 @@ func (m *OAuth2ClientMutation) ResetSSOSharedWith() {
 	delete(m.clearedFields, oauth2client.FieldSSOSharedWith)
 }
 
+// SetBackchannelLogoutURI sets the "backchannel_logout_uri" field.
+func (m *OAuth2ClientMutation) SetBackchannelLogoutURI(s string) {
+	m.backchannel_logout_uri = &s
+}
+
+// BackchannelLogoutURI returns the value of the "backchannel_logout_uri" field in the mutation.
+func (m *OAuth2ClientMutation) BackchannelLogoutURI() (r string, exists bool) {
+	v := m.backchannel_logout_uri
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBackchannelLogoutURI returns the old "backchannel_logout_uri" field's value of the OAuth2Client entity.
+// If the OAuth2Client object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *OAuth2ClientMutation) OldBackchannelLogoutURI(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBackchannelLogoutURI is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBackchannelLogoutURI requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBackchannelLogoutURI: %w", err)
+	}
+	return oldValue.BackchannelLogoutURI, nil
+}
+
+// ClearBackchannelLogoutURI clears the value of the "backchannel_logout_uri" field.
+func (m *OAuth2ClientMutation) ClearBackchannelLogoutURI() {
+	m.backchannel_logout_uri = nil
+	m.clearedFields[oauth2client.FieldBackchannelLogoutURI] = struct{}{}
+}
+
+// BackchannelLogoutURICleared returns if the "backchannel_logout_uri" field was cleared in this mutation.
+func (m *OAuth2ClientMutation) BackchannelLogoutURICleared() bool {
+	_, ok := m.clearedFields[oauth2client.FieldBackchannelLogoutURI]
+	return ok
+}
+
+// ResetBackchannelLogoutURI resets all changes to the "backchannel_logout_uri" field.
+func (m *OAuth2ClientMutation) ResetBackchannelLogoutURI() {
+	m.backchannel_logout_uri = nil
+	delete(m.clearedFields, oauth2client.FieldBackchannelLogoutURI)
+}
+
+// SetRefreshTokenLifetime sets the "refresh_token_lifetime" field.
+func (m *OAuth2ClientMutation) SetRefreshTokenLifetime(s string) {
+	m.refresh_token_lifetime = &s
+}
+
+// RefreshTokenLifetime returns the value of the "refresh_token_lifetime" field in the mutation.
+func (m *OAuth2ClientMutation) RefreshTokenLifetime() (r string, exists bool) {
+	v := m.refresh_token_lifetime
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRefreshTokenLifetime returns the old "refresh_token_lifetime" field's value of the OAuth2Client entity.
+// If the OAuth2Client object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *OAuth2ClientMutation) OldRefreshTokenLifetime(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRefreshTokenLifetime is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRefreshTokenLifetime requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRefreshTokenLifetime: %w", err)
+	}
+	return oldValue.RefreshTokenLifetime, nil
+}
+
+// ClearRefreshTokenLifetime clears the value of the "refresh_token_lifetime" field.
+func (m *OAuth2ClientMutation) ClearRefreshTokenLifetime() {
+	m.refresh_token_lifetime = nil
+	m.clearedFields[oauth2client.FieldRefreshTokenLifetime] = struct{}{}
+}
+
+// RefreshTokenLifetimeCleared returns if the "refresh_token_lifetime" field was cleared in this mutation.
+func (m *OAuth2ClientMutation) RefreshTokenLifetimeCleared() bool {
+	_, ok := m.clearedFields[oauth2client.FieldRefreshTokenLifetime]
+	return ok
+}
+
+// ResetRefreshTokenLifetime resets all changes to the "refresh_token_lifetime" field.
+func (m *OAuth2ClientMutation) ResetRefreshTokenLifetime() {
+	m.refresh_token_lifetime = nil
+	delete(m.clearedFields, oauth2client.FieldRefreshTokenLifetime)
+}
+
 // SetClientCredentialsClaims sets the "client_credentials_claims" field.
 func (m *OAuth2ClientMutation) SetClientCredentialsClaims(scc *storage.ClientCredentialsClaims) {
 	m.client_credentials_claims = &scc
@@ -7200,7 +7662,7 @@ func (m *OAuth2ClientMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *OAuth2ClientMutation) Fields() []string {
-	fields := make([]string, 0, 11)
+	fields := make([]string, 0, 14)
 	if m.secret != nil {
 		fields = append(fields, oauth2client.FieldSecret)
 	}
@@ -7222,6 +7684,9 @@ func (m *OAuth2ClientMutation) Fields() []string {
 	if m.allowed_connectors != nil {
 		fields = append(fields, oauth2client.FieldAllowedConnectors)
 	}
+	if m.grant_types != nil {
+		fields = append(fields, oauth2client.FieldGrantTypes)
+	}
 	if m.mfa_chain != nil {
 		fields = append(fields, oauth2client.FieldMfaChain)
 	}
@@ -7230,6 +7695,12 @@ func (m *OAuth2ClientMutation) Fields() []string {
 	}
 	if m.sso_shared_with != nil {
 		fields = append(fields, oauth2client.FieldSSOSharedWith)
+	}
+	if m.backchannel_logout_uri != nil {
+		fields = append(fields, oauth2client.FieldBackchannelLogoutURI)
+	}
+	if m.refresh_token_lifetime != nil {
+		fields = append(fields, oauth2client.FieldRefreshTokenLifetime)
 	}
 	if m.client_credentials_claims != nil {
 		fields = append(fields, oauth2client.FieldClientCredentialsClaims)
@@ -7256,12 +7727,18 @@ func (m *OAuth2ClientMutation) Field(name string) (ent.Value, bool) {
 		return m.LogoURL()
 	case oauth2client.FieldAllowedConnectors:
 		return m.AllowedConnectors()
+	case oauth2client.FieldGrantTypes:
+		return m.GrantTypes()
 	case oauth2client.FieldMfaChain:
 		return m.MfaChain()
 	case oauth2client.FieldPostLogoutRedirectUris:
 		return m.PostLogoutRedirectUris()
 	case oauth2client.FieldSSOSharedWith:
 		return m.SSOSharedWith()
+	case oauth2client.FieldBackchannelLogoutURI:
+		return m.BackchannelLogoutURI()
+	case oauth2client.FieldRefreshTokenLifetime:
+		return m.RefreshTokenLifetime()
 	case oauth2client.FieldClientCredentialsClaims:
 		return m.ClientCredentialsClaims()
 	}
@@ -7287,12 +7764,18 @@ func (m *OAuth2ClientMutation) OldField(ctx context.Context, name string) (ent.V
 		return m.OldLogoURL(ctx)
 	case oauth2client.FieldAllowedConnectors:
 		return m.OldAllowedConnectors(ctx)
+	case oauth2client.FieldGrantTypes:
+		return m.OldGrantTypes(ctx)
 	case oauth2client.FieldMfaChain:
 		return m.OldMfaChain(ctx)
 	case oauth2client.FieldPostLogoutRedirectUris:
 		return m.OldPostLogoutRedirectUris(ctx)
 	case oauth2client.FieldSSOSharedWith:
 		return m.OldSSOSharedWith(ctx)
+	case oauth2client.FieldBackchannelLogoutURI:
+		return m.OldBackchannelLogoutURI(ctx)
+	case oauth2client.FieldRefreshTokenLifetime:
+		return m.OldRefreshTokenLifetime(ctx)
 	case oauth2client.FieldClientCredentialsClaims:
 		return m.OldClientCredentialsClaims(ctx)
 	}
@@ -7353,6 +7836,13 @@ func (m *OAuth2ClientMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetAllowedConnectors(v)
 		return nil
+	case oauth2client.FieldGrantTypes:
+		v, ok := value.([]string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetGrantTypes(v)
+		return nil
 	case oauth2client.FieldMfaChain:
 		v, ok := value.([]string)
 		if !ok {
@@ -7373,6 +7863,20 @@ func (m *OAuth2ClientMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetSSOSharedWith(v)
+		return nil
+	case oauth2client.FieldBackchannelLogoutURI:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBackchannelLogoutURI(v)
+		return nil
+	case oauth2client.FieldRefreshTokenLifetime:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRefreshTokenLifetime(v)
 		return nil
 	case oauth2client.FieldClientCredentialsClaims:
 		v, ok := value.(*storage.ClientCredentialsClaims)
@@ -7420,6 +7924,9 @@ func (m *OAuth2ClientMutation) ClearedFields() []string {
 	if m.FieldCleared(oauth2client.FieldAllowedConnectors) {
 		fields = append(fields, oauth2client.FieldAllowedConnectors)
 	}
+	if m.FieldCleared(oauth2client.FieldGrantTypes) {
+		fields = append(fields, oauth2client.FieldGrantTypes)
+	}
 	if m.FieldCleared(oauth2client.FieldMfaChain) {
 		fields = append(fields, oauth2client.FieldMfaChain)
 	}
@@ -7428,6 +7935,12 @@ func (m *OAuth2ClientMutation) ClearedFields() []string {
 	}
 	if m.FieldCleared(oauth2client.FieldSSOSharedWith) {
 		fields = append(fields, oauth2client.FieldSSOSharedWith)
+	}
+	if m.FieldCleared(oauth2client.FieldBackchannelLogoutURI) {
+		fields = append(fields, oauth2client.FieldBackchannelLogoutURI)
+	}
+	if m.FieldCleared(oauth2client.FieldRefreshTokenLifetime) {
+		fields = append(fields, oauth2client.FieldRefreshTokenLifetime)
 	}
 	if m.FieldCleared(oauth2client.FieldClientCredentialsClaims) {
 		fields = append(fields, oauth2client.FieldClientCredentialsClaims)
@@ -7455,6 +7968,9 @@ func (m *OAuth2ClientMutation) ClearField(name string) error {
 	case oauth2client.FieldAllowedConnectors:
 		m.ClearAllowedConnectors()
 		return nil
+	case oauth2client.FieldGrantTypes:
+		m.ClearGrantTypes()
+		return nil
 	case oauth2client.FieldMfaChain:
 		m.ClearMfaChain()
 		return nil
@@ -7463,6 +7979,12 @@ func (m *OAuth2ClientMutation) ClearField(name string) error {
 		return nil
 	case oauth2client.FieldSSOSharedWith:
 		m.ClearSSOSharedWith()
+		return nil
+	case oauth2client.FieldBackchannelLogoutURI:
+		m.ClearBackchannelLogoutURI()
+		return nil
+	case oauth2client.FieldRefreshTokenLifetime:
+		m.ClearRefreshTokenLifetime()
 		return nil
 	case oauth2client.FieldClientCredentialsClaims:
 		m.ClearClientCredentialsClaims()
@@ -7496,6 +8018,9 @@ func (m *OAuth2ClientMutation) ResetField(name string) error {
 	case oauth2client.FieldAllowedConnectors:
 		m.ResetAllowedConnectors()
 		return nil
+	case oauth2client.FieldGrantTypes:
+		m.ResetGrantTypes()
+		return nil
 	case oauth2client.FieldMfaChain:
 		m.ResetMfaChain()
 		return nil
@@ -7504,6 +8029,12 @@ func (m *OAuth2ClientMutation) ResetField(name string) error {
 		return nil
 	case oauth2client.FieldSSOSharedWith:
 		m.ResetSSOSharedWith()
+		return nil
+	case oauth2client.FieldBackchannelLogoutURI:
+		m.ResetBackchannelLogoutURI()
+		return nil
+	case oauth2client.FieldRefreshTokenLifetime:
+		m.ResetRefreshTokenLifetime()
 		return nil
 	case oauth2client.FieldClientCredentialsClaims:
 		m.ResetClientCredentialsClaims()
@@ -8859,6 +9390,7 @@ type RefreshTokenMutation struct {
 	connector_data            *[]byte
 	token                     *string
 	obsolete_token            *string
+	rotation                  **storage.RefreshRotation
 	created_at                *time.Time
 	last_used                 *time.Time
 	clearedFields             map[string]struct{}
@@ -9510,6 +10042,55 @@ func (m *RefreshTokenMutation) ResetObsoleteToken() {
 	m.obsolete_token = nil
 }
 
+// SetRotation sets the "rotation" field.
+func (m *RefreshTokenMutation) SetRotation(sr *storage.RefreshRotation) {
+	m.rotation = &sr
+}
+
+// Rotation returns the value of the "rotation" field in the mutation.
+func (m *RefreshTokenMutation) Rotation() (r *storage.RefreshRotation, exists bool) {
+	v := m.rotation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRotation returns the old "rotation" field's value of the RefreshToken entity.
+// If the RefreshToken object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RefreshTokenMutation) OldRotation(ctx context.Context) (v *storage.RefreshRotation, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRotation is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRotation requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRotation: %w", err)
+	}
+	return oldValue.Rotation, nil
+}
+
+// ClearRotation clears the value of the "rotation" field.
+func (m *RefreshTokenMutation) ClearRotation() {
+	m.rotation = nil
+	m.clearedFields[refreshtoken.FieldRotation] = struct{}{}
+}
+
+// RotationCleared returns if the "rotation" field was cleared in this mutation.
+func (m *RefreshTokenMutation) RotationCleared() bool {
+	_, ok := m.clearedFields[refreshtoken.FieldRotation]
+	return ok
+}
+
+// ResetRotation resets all changes to the "rotation" field.
+func (m *RefreshTokenMutation) ResetRotation() {
+	m.rotation = nil
+	delete(m.clearedFields, refreshtoken.FieldRotation)
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (m *RefreshTokenMutation) SetCreatedAt(t time.Time) {
 	m.created_at = &t
@@ -9616,7 +10197,7 @@ func (m *RefreshTokenMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *RefreshTokenMutation) Fields() []string {
-	fields := make([]string, 0, 15)
+	fields := make([]string, 0, 16)
 	if m.client_id != nil {
 		fields = append(fields, refreshtoken.FieldClientID)
 	}
@@ -9655,6 +10236,9 @@ func (m *RefreshTokenMutation) Fields() []string {
 	}
 	if m.obsolete_token != nil {
 		fields = append(fields, refreshtoken.FieldObsoleteToken)
+	}
+	if m.rotation != nil {
+		fields = append(fields, refreshtoken.FieldRotation)
 	}
 	if m.created_at != nil {
 		fields = append(fields, refreshtoken.FieldCreatedAt)
@@ -9696,6 +10280,8 @@ func (m *RefreshTokenMutation) Field(name string) (ent.Value, bool) {
 		return m.Token()
 	case refreshtoken.FieldObsoleteToken:
 		return m.ObsoleteToken()
+	case refreshtoken.FieldRotation:
+		return m.Rotation()
 	case refreshtoken.FieldCreatedAt:
 		return m.CreatedAt()
 	case refreshtoken.FieldLastUsed:
@@ -9735,6 +10321,8 @@ func (m *RefreshTokenMutation) OldField(ctx context.Context, name string) (ent.V
 		return m.OldToken(ctx)
 	case refreshtoken.FieldObsoleteToken:
 		return m.OldObsoleteToken(ctx)
+	case refreshtoken.FieldRotation:
+		return m.OldRotation(ctx)
 	case refreshtoken.FieldCreatedAt:
 		return m.OldCreatedAt(ctx)
 	case refreshtoken.FieldLastUsed:
@@ -9839,6 +10427,13 @@ func (m *RefreshTokenMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetObsoleteToken(v)
 		return nil
+	case refreshtoken.FieldRotation:
+		v, ok := value.(*storage.RefreshRotation)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRotation(v)
+		return nil
 	case refreshtoken.FieldCreatedAt:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -9892,6 +10487,9 @@ func (m *RefreshTokenMutation) ClearedFields() []string {
 	if m.FieldCleared(refreshtoken.FieldConnectorData) {
 		fields = append(fields, refreshtoken.FieldConnectorData)
 	}
+	if m.FieldCleared(refreshtoken.FieldRotation) {
+		fields = append(fields, refreshtoken.FieldRotation)
+	}
 	return fields
 }
 
@@ -9914,6 +10512,9 @@ func (m *RefreshTokenMutation) ClearField(name string) error {
 		return nil
 	case refreshtoken.FieldConnectorData:
 		m.ClearConnectorData()
+		return nil
+	case refreshtoken.FieldRotation:
+		m.ClearRotation()
 		return nil
 	}
 	return fmt.Errorf("unknown RefreshToken nullable field %s", name)
@@ -9961,6 +10562,9 @@ func (m *RefreshTokenMutation) ResetField(name string) error {
 		return nil
 	case refreshtoken.FieldObsoleteToken:
 		m.ResetObsoleteToken()
+		return nil
+	case refreshtoken.FieldRotation:
+		m.ResetRotation()
 		return nil
 	case refreshtoken.FieldCreatedAt:
 		m.ResetCreatedAt()
@@ -10705,9 +11309,22 @@ func (m *UserIdentityMutation) OldBlockedUntil(ctx context.Context) (v time.Time
 	return oldValue.BlockedUntil, nil
 }
 
+// ClearBlockedUntil clears the value of the "blocked_until" field.
+func (m *UserIdentityMutation) ClearBlockedUntil() {
+	m.blocked_until = nil
+	m.clearedFields[useridentity.FieldBlockedUntil] = struct{}{}
+}
+
+// BlockedUntilCleared returns if the "blocked_until" field was cleared in this mutation.
+func (m *UserIdentityMutation) BlockedUntilCleared() bool {
+	_, ok := m.clearedFields[useridentity.FieldBlockedUntil]
+	return ok
+}
+
 // ResetBlockedUntil resets all changes to the "blocked_until" field.
 func (m *UserIdentityMutation) ResetBlockedUntil() {
 	m.blocked_until = nil
+	delete(m.clearedFields, useridentity.FieldBlockedUntil)
 }
 
 // Where appends a list predicates to the UserIdentityMutation builder.
@@ -11006,6 +11623,9 @@ func (m *UserIdentityMutation) ClearedFields() []string {
 	if m.FieldCleared(useridentity.FieldWebauthnCredentials) {
 		fields = append(fields, useridentity.FieldWebauthnCredentials)
 	}
+	if m.FieldCleared(useridentity.FieldBlockedUntil) {
+		fields = append(fields, useridentity.FieldBlockedUntil)
+	}
 	return fields
 }
 
@@ -11028,6 +11648,9 @@ func (m *UserIdentityMutation) ClearField(name string) error {
 		return nil
 	case useridentity.FieldWebauthnCredentials:
 		m.ClearWebauthnCredentials()
+		return nil
+	case useridentity.FieldBlockedUntil:
+		m.ClearBlockedUntil()
 		return nil
 	}
 	return fmt.Errorf("unknown UserIdentity nullable field %s", name)

@@ -12,6 +12,7 @@ import (
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/dialect/sql/sqljson"
 	"entgo.io/ent/schema/field"
+	"github.com/dexidp/dex/storage"
 	"github.com/dexidp/dex/storage/ent/db/predicate"
 	"github.com/dexidp/dex/storage/ent/db/refreshtoken"
 )
@@ -217,6 +218,18 @@ func (_u *RefreshTokenUpdate) SetNillableObsoleteToken(v *string) *RefreshTokenU
 	return _u
 }
 
+// SetRotation sets the "rotation" field.
+func (_u *RefreshTokenUpdate) SetRotation(v *storage.RefreshRotation) *RefreshTokenUpdate {
+	_u.mutation.SetRotation(v)
+	return _u
+}
+
+// ClearRotation clears the value of the "rotation" field.
+func (_u *RefreshTokenUpdate) ClearRotation() *RefreshTokenUpdate {
+	_u.mutation.ClearRotation()
+	return _u
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (_u *RefreshTokenUpdate) SetCreatedAt(v time.Time) *RefreshTokenUpdate {
 	_u.mutation.SetCreatedAt(v)
@@ -284,24 +297,9 @@ func (_u *RefreshTokenUpdate) check() error {
 			return &ValidationError{Name: "client_id", err: fmt.Errorf(`db: validator failed for field "RefreshToken.client_id": %w`, err)}
 		}
 	}
-	if v, ok := _u.mutation.Nonce(); ok {
-		if err := refreshtoken.NonceValidator(v); err != nil {
-			return &ValidationError{Name: "nonce", err: fmt.Errorf(`db: validator failed for field "RefreshToken.nonce": %w`, err)}
-		}
-	}
 	if v, ok := _u.mutation.ClaimsUserID(); ok {
 		if err := refreshtoken.ClaimsUserIDValidator(v); err != nil {
 			return &ValidationError{Name: "claims_user_id", err: fmt.Errorf(`db: validator failed for field "RefreshToken.claims_user_id": %w`, err)}
-		}
-	}
-	if v, ok := _u.mutation.ClaimsUsername(); ok {
-		if err := refreshtoken.ClaimsUsernameValidator(v); err != nil {
-			return &ValidationError{Name: "claims_username", err: fmt.Errorf(`db: validator failed for field "RefreshToken.claims_username": %w`, err)}
-		}
-	}
-	if v, ok := _u.mutation.ClaimsEmail(); ok {
-		if err := refreshtoken.ClaimsEmailValidator(v); err != nil {
-			return &ValidationError{Name: "claims_email", err: fmt.Errorf(`db: validator failed for field "RefreshToken.claims_email": %w`, err)}
 		}
 	}
 	if v, ok := _u.mutation.ConnectorID(); ok {
@@ -381,6 +379,12 @@ func (_u *RefreshTokenUpdate) sqlSave(ctx context.Context) (_node int, err error
 	}
 	if value, ok := _u.mutation.ObsoleteToken(); ok {
 		_spec.SetField(refreshtoken.FieldObsoleteToken, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.Rotation(); ok {
+		_spec.SetField(refreshtoken.FieldRotation, field.TypeJSON, value)
+	}
+	if _u.mutation.RotationCleared() {
+		_spec.ClearField(refreshtoken.FieldRotation, field.TypeJSON)
 	}
 	if value, ok := _u.mutation.CreatedAt(); ok {
 		_spec.SetField(refreshtoken.FieldCreatedAt, field.TypeTime, value)
@@ -596,6 +600,18 @@ func (_u *RefreshTokenUpdateOne) SetNillableObsoleteToken(v *string) *RefreshTok
 	return _u
 }
 
+// SetRotation sets the "rotation" field.
+func (_u *RefreshTokenUpdateOne) SetRotation(v *storage.RefreshRotation) *RefreshTokenUpdateOne {
+	_u.mutation.SetRotation(v)
+	return _u
+}
+
+// ClearRotation clears the value of the "rotation" field.
+func (_u *RefreshTokenUpdateOne) ClearRotation() *RefreshTokenUpdateOne {
+	_u.mutation.ClearRotation()
+	return _u
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (_u *RefreshTokenUpdateOne) SetCreatedAt(v time.Time) *RefreshTokenUpdateOne {
 	_u.mutation.SetCreatedAt(v)
@@ -676,24 +692,9 @@ func (_u *RefreshTokenUpdateOne) check() error {
 			return &ValidationError{Name: "client_id", err: fmt.Errorf(`db: validator failed for field "RefreshToken.client_id": %w`, err)}
 		}
 	}
-	if v, ok := _u.mutation.Nonce(); ok {
-		if err := refreshtoken.NonceValidator(v); err != nil {
-			return &ValidationError{Name: "nonce", err: fmt.Errorf(`db: validator failed for field "RefreshToken.nonce": %w`, err)}
-		}
-	}
 	if v, ok := _u.mutation.ClaimsUserID(); ok {
 		if err := refreshtoken.ClaimsUserIDValidator(v); err != nil {
 			return &ValidationError{Name: "claims_user_id", err: fmt.Errorf(`db: validator failed for field "RefreshToken.claims_user_id": %w`, err)}
-		}
-	}
-	if v, ok := _u.mutation.ClaimsUsername(); ok {
-		if err := refreshtoken.ClaimsUsernameValidator(v); err != nil {
-			return &ValidationError{Name: "claims_username", err: fmt.Errorf(`db: validator failed for field "RefreshToken.claims_username": %w`, err)}
-		}
-	}
-	if v, ok := _u.mutation.ClaimsEmail(); ok {
-		if err := refreshtoken.ClaimsEmailValidator(v); err != nil {
-			return &ValidationError{Name: "claims_email", err: fmt.Errorf(`db: validator failed for field "RefreshToken.claims_email": %w`, err)}
 		}
 	}
 	if v, ok := _u.mutation.ConnectorID(); ok {
@@ -790,6 +791,12 @@ func (_u *RefreshTokenUpdateOne) sqlSave(ctx context.Context) (_node *RefreshTok
 	}
 	if value, ok := _u.mutation.ObsoleteToken(); ok {
 		_spec.SetField(refreshtoken.FieldObsoleteToken, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.Rotation(); ok {
+		_spec.SetField(refreshtoken.FieldRotation, field.TypeJSON, value)
+	}
+	if _u.mutation.RotationCleared() {
+		_spec.ClearField(refreshtoken.FieldRotation, field.TypeJSON)
 	}
 	if value, ok := _u.mutation.CreatedAt(); ok {
 		_spec.SetField(refreshtoken.FieldCreatedAt, field.TypeTime, value)

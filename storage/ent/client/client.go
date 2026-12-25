@@ -17,9 +17,12 @@ func (d *Database) CreateClient(ctx context.Context, client storage.Client) erro
 		SetRedirectUris(client.RedirectURIs).
 		SetTrustedPeers(client.TrustedPeers).
 		SetAllowedConnectors(client.AllowedConnectors).
+		SetGrantTypes(client.GrantTypes).
 		SetMfaChain(client.MFAChain).
 		SetPostLogoutRedirectUris(client.PostLogoutRedirectURIs).
-		SetSSOSharedWith(client.SSOSharedWith)
+		SetSSOSharedWith(client.SSOSharedWith).
+		SetBackchannelLogoutURI(client.BackchannelLogoutURI).
+		SetRefreshTokenLifetime(client.RefreshTokenLifetime)
 	if client.ClientCredentialsClaims != nil {
 		create = create.SetClientCredentialsClaims(client.ClientCredentialsClaims)
 	}
@@ -87,9 +90,12 @@ func (d *Database) UpdateClient(ctx context.Context, id string, updater func(old
 		SetRedirectUris(newClient.RedirectURIs).
 		SetTrustedPeers(newClient.TrustedPeers).
 		SetAllowedConnectors(newClient.AllowedConnectors).
+		SetGrantTypes(newClient.GrantTypes).
 		SetMfaChain(newClient.MFAChain).
 		SetPostLogoutRedirectUris(newClient.PostLogoutRedirectURIs).
-		SetSSOSharedWith(newClient.SSOSharedWith)
+		SetSSOSharedWith(newClient.SSOSharedWith).
+		SetBackchannelLogoutURI(newClient.BackchannelLogoutURI).
+		SetRefreshTokenLifetime(newClient.RefreshTokenLifetime)
 	if newClient.ClientCredentialsClaims != nil {
 		update = update.SetClientCredentialsClaims(newClient.ClientCredentialsClaims)
 	} else {

@@ -6,12 +6,16 @@ import (
 	"crypto/rand"
 	"encoding/base32"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+
+	"github.com/dexidp/dex/server/oauth2"
 )
 
 var (
@@ -61,6 +65,26 @@ type GCResult struct {
 	DeviceRequests int64
 	DeviceTokens   int64
 	AuthSessions   int64
+
+	// Due is when the GCDueCount-th of the auth requests left after the
+	// collection expires, or zero when fewer are left. The server runs the next
+	// collection by then, so that expired auth requests do not pile up between
+	// collections.
+	Due time.Time
+}
+
+// GCDueCount is how many live auth requests GCResult.Due waits for.
+const GCDueCount = 300
+
+// GCDue returns GCResult.Due for the expiries of the live auth requests: the
+// GCDueCount-th earliest of them, or zero when there are fewer. It sorts
+// expiries in place.
+func GCDue(expiries []time.Time) time.Time {
+	if len(expiries) < GCDueCount {
+		return time.Time{}
+	}
+	slices.SortFunc(expiries, time.Time.Compare)
+	return expiries[GCDueCount-1]
 }
 
 // IsEmpty returns whether the garbage collection result is empty or not.
@@ -101,7 +125,7 @@ type Storage interface {
 	GetPassword(ctx context.Context, email string) (Password, error)
 	GetOfflineSessions(ctx context.Context, userID string, connID string) (OfflineSessions, error)
 	GetUserIdentity(ctx context.Context, userID, connectorID string) (UserIdentity, error)
-	GetAuthSession(ctx context.Context, userID, connectorID string) (AuthSession, error)
+	GetAuthSession(ctx context.Context, id string) (AuthSession, error)
 	GetConnector(ctx context.Context, id string) (Connector, error)
 	GetDeviceRequest(ctx context.Context, userCode string) (DeviceRequest, error)
 	GetDeviceToken(ctx context.Context, deviceCode string) (DeviceToken, error)
@@ -116,12 +140,13 @@ type Storage interface {
 	// Delete methods MUST be atomic.
 	DeleteAuthRequest(ctx context.Context, id string) error
 	DeleteAuthCode(ctx context.Context, code string) error
+	DeleteDeviceToken(ctx context.Context, deviceCode string) error
 	DeleteClient(ctx context.Context, id string) error
 	DeleteRefresh(ctx context.Context, id string) error
 	DeletePassword(ctx context.Context, email string) error
 	DeleteOfflineSessions(ctx context.Context, userID string, connID string) error
 	DeleteUserIdentity(ctx context.Context, userID, connectorID string) error
-	DeleteAuthSession(ctx context.Context, userID, connectorID string) error
+	DeleteAuthSession(ctx context.Context, id string) error
 	DeleteConnector(ctx context.Context, id string) error
 
 	// Update methods take a function for updating an object then performs that update within
@@ -145,7 +170,7 @@ type Storage interface {
 	UpdatePassword(ctx context.Context, email string, updater func(p Password) (Password, error)) error
 	UpdateOfflineSessions(ctx context.Context, userID string, connID string, updater func(s OfflineSessions) (OfflineSessions, error)) error
 	UpdateUserIdentity(ctx context.Context, userID, connectorID string, updater func(u UserIdentity) (UserIdentity, error)) error
-	UpdateAuthSession(ctx context.Context, userID, connectorID string, updater func(s AuthSession) (AuthSession, error)) error
+	UpdateAuthSession(ctx context.Context, id string, updater func(s AuthSession) (AuthSession, error)) error
 	UpdateConnector(ctx context.Context, id string, updater func(c Connector) (Connector, error)) error
 	UpdateDeviceToken(ctx context.Context, deviceCode string, updater func(t DeviceToken) (DeviceToken, error)) error
 
@@ -175,6 +200,15 @@ type Client struct {
 	// parameter MUST match one of these values.
 	PostLogoutRedirectURIs []string `json:"postLogoutRedirectURIs"`
 
+	// BackchannelLogoutURI is where dex POSTs a logout token when the user's session
+	// ends, per OIDC Back-Channel Logout 1.0. Empty means the client does not
+	// participate: it simply will not be told, and its own session outlives dex's.
+	BackchannelLogoutURI string `json:"backchannelLogoutURI"`
+
+	// RefreshTokenLifetime says whether this client's refresh tokens outlive the
+	// session that issued them. See the constants below; empty means Standalone.
+	RefreshTokenLifetime string `json:"refreshTokenLifetime"`
+
 	// TrustedPeers are a list of peers which can issue tokens on this client's behalf using
 	// the dynamic "oauth2:server:client_id:(client_id)" scope. If a peer makes such a request,
 	// this client's ID will appear as the ID Token's audience.
@@ -193,6 +227,10 @@ type Client struct {
 	// If empty, all connectors are allowed.
 	AllowedConnectors []string `json:"allowedConnectors"`
 
+	// GrantTypes restricts the grants this client may use. Empty permits any
+	// grant enabled by the server.
+	GrantTypes []string `json:"grantTypes,omitempty"`
+
 	// MFAChain is an ordered list of MFA authenticator IDs that a user must complete
 	// during login. Empty means no MFA required.
 	MFAChain []string `json:"mfaChain"`
@@ -208,6 +246,54 @@ type Client struct {
 	// client_credentials grant. Kept separate from core Client fields to avoid mixing
 	// application identity (ID, secret, redirect URIs) with user-like identity attributes.
 	ClientCredentialsClaims *ClientCredentialsClaims `json:"clientCredentialsClaims,omitempty"`
+}
+
+// Refresh token lifetimes, the values Client.RefreshTokenLifetime accepts.
+const (
+	// RefreshTokenLifetimeStandalone, the default, lets a refresh token live out its
+	// configured expiry whatever happens to the session that issued it. This is what
+	// keeps a kubectl credential working after the user signs out of a web app.
+	RefreshTokenLifetimeStandalone = "standalone"
+
+	// RefreshTokenLifetimeSession ends the token with that session: redeeming it then
+	// fails and deletes it. For clients that are a browser session and nothing else,
+	// such as an authenticating proxy, where a token outliving the session is a way
+	// back in after logout. Dex requires offline_access for every refresh token, so
+	// nothing in the request tells the two apart — the client has to say so.
+	RefreshTokenLifetimeSession = "session"
+)
+
+// ValidateRefreshTokenLifetime rejects unknown values, so that a typo fails at
+// configuration time instead of silently leaving the tokens standalone.
+func ValidateRefreshTokenLifetime(lifetime string) error {
+	switch lifetime {
+	case "", RefreshTokenLifetimeStandalone, RefreshTokenLifetimeSession:
+		return nil
+	default:
+		return fmt.Errorf("invalid refresh token lifetime %q: want %q or %q",
+			lifetime, RefreshTokenLifetimeStandalone, RefreshTokenLifetimeSession)
+	}
+}
+
+// RefreshBoundToSession reports whether this client's refresh tokens end with the
+// browser session that issued them.
+func (c Client) RefreshBoundToSession() bool {
+	return c.RefreshTokenLifetime == RefreshTokenLifetimeSession
+}
+
+// AllowsGrantType reports whether the client's grant restrictions permit grantType.
+func (c Client) AllowsGrantType(grantType string) bool {
+	return oauth2.GrantTypeAllowed(c.GrantTypes, grantType)
+}
+
+// ValidateGrantTypes rejects grant names the server cannot enforce.
+func ValidateGrantTypes(grantTypes []string) error {
+	for _, grantType := range grantTypes {
+		if !oauth2.ClientGrantTypes[grantType] {
+			return fmt.Errorf("unknown grant type %q", grantType)
+		}
+	}
+	return nil
 }
 
 // ClientCredentialsClaims contains claims that are included in tokens issued via
@@ -334,12 +420,25 @@ type AuthCode struct {
 
 	Expiry time.Time
 
+	// SessionID is the browser session this code was issued from, carried into the
+	// tokens as their "sid" claim. Empty when sessions are off, or when the flow
+	// had no browser session behind it.
+	SessionID string
+
 	// AuthTime is when the user last actively authenticated.
 	// Carried over from AuthRequest to include in ID tokens.
 	AuthTime time.Time
 
 	// PKCE CodeChallenge and CodeChallengeMethod
 	PKCE PKCE
+}
+
+// RefreshRotation coordinates a single connector refresh across replicas.
+// A ready result belongs to a caller that disconnected before publication.
+type RefreshRotation struct {
+	ID        string    `json:"id"`
+	StartedAt time.Time `json:"startedAt"`
+	Ready     bool      `json:"ready,omitempty"`
 }
 
 // RefreshToken is an OAuth2 refresh token which allows a client to request new
@@ -352,6 +451,7 @@ type RefreshToken struct {
 	// May be empty.
 	Token         string
 	ObsoleteToken string
+	Rotation      *RefreshRotation
 
 	CreatedAt time.Time
 	LastUsed  time.Time
@@ -383,6 +483,12 @@ type RefreshTokenRef struct {
 
 	CreatedAt time.Time
 	LastUsed  time.Time
+
+	// SessionID is the browser session this token was issued under, empty for
+	// tokens from flows that never touched a browser. It records origin, not
+	// lifetime: the token outlives the session, but a token that was never part of
+	// one must not start claiming a session on refresh.
+	SessionID string
 }
 
 // MFASecret stores the enrollment state and secret for an MFA authenticator.
@@ -431,8 +537,7 @@ type UserIdentity struct {
 
 // ClientAuthState represents authentication state for a specific client within an auth session.
 type ClientAuthState struct {
-	Active            bool
-	ExpiresAt         time.Time
+	AuthenticatedAt   time.Time
 	LastActivity      time.Time
 	LastTokenIssuedAt time.Time
 
@@ -450,24 +555,54 @@ type LogoutState struct {
 	State                 string // RP's opaque state parameter
 	ClientID              string
 	ConnectorID           string
+
+	// ConnectorState is opaque bytes returned by
+	// StatefulLogoutCallbackConnector.LogoutURLWithState and handed back to
+	// HandleLogoutCallbackWithState. The SAML connector keeps the outgoing
+	// LogoutRequest ID and Dex's callback URL in it, so it can validate
+	// InResponseTo and Destination against server-side values, and a captured
+	// LogoutResponse cannot be replayed. Nil for connectors that don't need
+	// correlation state.
+	ConnectorState []byte
 }
 
-// AuthSession represents a user's authentication session from a specific connector.
-// Keyed by composite (UserID, ConnectorID), similar to OfflineSessions.
-// The Nonce field is a random value included in the session cookie to prevent forgery.
+// AuthSession is one signed-in browser: a user, the connector they authenticated
+// with, and the clients they have reached since.
 //
-// TODO(nabokihms): support multiple sessions in one browser by storing multiple
-// session references in the cookie (e.g. "ref1|ref2") so that different users
-// can maintain independent sessions in the same browser.
+// A session belongs to the browser holding its cookie and to no other. Dex does not
+// identify devices — it cannot, since a user agent string and an IP address are both
+// forgeable and both change under a user who has not moved — so the cookie is the
+// device: a browser presenting one continues that session, and a browser without one
+// starts another. Signing in from a phone therefore leaves the laptop's session
+// alone, and signing out of the phone ends only the phone's.
 type AuthSession struct {
+	// ID identifies the session. It is random, it is what the cookie names, and it
+	// is published as the "sid" claim in tokens and logout tokens.
+	ID string
+
+	// Secret proves the bearer of the cookie is the browser this session was issued
+	// to. It is compared in constant time and never leaves dex except in that
+	// cookie — ID alone cannot be trusted, precisely because dex publishes it.
+	Secret string
+
 	UserID       string
 	ConnectorID  string
-	Nonce        string                      // random, included in cookie for verification
 	ClientStates map[string]*ClientAuthState // clientID -> auth state
+
+	// ConnectorData is what the connector that established this browser session
+	// returned from LogoutSessionData, and nothing else of the login's connector
+	// data. Stateful logout connectors use it to build an upstream logout request
+	// for this exact session. It is empty for connectors without upstream logout.
+	ConnectorData []byte
+
 	CreatedAt    time.Time
 	LastActivity time.Time
-	IPAddress    string
-	UserAgent    string
+
+	// IPAddress and UserAgent are the last seen, refreshed at every authentication.
+	// A session outlives the network and the browser build it started on, so the
+	// values recorded at creation would describe a device that no longer exists.
+	IPAddress string
+	UserAgent string
 
 	// AbsoluteExpiry is CreatedAt + AbsoluteLifetime, set once at creation.
 	AbsoluteExpiry time.Time
@@ -556,6 +691,30 @@ type Connector struct {
 	// GrantTypes is a list of grant types that this connector is allowed to be used with.
 	// If empty, all grant types are allowed.
 	GrantTypes []string `json:"grantTypes,omitempty"`
+
+	// Expiry, when set, overrides the corresponding fields of the top-level
+	// expiry config for tokens issued through this connector. Any field left
+	// unset falls back to the global value. Overrides must be at least as
+	// strict as their global counterpart.
+	Expiry *ConnectorExpiry `json:"expiry,omitempty"`
+}
+
+// ConnectorExpiry holds per-connector overrides for token lifetimes.
+// The string fields use the same duration format as the top-level expiry
+// config (e.g. "5m", "24h"). An empty string means "inherit the global value".
+type ConnectorExpiry struct {
+	IDTokens      string                  `json:"idTokens,omitempty"`
+	RefreshTokens *ConnectorRefreshExpiry `json:"refreshTokens,omitempty"`
+}
+
+// ConnectorRefreshExpiry holds per-connector refresh-token policy overrides.
+// DisableRotation is a *bool so "unset" (inherit) can be distinguished from
+// false. The duration strings inherit the global value when empty.
+type ConnectorRefreshExpiry struct {
+	DisableRotation   *bool  `json:"disableRotation,omitempty"`
+	ReuseInterval     string `json:"reuseInterval,omitempty"`
+	AbsoluteLifetime  string `json:"absoluteLifetime,omitempty"`
+	ValidIfNotUsedFor string `json:"validIfNotUsedFor,omitempty"`
 }
 
 // VerificationKey is a rotated signing key which can still be used to verify

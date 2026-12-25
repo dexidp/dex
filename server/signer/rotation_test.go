@@ -2,17 +2,12 @@ package signer
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/ed25519"
-	"crypto/rsa"
 	"log/slog"
 	"sort"
 	"testing"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"github.com/dexidp/dex/storage"
 	"github.com/dexidp/dex/storage/memory"
@@ -90,7 +85,7 @@ func TestKeyRotator(t *testing.T) {
 
 	for i := 0; i < 10; i++ {
 		now = now.Add(rotationFrequency + delta)
-		if err := r.rotate(); err != nil {
+		if err := r.rotate(false); err != nil {
 			t.Fatal(err)
 		}
 
@@ -107,42 +102,58 @@ func TestKeyRotator(t *testing.T) {
 	}
 }
 
-func TestRotationStrategyForAlgorithm(t *testing.T) {
-	frequency := time.Hour
-	validFor := time.Hour
+func TestKeyRotatorAlgorithmCheck(t *testing.T) {
+	now := time.Now()
+	l := slog.New(slog.DiscardHandler)
 
-	t.Run("RS256 generates an RSA key", func(t *testing.T) {
-		strategy, err := rotationStrategyForAlgorithm(frequency, validFor, jose.RS256)
-		require.NoError(t, err)
-		assert.Equal(t, jose.RS256, strategy.algorithm)
+	newRotator := func(s storage.Storage, alg jose.SignatureAlgorithm) *keyRotator {
+		strategy, err := rotationStrategyForAlgorithm(time.Hour, time.Hour, alg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &keyRotator{
+			Storage:  s,
+			strategy: strategy,
+			now:      func() time.Time { return now },
+			logger:   l,
+		}
+	}
 
-		key, err := strategy.key()
-		require.NoError(t, err)
-		assert.IsType(t, &rsa.PrivateKey{}, key)
-	})
+	s := memory.New(l)
+	if err := newRotator(s, jose.RS256).rotate(false); err != nil {
+		t.Fatal(err)
+	}
+	rsaKeyID := signingKeyID(t, s)
 
-	t.Run("ES256 generates an ECDSA key", func(t *testing.T) {
-		strategy, err := rotationStrategyForAlgorithm(frequency, validFor, jose.ES256)
-		require.NoError(t, err)
-		assert.Equal(t, jose.ES256, strategy.algorithm)
+	// A key that matches the configured algorithm is kept.
+	if err := newRotator(s, jose.RS256).rotate(true); err != nil {
+		t.Fatal(err)
+	}
+	if got := signingKeyID(t, s); got != rsaKeyID {
+		t.Fatalf("expected signing key %q to be kept, got %q", rsaKeyID, got)
+	}
 
-		key, err := strategy.key()
-		require.NoError(t, err)
-		assert.IsType(t, &ecdsa.PrivateKey{}, key)
-	})
+	// A key with another algorithm is kept until it expires unless the
+	// algorithm is checked.
+	es := newRotator(s, jose.ES256)
+	if err := es.rotate(false); err != nil {
+		t.Fatal(err)
+	}
+	if got := signingKeyID(t, s); got != rsaKeyID {
+		t.Fatalf("expected signing key %q to be kept, got %q", rsaKeyID, got)
+	}
 
-	t.Run("EdDSA generates an Ed25519 key", func(t *testing.T) {
-		strategy, err := rotationStrategyForAlgorithm(frequency, validFor, jose.EdDSA)
-		require.NoError(t, err)
-		assert.Equal(t, jose.EdDSA, strategy.algorithm)
-
-		key, err := strategy.key()
-		require.NoError(t, err)
-		assert.IsType(t, ed25519.PrivateKey{}, key)
-	})
-
-	t.Run("unsupported algorithm errors", func(t *testing.T) {
-		_, err := rotationStrategyForAlgorithm(frequency, validFor, jose.PS256)
-		require.Error(t, err)
-	})
+	if err := es.rotate(true); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := s.GetKeys(context.TODO())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys.SigningKey.KeyID == rsaKeyID || keys.SigningKey.Algorithm != string(jose.ES256) {
+		t.Fatalf("expected a new ES256 signing key, got %q (%s)", keys.SigningKey.KeyID, keys.SigningKey.Algorithm)
+	}
+	if got := verificationKeyIDs(t, s); !slicesEq(got, []string{rsaKeyID}) {
+		t.Fatalf("expected the RS256 key %q to be kept for verification, got %q", rsaKeyID, got)
+	}
 }

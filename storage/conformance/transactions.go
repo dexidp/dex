@@ -36,6 +36,7 @@ func RunTransactionTests(t *testing.T, newStorage func(t *testing.T) storage.Sto
 func RunConcurrencyTests(t *testing.T, newStorage func(t *testing.T) storage.Storage) {
 	runTests(t, newStorage, []subTest{
 		{"RefreshTokenParallelUpdate", testRefreshTokenParallelUpdate},
+		{"DeviceTokenParallelRedeem", testDeviceTokenParallelRedeem},
 	})
 }
 
@@ -58,7 +59,9 @@ func testClientConcurrentUpdate(t *testing.T, s storage.Storage) {
 	err1 = s.UpdateClient(ctx, c.ID, func(old storage.Client) (storage.Client, error) {
 		old.Secret = "new secret 1"
 		err2 = s.UpdateClient(ctx, c.ID, func(old storage.Client) (storage.Client, error) {
-			old.Secret = "new secret 2"
+			// A new value on every call keeps a retry from becoming a no-op
+			// on backends that skip identical writes.
+			old.Secret = storage.NewID()
 			return old, nil
 		})
 		return old, nil
@@ -104,7 +107,9 @@ func testAuthRequestConcurrentUpdate(t *testing.T, s storage.Storage) {
 	err1 = s.UpdateAuthRequest(ctx, a.ID, func(old storage.AuthRequest) (storage.AuthRequest, error) {
 		old.State = "state 1"
 		err2 = s.UpdateAuthRequest(ctx, a.ID, func(old storage.AuthRequest) (storage.AuthRequest, error) {
-			old.State = "state 2"
+			// A new value on every call keeps a retry from becoming a no-op
+			// on backends that skip identical writes.
+			old.State = storage.NewID()
 			return old, nil
 		})
 		return old, nil
@@ -142,7 +147,9 @@ func testPasswordConcurrentUpdate(t *testing.T, s storage.Storage) {
 	err1 = s.UpdatePassword(ctx, password.Email, func(old storage.Password) (storage.Password, error) {
 		old.Username = "user 1"
 		err2 = s.UpdatePassword(ctx, password.Email, func(old storage.Password) (storage.Password, error) {
-			old.Username = "user 2"
+			// A new value on every call keeps a retry from becoming a no-op
+			// on backends that skip identical writes.
+			old.Username = storage.NewID()
 			return old, nil
 		})
 		return old, nil
@@ -349,4 +356,69 @@ func testRefreshTokenParallelUpdate(t *testing.T, s storage.Storage) {
 	if stored.Token != strconv.Itoa(successes) {
 		t.Errorf("stored token %q does not match expected final value %q", stored.Token, strconv.Itoa(successes))
 	}
+}
+
+// testDeviceTokenParallelRedeem tests that DeleteDeviceToken is the atomic
+// single-use gate the device_code grant redeems a device code through: when many
+// requests race to spend the same code, exactly one delete succeeds and every
+// other one reports the code already gone.
+//
+// The losers' error is as much a part of the contract as the count. The grant
+// turns storage.ErrNotFound into invalid_grant and anything else into a 500, so a
+// backend that answers a lost race with a generic conflict error hands the device
+// a server error rather than a refusal.
+//
+// Unlike testRefreshTokenParallelUpdate this does not ask every worker to
+// succeed, only that exactly one does, so it holds on backends that do not retry
+// serialization failures: a delete carries no read-modify-write cycle to lose.
+func testDeviceTokenParallelRedeem(t *testing.T, s storage.Storage) {
+	ctx := t.Context()
+
+	deviceCode := storage.NewID()
+	require.NoError(t, s.CreateDeviceToken(ctx, storage.DeviceToken{
+		DeviceCode:          deviceCode,
+		Status:              "complete",
+		Token:               storage.NewID(),
+		Expiry:              neverExpire,
+		LastRequestTime:     time.Now().UTC().Round(time.Millisecond),
+		PollIntervalSeconds: 5,
+	}))
+
+	const numWorkers = 20
+
+	var wg sync.WaitGroup
+	errs := make([]error, numWorkers)
+
+	for i := range numWorkers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = s.DeleteDeviceToken(ctx, deviceCode)
+		}()
+	}
+
+	wg.Wait()
+
+	var redeemed, alreadySpent int
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			redeemed++
+		case err == storage.ErrNotFound:
+			alreadySpent++
+		default:
+			t.Errorf("losing redemption returned %v, want storage.ErrNotFound: the grant reports any other error to the device as a server error", err)
+		}
+	}
+
+	t.Logf("parallel device code redemptions: %d/%d spent the code, %d found it already spent", redeemed, numWorkers, alreadySpent)
+
+	if redeemed != 1 {
+		t.Errorf("expected exactly one delete to spend the device code, got %d of %d", redeemed, numWorkers)
+	}
+
+	// The code is gone rather than emptied: the stored response holds the access
+	// and refresh tokens, so a spent device code must not read back at all.
+	_, err := s.GetDeviceToken(ctx, deviceCode)
+	mustBeErrNotFound(t, "device token", err)
 }

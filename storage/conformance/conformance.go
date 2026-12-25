@@ -2,7 +2,7 @@
 package conformance
 
 import (
-	"crypto/ecdsa"
+	"crypto/mldsa"
 	"reflect"
 	"sort"
 	"testing"
@@ -22,7 +22,7 @@ const keyRoundTripPayload = "storage-keys-round-trip"
 var neverExpire = time.Now().UTC().Add(time.Hour * 24 * 365 * 100)
 
 // defaultAuthTime is a non-zero time used as AuthTime default in tests.
-// MySQL rejects Go's zero time (0001-01-01), so all test fixtures must use a real value.
+// testUnsetAuthTime covers the zero value separately.
 var defaultAuthTime = time.Now().UTC()
 
 type subTest struct {
@@ -54,11 +54,15 @@ func RunTests(t *testing.T, newStorage func(t *testing.T) storage.Storage) {
 		{"OfflineSessionCRUD", testOfflineSessionCRUD},
 		{"ConnectorCRUD", testConnectorCRUD},
 		{"GarbageCollection", testGC},
+		{"GarbageCollectionDue", testGCDue},
 		{"TimezoneSupport", testTimezones},
 		{"DeviceRequestCRUD", testDeviceRequestCRUD},
 		{"DeviceTokenCRUD", testDeviceTokenCRUD},
 		{"UserIdentityCRUD", testUserIdentityCRUD},
 		{"AuthSessionCRUD", testAuthSessionCRUD},
+		{"AuthSessionLogoutState", testAuthSessionLogoutState},
+		{"UnsetAuthTime", testUnsetAuthTime},
+		{"UnsetBlockedUntil", testUnsetBlockedUntil},
 	})
 }
 
@@ -88,23 +92,10 @@ func mustBeErrAlreadyExists(t *testing.T, kind string, err error) {
 	}
 }
 
-func isES256JWK(jwk *jose.JSONWebKey) bool {
-	if jwk == nil {
-		return false
-	}
-
-	switch jwk.Key.(type) {
-	case *ecdsa.PrivateKey, *ecdsa.PublicKey:
-		return jose.SignatureAlgorithm(jwk.Algorithm) == jose.ES256
-	default:
-		return false
-	}
-}
-
 func requireSigningKeyRoundTripUsable(t *testing.T, keys storage.Keys) {
 	t.Helper()
 
-	if !isES256JWK(keys.SigningKey) {
+	if keys.SigningKey == nil || keys.SigningKey.Algorithm == "" {
 		return
 	}
 	require.NotNil(t, keys.SigningKeyPub)
@@ -232,13 +223,15 @@ func testAuthRequestCRUD(t *testing.T, s storage.Storage) {
 func testAuthCodeCRUD(t *testing.T, s storage.Storage) {
 	ctx := t.Context()
 	a1 := storage.AuthCode{
-		ID:            storage.NewID(),
-		ClientID:      "client1",
-		RedirectURI:   "https://localhost:80/callback",
-		Nonce:         "foobar",
-		Scopes:        []string{"openid", "email"},
-		Expiry:        neverExpire,
-		AuthTime:      defaultAuthTime,
+		ID:          storage.NewID(),
+		ClientID:    "client1",
+		RedirectURI: "https://localhost:80/callback",
+		Nonce:       "foobar",
+		Scopes:      []string{"openid", "email"},
+		Expiry:      neverExpire,
+		AuthTime:    defaultAuthTime,
+		// Explicitly persisted: at its zero value it round-trips even when dropped.
+		SessionID:     storage.NewID(),
 		ConnectorID:   "ldap",
 		ConnectorData: []byte(`{"some":"data"}`),
 		PKCE: storage.PKCE{
@@ -320,6 +313,15 @@ func testClientCRUD(t *testing.T, s storage.Storage) {
 		Name:              "dex client",
 		LogoURL:           "https://goo.gl/JIyzIC",
 		AllowedConnectors: []string{"github", "google"},
+		GrantTypes:        []string{"authorization_code", "refresh_token"},
+		// Explicitly persisted fields: at their zero values they round-trip even
+		// when a backend drops them.
+		BackchannelLogoutURI:   "https://auth.example.com/backchannel-logout",
+		PostLogoutRedirectURIs: []string{"https://auth.example.com/"},
+		RefreshTokenLifetime:   storage.RefreshTokenLifetimeSession,
+		ClientCredentialsClaims: &storage.ClientCredentialsClaims{
+			Groups: []string{"admins", "developers"},
+		},
 	}
 	err := s.DeleteClient(ctx, id1)
 	mustBeErrNotFound(t, "client", err)
@@ -369,6 +371,44 @@ func testClientCRUD(t *testing.T, s storage.Storage) {
 	c1.Secret = newSecret
 	getAndCompare(id1, c1)
 
+	// An update carries those same fields, not just the one it changes.
+	err = s.UpdateClient(ctx, id1, func(old storage.Client) (storage.Client, error) {
+		old.RefreshTokenLifetime = storage.RefreshTokenLifetimeStandalone
+		old.GrantTypes = []string{"client_credentials"}
+		old.BackchannelLogoutURI = "https://auth.example.com/logout-2"
+		old.ClientCredentialsClaims = &storage.ClientCredentialsClaims{Groups: []string{"operators"}}
+		return old, nil
+	})
+	if err != nil {
+		t.Errorf("update client: %v", err)
+	}
+	c1.RefreshTokenLifetime = storage.RefreshTokenLifetimeStandalone
+	c1.GrantTypes = []string{"client_credentials"}
+	c1.BackchannelLogoutURI = "https://auth.example.com/logout-2"
+	c1.ClientCredentialsClaims = &storage.ClientCredentialsClaims{Groups: []string{"operators"}}
+	getAndCompare(id1, c1)
+
+	// Clearing ClientCredentialsClaims reads back as nil.
+	err = s.UpdateClient(ctx, id1, func(old storage.Client) (storage.Client, error) {
+		old.ClientCredentialsClaims = nil
+		return old, nil
+	})
+	if err != nil {
+		t.Errorf("update client: %v", err)
+	}
+	c1.ClientCredentialsClaims = nil
+	getAndCompare(id1, c1)
+
+	err = s.UpdateClient(ctx, id1, func(old storage.Client) (storage.Client, error) {
+		old.GrantTypes = nil
+		return old, nil
+	})
+	if err != nil {
+		t.Errorf("clear client grant types: %v", err)
+	}
+	c1.GrantTypes = nil
+	getAndCompare(id1, c1)
+
 	// Verify SSOSharedWith nil vs empty slice roundtrip.
 	err = s.UpdateClient(ctx, id1, func(old storage.Client) (storage.Client, error) {
 		old.SSOSharedWith = []string{}
@@ -404,8 +444,41 @@ func testClientCRUD(t *testing.T, s storage.Storage) {
 		t.Errorf("expected nil SSOSharedWith, got %v", gc.SSOSharedWith)
 	}
 
+	listClientsByID := func() map[string]storage.Client {
+		clients, err := s.ListClients(ctx)
+		if err != nil {
+			t.Fatalf("list clients: %v", err)
+		}
+		byID := make(map[string]storage.Client, len(clients))
+		for _, c := range clients {
+			byID[c.ID] = c
+		}
+		return byID
+	}
+
+	// ListClients must return each client exactly as GetClient does.
+	listed := listClientsByID()
+	for _, id := range []string{id1, id2} {
+		want, err := s.GetClient(ctx, id)
+		if err != nil {
+			t.Fatalf("get client: %v", err)
+		}
+		got, ok := listed[id]
+		if !ok {
+			t.Errorf("client %q missing from list", id)
+			continue
+		}
+		if diff := pretty.Compare(want, got); diff != "" {
+			t.Errorf("listed client %q did not match: %s", id, diff)
+		}
+	}
+
 	if err := s.DeleteClient(ctx, id1); err != nil {
 		t.Fatalf("delete client: %v", err)
+	}
+
+	if _, ok := listClientsByID()[id1]; ok {
+		t.Errorf("deleted client %q still listed", id1)
 	}
 
 	if err := s.DeleteClient(ctx, id2); err != nil {
@@ -608,8 +681,7 @@ func testPasswordCRUD(t *testing.T, s storage.Storage) {
 	password1.Username = "jane doe"
 	getAndCompare("jane@example.com", password1)
 
-	var passwordList []storage.Password
-	passwordList = append(passwordList, password1, password2)
+	passwordList := []storage.Password{password1, password2}
 
 	listAndCompare := func(want []storage.Password) {
 		passwords, err := s.ListPasswords(ctx)
@@ -740,6 +812,13 @@ func testConnectorCRUD(t *testing.T, s storage.Storage) {
 		Type:   "Mock",
 		Name:   "Mock",
 		Config: config2,
+		Expiry: &storage.ConnectorExpiry{
+			IDTokens: "5m",
+			RefreshTokens: &storage.ConnectorRefreshExpiry{
+				DisableRotation:  boolPtr(true),
+				AbsoluteLifetime: "24h",
+			},
+		},
 	}
 
 	if err := s.CreateConnector(ctx, c2); err != nil {
@@ -764,6 +843,7 @@ func testConnectorCRUD(t *testing.T, s storage.Storage) {
 	if err := s.UpdateConnector(ctx, c1.ID, func(old storage.Connector) (storage.Connector, error) {
 		old.Type = "oidc"
 		old.GrantTypes = []string{"urn:ietf:params:oauth:grant-type:token-exchange"}
+		old.Expiry = &storage.ConnectorExpiry{IDTokens: "10m"}
 		return old, nil
 	}); err != nil {
 		t.Fatalf("failed to update Connector: %v", err)
@@ -771,6 +851,17 @@ func testConnectorCRUD(t *testing.T, s storage.Storage) {
 
 	c1.Type = "oidc"
 	c1.GrantTypes = []string{"urn:ietf:params:oauth:grant-type:token-exchange"}
+	c1.Expiry = &storage.ConnectorExpiry{IDTokens: "10m"}
+	getAndCompare(id1, c1)
+
+	// Roundtrip clearing the expiry override.
+	if err := s.UpdateConnector(ctx, c1.ID, func(old storage.Connector) (storage.Connector, error) {
+		old.Expiry = nil
+		return old, nil
+	}); err != nil {
+		t.Fatalf("failed to clear connector expiry: %v", err)
+	}
+	c1.Expiry = nil
 	getAndCompare(id1, c1)
 
 	connectorList := []storage.Connector{c1, c2}
@@ -811,6 +902,11 @@ func testKeysCRUD(t *testing.T, s storage.Storage) {
 	// Postgres isn't as accurate with nano seconds as we'd like
 	n := time.Now().UTC().Round(time.Second)
 
+	mldsaKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	require.NoError(t, err)
+	mldsaPriv := &jose.JSONWebKey{Key: mldsaKey, KeyID: "mldsa", Algorithm: string(jose.MLDSA65), Use: "sig"}
+	mldsaPub := &jose.JSONWebKey{Key: mldsaKey.PublicKey(), KeyID: "mldsa", Algorithm: string(jose.MLDSA65), Use: "sig"}
+
 	tests := []struct {
 		name string
 		keys storage.Keys
@@ -829,6 +925,20 @@ func testKeysCRUD(t *testing.T, s storage.Storage) {
 				SigningKey:    jsonWebKeys[5].Private,
 				SigningKeyPub: jsonWebKeys[5].Public,
 				NextRotation:  n.Add(time.Hour),
+			},
+		},
+		{
+			name: "ml-dsa signing key",
+			keys: storage.Keys{
+				SigningKey:    mldsaPriv,
+				SigningKeyPub: mldsaPub,
+				NextRotation:  n.Add(time.Hour),
+				VerificationKeys: []storage.VerificationKey{
+					{
+						PublicKey: jsonWebKeys[5].Public,
+						Expiry:    n.Add(2 * time.Hour),
+					},
+				},
 			},
 		},
 		{
@@ -868,6 +978,73 @@ func testKeysCRUD(t *testing.T, s storage.Storage) {
 
 			requireSigningKeyRoundTripUsable(t, got)
 		})
+	}
+}
+
+// testGCDue checks GCResult.Due: the expiry of the GCDueCount-th earliest auth
+// request left after a garbage collection, or zero when fewer are left.
+func testGCDue(t *testing.T, s storage.Storage) {
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	createAuthRequest := func(expiry time.Time) {
+		t.Helper()
+		a := storage.AuthRequest{
+			ID:            storage.NewID(),
+			ClientID:      "foobar",
+			ResponseTypes: []string{"code"},
+			Scopes:        []string{"openid"},
+			RedirectURI:   "https://localhost:80/callback",
+			Expiry:        expiry,
+			AuthTime:      defaultAuthTime,
+			HMACKey:       []byte("hmac_key"),
+		}
+		if err := s.CreateAuthRequest(ctx, a); err != nil {
+			t.Fatalf("failed creating auth request: %v", err)
+		}
+	}
+
+	// One live auth request short of GCDueCount, and expired ones, which do not count.
+	for i := range storage.GCDueCount - 1 {
+		createAuthRequest(now.Add(time.Duration(i+1) * time.Minute))
+	}
+	for i := range 5 {
+		createAuthRequest(now.Add(-time.Duration(i+1) * time.Minute))
+	}
+
+	result, err := s.GarbageCollect(ctx, now)
+	if err != nil {
+		t.Fatalf("garbage collection failed: %v", err)
+	}
+	if result.AuthRequests != 5 {
+		t.Errorf("expected to garbage collect 5 auth requests, got %d", result.AuthRequests)
+	}
+	if !result.Due.IsZero() {
+		t.Errorf("expected no due time with %d live auth requests, got %v", storage.GCDueCount-1, result.Due)
+	}
+
+	// The GCDueCount-th live auth request is the one that expires last.
+	last := now.Add(24 * time.Hour)
+	createAuthRequest(last)
+
+	result, err = s.GarbageCollect(ctx, now)
+	if err != nil {
+		t.Fatalf("garbage collection failed: %v", err)
+	}
+	if !result.Due.Equal(last) {
+		t.Errorf("expected due time %v, got %v", last, result.Due)
+	}
+
+	// The earliest live auth request, expired now, no longer counts.
+	result, err = s.GarbageCollect(ctx, now.Add(90*time.Second))
+	if err != nil {
+		t.Fatalf("garbage collection failed: %v", err)
+	}
+	if result.AuthRequests != 1 {
+		t.Errorf("expected to garbage collect 1 auth request, got %d", result.AuthRequests)
+	}
+	if !result.Due.IsZero() {
+		t.Errorf("expected no due time after the collection, got %v", result.Due)
 	}
 }
 
@@ -1060,11 +1237,12 @@ func testGC(t *testing.T, s storage.Storage) {
 
 	// Test auth session GC.
 	authSession := storage.AuthSession{
+		ID:          storage.NewID(),
+		Secret:      storage.NewID(),
 		UserID:      "gc-user",
 		ConnectorID: "gc-conn",
-		Nonce:       storage.NewID(),
 		ClientStates: map[string]*storage.ClientAuthState{
-			"client1": {Active: true, ExpiresAt: expiry.Add(time.Hour), LastActivity: expiry},
+			"client1": {AuthenticatedAt: expiry, LastActivity: expiry},
 		},
 		CreatedAt:      expiry.Add(-time.Hour),
 		LastActivity:   expiry.Add(-time.Hour),
@@ -1084,7 +1262,7 @@ func testGC(t *testing.T, s storage.Storage) {
 		} else if result.AuthSessions != 0 {
 			t.Errorf("expected no auth session garbage collection results, got %#v", result)
 		}
-		if _, err := s.GetAuthSession(ctx, authSession.UserID, authSession.ConnectorID); err != nil {
+		if _, err := s.GetAuthSession(ctx, authSession.ID); err != nil {
 			t.Errorf("expected to be able to get auth session after GC: %v", err)
 		}
 	}
@@ -1096,7 +1274,7 @@ func testGC(t *testing.T, s storage.Storage) {
 		t.Errorf("expected to garbage collect 1 auth session, got %d", r.AuthSessions)
 	}
 
-	if _, err := s.GetAuthSession(ctx, authSession.UserID, authSession.ConnectorID); err == nil {
+	if _, err := s.GetAuthSession(ctx, authSession.ID); err == nil {
 		t.Errorf("expected auth session to be GC'd")
 	} else if err != storage.ErrNotFound {
 		t.Errorf("expected storage.ErrNotFound, got %v", err)
@@ -1104,11 +1282,12 @@ func testGC(t *testing.T, s storage.Storage) {
 
 	// Test auth session GC: absolute expired, idle still valid.
 	absExpiredSession := storage.AuthSession{
+		ID:          storage.NewID(),
+		Secret:      storage.NewID(),
 		UserID:      "gc-abs-expired",
 		ConnectorID: "gc-conn",
-		Nonce:       storage.NewID(),
 		ClientStates: map[string]*storage.ClientAuthState{
-			"client1": {Active: true, ExpiresAt: expiry.Add(time.Hour), LastActivity: expiry},
+			"client1": {AuthenticatedAt: expiry, LastActivity: expiry},
 		},
 		CreatedAt:      expiry.Add(-25 * time.Hour),
 		LastActivity:   expiry.Add(-time.Minute),
@@ -1123,17 +1302,18 @@ func testGC(t *testing.T, s storage.Storage) {
 	} else if r.AuthSessions != 1 {
 		t.Errorf("expected to garbage collect 1 auth session (absolute expired), got %d", r.AuthSessions)
 	}
-	if _, err := s.GetAuthSession(ctx, absExpiredSession.UserID, absExpiredSession.ConnectorID); err == nil {
+	if _, err := s.GetAuthSession(ctx, absExpiredSession.ID); err == nil {
 		t.Errorf("expected abs-expired auth session to be GC'd")
 	}
 
 	// Test auth session GC: absolute still valid, idle expired.
 	idleExpiredSession := storage.AuthSession{
+		ID:          storage.NewID(),
+		Secret:      storage.NewID(),
 		UserID:      "gc-idle-expired",
 		ConnectorID: "gc-conn",
-		Nonce:       storage.NewID(),
 		ClientStates: map[string]*storage.ClientAuthState{
-			"client1": {Active: true, ExpiresAt: expiry.Add(time.Hour), LastActivity: expiry},
+			"client1": {AuthenticatedAt: expiry, LastActivity: expiry},
 		},
 		CreatedAt:      expiry.Add(-time.Hour),
 		LastActivity:   expiry.Add(-2 * time.Hour),
@@ -1148,7 +1328,7 @@ func testGC(t *testing.T, s storage.Storage) {
 	} else if r.AuthSessions != 1 {
 		t.Errorf("expected to garbage collect 1 auth session (idle expired), got %d", r.AuthSessions)
 	}
-	if _, err := s.GetAuthSession(ctx, idleExpiredSession.UserID, idleExpiredSession.ConnectorID); err == nil {
+	if _, err := s.GetAuthSession(ctx, idleExpiredSession.ID); err == nil {
 		t.Errorf("expected idle-expired auth session to be GC'd")
 	}
 }
@@ -1290,6 +1470,19 @@ func testDeviceTokenCRUD(t *testing.T, s storage.Storage) {
 	if !reflect.DeepEqual(got.PKCE, codeChallenge) {
 		t.Fatalf("storage does not support PKCE, wanted challenge=%#v got %#v", codeChallenge, got.PKCE)
 	}
+
+	// Delete is the atomic single-use gate the device_code grant redeems through,
+	// so deleting the token once must succeed and a second delete of the same code
+	// must report it already gone. That ErrNotFound is what lets a concurrent loser
+	// be told the code is spent rather than handed the token a second time.
+	if err := s.DeleteDeviceToken(ctx, d1.DeviceCode); err != nil {
+		t.Fatalf("failed to delete device token: %v", err)
+	}
+	err = s.DeleteDeviceToken(ctx, d1.DeviceCode)
+	mustBeErrNotFound(t, "device token", err)
+
+	_, err = s.GetDeviceToken(ctx, d1.DeviceCode)
+	mustBeErrNotFound(t, "device token", err)
 }
 
 func testUserIdentityCRUD(t *testing.T, s storage.Storage) {
@@ -1379,13 +1572,14 @@ func testAuthSessionCRUD(t *testing.T, s storage.Storage) {
 	now := time.Now().UTC().Round(time.Millisecond)
 
 	session := storage.AuthSession{
-		UserID:      "user1",
-		ConnectorID: "conn1",
-		Nonce:       storage.NewID(),
+		ID:            storage.NewID(),
+		Secret:        storage.NewID(),
+		UserID:        "user1",
+		ConnectorID:   "conn1",
+		ConnectorData: []byte(`{"nameID":"alice","sessionIndex":"session-1"}`),
 		ClientStates: map[string]*storage.ClientAuthState{
 			"client1": {
-				Active:            true,
-				ExpiresAt:         now.Add(24 * time.Hour),
+				AuthenticatedAt:   now,
 				LastActivity:      now,
 				LastTokenIssuedAt: now,
 			},
@@ -1396,6 +1590,14 @@ func testAuthSessionCRUD(t *testing.T, s storage.Storage) {
 		UserAgent:      "TestBrowser/1.0",
 		AbsoluteExpiry: now.Add(24 * time.Hour),
 		IdleExpiry:     now.Add(1 * time.Hour),
+		// A logout in flight: every backend has to carry it, or the upstream
+		// logout callback finds nothing to finish.
+		LogoutState: &storage.LogoutState{
+			PostLogoutRedirectURI: "https://app.example.com/",
+			State:                 "opaque",
+			ClientID:              "client1",
+			ConnectorID:           "conn1",
+		},
 	}
 
 	// Create.
@@ -1408,7 +1610,7 @@ func testAuthSessionCRUD(t *testing.T, s storage.Storage) {
 	mustBeErrAlreadyExists(t, "auth session", err)
 
 	// Get and compare.
-	got, err := s.GetAuthSession(ctx, session.UserID, session.ConnectorID)
+	got, err := s.GetAuthSession(ctx, session.ID)
 	if err != nil {
 		t.Fatalf("get auth session: %v", err)
 	}
@@ -1418,7 +1620,7 @@ func testAuthSessionCRUD(t *testing.T, s storage.Storage) {
 	got.AbsoluteExpiry = got.AbsoluteExpiry.UTC().Round(time.Millisecond)
 	got.IdleExpiry = got.IdleExpiry.UTC().Round(time.Millisecond)
 	for _, cs := range got.ClientStates {
-		cs.ExpiresAt = cs.ExpiresAt.UTC().Round(time.Millisecond)
+		cs.AuthenticatedAt = cs.AuthenticatedAt.UTC().Round(time.Millisecond)
 		cs.LastActivity = cs.LastActivity.UTC().Round(time.Millisecond)
 		cs.LastTokenIssuedAt = cs.LastTokenIssuedAt.UTC().Round(time.Millisecond)
 	}
@@ -1428,20 +1630,21 @@ func testAuthSessionCRUD(t *testing.T, s storage.Storage) {
 
 	// Update: add a new client state.
 	newNow := now.Add(time.Minute)
-	if err := s.UpdateAuthSession(ctx, session.UserID, session.ConnectorID, func(old storage.AuthSession) (storage.AuthSession, error) {
+	if err := s.UpdateAuthSession(ctx, session.ID, func(old storage.AuthSession) (storage.AuthSession, error) {
 		old.ClientStates["client2"] = &storage.ClientAuthState{
-			Active:       true,
-			ExpiresAt:    newNow.Add(24 * time.Hour),
-			LastActivity: newNow,
+			AuthenticatedAt: newNow,
+			LastActivity:    newNow,
 		}
 		old.LastActivity = newNow
+		old.IdleExpiry = newNow.Add(time.Hour)
+		old.ConnectorData = []byte(`{"nameID":"alice","sessionIndex":"session-2"}`)
 		return old, nil
 	}); err != nil {
 		t.Fatalf("update auth session: %v", err)
 	}
 
 	// Get and verify update.
-	got, err = s.GetAuthSession(ctx, session.UserID, session.ConnectorID)
+	got, err = s.GetAuthSession(ctx, session.ID)
 	if err != nil {
 		t.Fatalf("get auth session after update: %v", err)
 	}
@@ -1450,6 +1653,14 @@ func testAuthSessionCRUD(t *testing.T, s storage.Storage) {
 	}
 	if got.ClientStates["client2"] == nil {
 		t.Fatal("expected client2 state to exist")
+	}
+	if want := `{"nameID":"alice","sessionIndex":"session-2"}`; string(got.ConnectorData) != want {
+		t.Errorf("expected connector data %q, got %q", want, got.ConnectorData)
+	}
+	// The idle timeout has to move with the activity that reset it, or a session
+	// never outlives its first one.
+	if !got.IdleExpiry.UTC().Round(time.Millisecond).Equal(newNow.Add(time.Hour)) {
+		t.Errorf("expected idle expiry %v, got %v", newNow.Add(time.Hour), got.IdleExpiry)
 	}
 
 	// List and verify.
@@ -1462,11 +1673,241 @@ func testAuthSessionCRUD(t *testing.T, s storage.Storage) {
 	}
 
 	// Delete.
-	if err := s.DeleteAuthSession(ctx, session.UserID, session.ConnectorID); err != nil {
+	if err := s.DeleteAuthSession(ctx, session.ID); err != nil {
 		t.Fatalf("delete auth session: %v", err)
 	}
 
 	// Get deleted should return ErrNotFound.
-	_, err = s.GetAuthSession(ctx, session.UserID, session.ConnectorID)
+	_, err = s.GetAuthSession(ctx, session.ID)
 	mustBeErrNotFound(t, "auth session", err)
+}
+
+// testUnsetAuthTime checks that auth requests and auth codes can be stored
+// before the user has authenticated, with a zero AuthTime, and that the value
+// reads back as zero. The server creates every auth request this way.
+func testUnsetAuthTime(t *testing.T, s storage.Storage) {
+	ctx := t.Context()
+
+	req := storage.AuthRequest{
+		ID:            storage.NewID(),
+		ClientID:      "client1",
+		ResponseTypes: []string{"code"},
+		Scopes:        []string{"openid"},
+		RedirectURI:   "https://localhost:80/callback",
+		Nonce:         "foo",
+		Expiry:        neverExpire,
+		HMACKey:       []byte("hmac_key"),
+	}
+	if err := s.CreateAuthRequest(ctx, req); err != nil {
+		t.Fatalf("failed creating auth request with unset auth time: %v", err)
+	}
+	gotReq, err := s.GetAuthRequest(ctx, req.ID)
+	if err != nil {
+		t.Fatalf("failed getting auth request: %v", err)
+	}
+	if !gotReq.AuthTime.IsZero() {
+		t.Errorf("auth request: expected zero auth time, got %v", gotReq.AuthTime)
+	}
+
+	// The server updates the request (for example with the chosen connector)
+	// before the user authenticates.
+	if err := s.UpdateAuthRequest(ctx, req.ID, func(old storage.AuthRequest) (storage.AuthRequest, error) {
+		old.ConnectorID = "ldap"
+		return old, nil
+	}); err != nil {
+		t.Fatalf("failed updating auth request with unset auth time: %v", err)
+	}
+	gotReq, err = s.GetAuthRequest(ctx, req.ID)
+	if err != nil {
+		t.Fatalf("failed getting auth request: %v", err)
+	}
+	if !gotReq.AuthTime.IsZero() {
+		t.Errorf("updated auth request: expected zero auth time, got %v", gotReq.AuthTime)
+	}
+
+	code := storage.AuthCode{
+		ID:          storage.NewID(),
+		ClientID:    "client1",
+		RedirectURI: "https://localhost:80/callback",
+		Nonce:       "foo",
+		Scopes:      []string{"openid"},
+		Expiry:      neverExpire,
+		ConnectorID: "ldap",
+		Claims: storage.Claims{
+			UserID:   "1",
+			Username: "jane",
+			Email:    "jane.doe@example.com",
+		},
+	}
+	if err := s.CreateAuthCode(ctx, code); err != nil {
+		t.Fatalf("failed creating auth code with unset auth time: %v", err)
+	}
+	gotCode, err := s.GetAuthCode(ctx, code.ID)
+	if err != nil {
+		t.Fatalf("failed getting auth code: %v", err)
+	}
+	if !gotCode.AuthTime.IsZero() {
+		t.Errorf("auth code: expected zero auth time, got %v", gotCode.AuthTime)
+	}
+}
+
+// testUnsetBlockedUntil checks that a user identity can be stored with a zero
+// BlockedUntil, which is how the server creates every identity, and that a
+// block can be set and cleared again.
+func testUnsetBlockedUntil(t *testing.T, s storage.Storage) {
+	ctx := t.Context()
+
+	now := time.Now().UTC().Round(time.Millisecond)
+
+	// The sql storage keeps the zero time as the Unix epoch on MySQL, so
+	// anything up to the epoch counts as unset.
+	mustBeUnset := func(when string) {
+		t.Helper()
+		got, err := s.GetUserIdentity(ctx, "user1", "conn1")
+		if err != nil {
+			t.Fatalf("%s: get user identity: %v", when, err)
+		}
+		if got.BlockedUntil.After(time.Unix(0, 0)) {
+			t.Errorf("%s: expected unset blocked until, got %v", when, got.BlockedUntil)
+		}
+	}
+
+	u := storage.UserIdentity{
+		UserID:      "user1",
+		ConnectorID: "conn1",
+		Claims: storage.Claims{
+			UserID:   "user1",
+			Username: "jane",
+			Email:    "jane@example.com",
+		},
+		Consents:  make(map[string][]string),
+		CreatedAt: now,
+		LastLogin: now,
+	}
+	if err := s.CreateUserIdentity(ctx, u); err != nil {
+		t.Fatalf("failed creating user identity with unset blocked until: %v", err)
+	}
+	mustBeUnset("created")
+
+	// Every later login updates the identity and leaves BlockedUntil alone.
+	if err := s.UpdateUserIdentity(ctx, u.UserID, u.ConnectorID, func(old storage.UserIdentity) (storage.UserIdentity, error) {
+		old.LastLogin = now.Add(time.Minute)
+		return old, nil
+	}); err != nil {
+		t.Fatalf("failed updating user identity with unset blocked until: %v", err)
+	}
+	mustBeUnset("updated")
+
+	blockedUntil := now.Add(time.Hour)
+	if err := s.UpdateUserIdentity(ctx, u.UserID, u.ConnectorID, func(old storage.UserIdentity) (storage.UserIdentity, error) {
+		old.BlockedUntil = blockedUntil
+		return old, nil
+	}); err != nil {
+		t.Fatalf("failed blocking user identity: %v", err)
+	}
+	got, err := s.GetUserIdentity(ctx, u.UserID, u.ConnectorID)
+	if err != nil {
+		t.Fatalf("failed getting user identity: %v", err)
+	}
+	if gotBlockedUntil := got.BlockedUntil.UTC().Round(time.Millisecond); !gotBlockedUntil.Equal(blockedUntil) {
+		t.Errorf("blocked: expected blocked until %v, got %v", blockedUntil, gotBlockedUntil)
+	}
+
+	if err := s.UpdateUserIdentity(ctx, u.UserID, u.ConnectorID, func(old storage.UserIdentity) (storage.UserIdentity, error) {
+		old.BlockedUntil = time.Time{}
+		return old, nil
+	}); err != nil {
+		t.Fatalf("failed unblocking user identity: %v", err)
+	}
+	mustBeUnset("unblocked")
+
+	if err := s.DeleteUserIdentity(ctx, u.UserID, u.ConnectorID); err != nil {
+		t.Fatalf("failed deleting user identity: %v", err)
+	}
+}
+
+// testAuthSessionLogoutState verifies that storage backends round-trip the
+// LogoutState (including the opaque connector-specific ConnectorState used by
+// SAML for InResponseTo correlation) and can clear it back to nil.
+//
+// Backends serialize LogoutState differently (etcd/kubernetes embed a struct,
+// while SQL and ent store a JSON blob); without this
+// test, missing a field in any of those mirrors would silently break SAML SLO
+// at runtime with "No logout in progress." after the upstream redirect.
+func testAuthSessionLogoutState(t *testing.T, s storage.Storage) {
+	ctx := t.Context()
+
+	now := time.Now().UTC().Round(time.Millisecond)
+
+	session := storage.AuthSession{
+		ID:             storage.NewID(),
+		Secret:         storage.NewID(),
+		UserID:         "user-logout",
+		ConnectorID:    "conn-logout",
+		ClientStates:   map[string]*storage.ClientAuthState{},
+		CreatedAt:      now,
+		LastActivity:   now,
+		AbsoluteExpiry: now.Add(24 * time.Hour),
+		IdleExpiry:     now.Add(1 * time.Hour),
+	}
+
+	if err := s.CreateAuthSession(ctx, session); err != nil {
+		t.Fatalf("create auth session: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = s.DeleteAuthSession(ctx, session.ID)
+	})
+
+	// Initially LogoutState must be nil.
+	got, err := s.GetAuthSession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("get auth session: %v", err)
+	}
+	if got.LogoutState != nil {
+		t.Fatalf("expected nil LogoutState on fresh session, got %+v", got.LogoutState)
+	}
+
+	// Set LogoutState with a non-trivial ConnectorState (mimics SAML's
+	// outgoing LogoutRequest ID used for InResponseTo correlation).
+	want := &storage.LogoutState{
+		PostLogoutRedirectURI: "https://app.example.com/done",
+		State:                 "client-state-xyz",
+		ClientID:              "client1",
+		ConnectorID:           session.ConnectorID,
+		ConnectorState:        []byte("_saml_request_id_12345"),
+	}
+	if err := s.UpdateAuthSession(ctx, session.ID, func(old storage.AuthSession) (storage.AuthSession, error) {
+		old.LogoutState = want
+		return old, nil
+	}); err != nil {
+		t.Fatalf("update auth session with LogoutState: %v", err)
+	}
+
+	got, err = s.GetAuthSession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("get auth session after LogoutState write: %v", err)
+	}
+	if got.LogoutState == nil {
+		t.Fatalf("expected LogoutState to round-trip, got nil")
+	}
+	if diff := pretty.Compare(want, got.LogoutState); diff != "" {
+		t.Errorf("LogoutState did not round-trip: %s", diff)
+	}
+
+	// Clear LogoutState back to nil; the storage must persist nil, not an
+	// empty struct (server uses nil to mean "no logout in progress").
+	if err := s.UpdateAuthSession(ctx, session.ID, func(old storage.AuthSession) (storage.AuthSession, error) {
+		old.LogoutState = nil
+		return old, nil
+	}); err != nil {
+		t.Fatalf("update auth session clearing LogoutState: %v", err)
+	}
+
+	got, err = s.GetAuthSession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("get auth session after LogoutState clear: %v", err)
+	}
+	if got.LogoutState != nil {
+		t.Errorf("expected nil LogoutState after clear, got %+v", got.LogoutState)
+	}
 }

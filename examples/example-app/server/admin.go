@@ -156,14 +156,17 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		if resp, err := s.admin.api.ListClients(ctx, &api.ListClientReq{}); err == nil {
 			for _, c := range resp.Clients {
 				data.Clients = append(data.Clients, AdminClient{
-					ID:                c.Id,
-					Name:              c.Name,
-					RedirectURIs:      c.RedirectUris,
-					TrustedPeers:      c.TrustedPeers,
-					Public:            c.Public,
-					LogoURL:           c.LogoUrl,
-					AllowedConnectors: c.AllowedConnectors,
-					SSOSharedWith:     c.SsoSharedWith,
+					ID:                     c.Id,
+					Name:                   c.Name,
+					RedirectURIs:           c.RedirectUris,
+					TrustedPeers:           c.TrustedPeers,
+					Public:                 c.Public,
+					LogoURL:                c.LogoUrl,
+					AllowedConnectors:      c.AllowedConnectors,
+					SSOSharedWith:          c.SsoSharedWith,
+					BackchannelLogoutURI:   c.BackchannelLogoutUri,
+					PostLogoutRedirectURIs: c.PostLogoutRedirectUris,
+					RefreshTokenLifetime:   c.RefreshTokenLifetime,
 				})
 			}
 		} else {
@@ -227,12 +230,15 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		// connector gave the user, refresh tokens under the encoded sub claim
 		// that ends up in tokens.
 		if data.UserID != "" {
-			if resp, err := s.admin.api.ListAuthSessions(ctx, &api.ListAuthSessionsReq{UserId: data.UserID}); err == nil {
+			req := &api.ListAuthSessionsReq{UserId: data.UserID, ConnectorId: data.ConnectorID}
+			if resp, err := s.admin.api.ListAuthSessions(ctx, req); err == nil {
 				for _, sess := range resp.Sessions {
 					data.Sessions = append(data.Sessions, AdminSession{
+						ID:          sess.Id,
 						UserID:      sess.UserId,
 						ConnectorID: sess.ConnectorId,
 						IPAddress:   sess.IpAddress,
+						UserAgent:   sess.UserAgent,
 						Created:     epochText(sess.CreatedAt),
 						Expires:     epochText(sess.AbsoluteExpiry),
 					})
@@ -267,14 +273,17 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		if resp, err := s.admin.api.GetClient(ctx, &api.GetClientReq{Id: id}); err == nil && resp.Client != nil {
 			c := resp.Client
 			data.EditClient = &AdminClient{
-				ID:                c.Id,
-				Name:              c.Name,
-				RedirectURIs:      c.RedirectUris,
-				TrustedPeers:      c.TrustedPeers,
-				Public:            c.Public,
-				LogoURL:           c.LogoUrl,
-				AllowedConnectors: c.AllowedConnectors,
-				SSOSharedWith:     c.SsoSharedWith,
+				ID:                     c.Id,
+				Name:                   c.Name,
+				RedirectURIs:           c.RedirectUris,
+				TrustedPeers:           c.TrustedPeers,
+				Public:                 c.Public,
+				LogoURL:                c.LogoUrl,
+				AllowedConnectors:      c.AllowedConnectors,
+				SSOSharedWith:          c.SsoSharedWith,
+				BackchannelLogoutURI:   c.BackchannelLogoutUri,
+				PostLogoutRedirectURIs: c.PostLogoutRedirectUris,
+				RefreshTokenLifetime:   c.RefreshTokenLifetime,
 			}
 		} else if err != nil {
 			fail(err)
@@ -314,15 +323,18 @@ func (s *Server) handleAdminCreateClient(w http.ResponseWriter, r *http.Request)
 
 	req := &api.CreateClientReq{
 		Client: &api.Client{
-			Id:                r.FormValue("id"),
-			Name:              r.FormValue("name"),
-			Secret:            r.FormValue("secret"),
-			LogoUrl:           r.FormValue("logo_url"),
-			RedirectUris:      r.Form["redirect_uris"],
-			TrustedPeers:      r.Form["trusted_peers"],
-			AllowedConnectors: r.Form["allowed_connectors"],
-			SsoSharedWith:     r.Form["sso_shared_with"],
-			Public:            r.FormValue("public") != "",
+			Id:                     r.FormValue("id"),
+			Name:                   r.FormValue("name"),
+			Secret:                 r.FormValue("secret"),
+			LogoUrl:                r.FormValue("logo_url"),
+			RedirectUris:           r.Form["redirect_uris"],
+			TrustedPeers:           r.Form["trusted_peers"],
+			AllowedConnectors:      r.Form["allowed_connectors"],
+			SsoSharedWith:          r.Form["sso_shared_with"],
+			BackchannelLogoutUri:   r.FormValue("backchannel_logout_uri"),
+			PostLogoutRedirectUris: r.Form["post_logout_redirect_uris"],
+			RefreshTokenLifetime:   r.FormValue("refresh_token_lifetime"),
+			Public:                 r.FormValue("public") != "",
 		},
 	}
 
@@ -437,9 +449,11 @@ func (s *Server) handleAdminRevokeRefresh(w http.ResponseWriter, r *http.Request
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
+	// The API keys refresh tokens by the sub claim, not by the user id the
+	// connector gave — the same encoding the listing above uses.
 	userID, clientID := r.FormValue("user_id"), r.FormValue("client_id")
 	resp, err := s.admin.api.RevokeRefresh(ctx, &api.RevokeRefreshReq{
-		UserId:   userID,
+		UserId:   idTokenSubject(userID, r.FormValue("connector_id")),
 		ClientId: clientID,
 	})
 	switch {
@@ -491,14 +505,25 @@ func (s *Server) handleAdminUpdateClient(w http.ResponseWriter, r *http.Request)
 	defer cancel()
 
 	id := r.FormValue("id")
+
+	// The form always submits the field, so an emptied box has to reach the API as
+	// a present-but-empty value — that is what clears the URI. Sending nothing
+	// would leave the old one in place, and the box would fill itself back in on
+	// the next load.
+	backchannelLogoutURI := r.FormValue("backchannel_logout_uri")
+	refreshTokenLifetime := r.FormValue("refresh_token_lifetime")
+
 	resp, err := s.admin.api.UpdateClient(ctx, &api.UpdateClientReq{
-		Id:                id,
-		Name:              r.FormValue("name"),
-		LogoUrl:           r.FormValue("logo_url"),
-		RedirectUris:      r.Form["redirect_uris"],
-		TrustedPeers:      r.Form["trusted_peers"],
-		AllowedConnectors: r.Form["allowed_connectors"],
-		SsoSharedWith:     r.Form["sso_shared_with"],
+		Id:                     id,
+		Name:                   r.FormValue("name"),
+		LogoUrl:                r.FormValue("logo_url"),
+		RedirectUris:           r.Form["redirect_uris"],
+		TrustedPeers:           r.Form["trusted_peers"],
+		AllowedConnectors:      r.Form["allowed_connectors"],
+		SsoSharedWith:          r.Form["sso_shared_with"],
+		BackchannelLogoutUri:   &backchannelLogoutURI,
+		PostLogoutRedirectUris: r.Form["post_logout_redirect_uris"],
+		RefreshTokenLifetime:   &refreshTokenLifetime,
 	})
 	switch {
 	case err != nil:
@@ -660,18 +685,16 @@ func (s *Server) handleAdminDeleteSession(w http.ResponseWriter, r *http.Request
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	userID := r.FormValue("user_id")
-	resp, err := s.admin.api.DeleteAuthSession(ctx, &api.DeleteAuthSessionReq{
-		UserId:      userID,
-		ConnectorId: r.FormValue("connector_id"),
-	})
+	// One session is one signed-in browser, so this ends that device and no other.
+	sessionID := r.FormValue("session_id")
+	resp, err := s.admin.api.DeleteAuthSession(ctx, &api.DeleteAuthSessionReq{Id: sessionID})
 	switch {
 	case err != nil:
 		s.adminRedirect(w, r, "", err.Error())
 	case resp.NotFound:
-		s.adminRedirect(w, r, "", fmt.Sprintf("no session for user %q", userID))
+		s.adminRedirect(w, r, "", fmt.Sprintf("no session %q", sessionID))
 	default:
-		s.adminRedirect(w, r, fmt.Sprintf("deleted session for user %q", userID), "")
+		s.adminRedirect(w, r, fmt.Sprintf("deleted session %q", sessionID), "")
 	}
 }
 

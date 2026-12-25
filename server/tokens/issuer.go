@@ -18,27 +18,33 @@ import (
 // tokens (SignAccessToken/SignIDToken) and owns a RefreshStore for refresh-token
 // persistence. The low-level cryptographic signer is an injected dependency.
 type Issuer struct {
-	storage          storage.Storage
-	signer           signer.Signer
-	issuerURL        url.URL
-	idTokensValidFor time.Duration
-	now              func() time.Time
-	logger           *slog.Logger
+	storage      storage.Storage
+	signer       signer.Signer
+	issuerURL    url.URL
+	expiryPolicy *ExpiryPolicy
+	now          func() time.Time
+	logger       *slog.Logger
+
+	// TypedAccessTokenClients lists the clients whose access tokens are typed
+	// at+jwt. The server fills it with the clients that have an ID-JAG policy,
+	// so every other client keeps untyped access tokens.
+	TypedAccessTokenClients map[string]bool
 
 	// Refresh persists and rotates refresh tokens.
 	Refresh *RefreshStore
 }
 
-// NewIssuer wires an issuer from the shared dependencies.
-func NewIssuer(storage storage.Storage, sig signer.Signer, issuerURL url.URL, idTokensValidFor time.Duration, now func() time.Time, logger *slog.Logger) *Issuer {
+// NewIssuer wires an issuer from the shared dependencies. expiry resolves the
+// (possibly per-connector) lifetime of the tokens it mints.
+func NewIssuer(storage storage.Storage, sig signer.Signer, issuerURL url.URL, expiry *ExpiryPolicy, now func() time.Time, logger *slog.Logger) *Issuer {
 	return &Issuer{
-		storage:          storage,
-		signer:           sig,
-		issuerURL:        issuerURL,
-		idTokensValidFor: idTokensValidFor,
-		now:              now,
-		logger:           logger,
-		Refresh:          NewRefreshStore(storage, now, logger),
+		storage:      storage,
+		signer:       sig,
+		issuerURL:    issuerURL,
+		expiryPolicy: expiry,
+		now:          now,
+		logger:       logger,
+		Refresh:      NewRefreshStore(storage, now, logger),
 	}
 }
 
@@ -83,17 +89,30 @@ func (i *Issuer) IssueResponse(ctx context.Context, auth Authorization, code str
 	return ts.Response(i.now()), nil
 }
 
-// SignAccessToken mints an opaque-looking JWT access token. Dex's access token is
-// an ID token bound to a random value, so each access token is unique.
+// SignAccessToken mints an opaque-looking JWT access token. Dex's access token
+// carries ID token claims; the jti claim already makes each one unique, and
+// at_hash is defined for ID tokens only, so the token is minted without it.
+// For a client in TypedAccessTokenClients it is typed at+jwt, so it is not
+// accepted where an ID token is required.
 func (i *Issuer) SignAccessToken(ctx context.Context, auth Authorization) (string, time.Time, error) {
-	return i.SignIDToken(ctx, auth, storage.NewID(), "")
+	typ := ""
+	if i.TypedAccessTokenClients[auth.Client.ID] {
+		typ = signer.TypeAccessToken
+	}
+	return i.signToken(ctx, auth, "", "", typ)
 }
 
 // SignIDToken mints an ID token. accessToken/code, when set, contribute
 // at_hash/c_hash.
 func (i *Issuer) SignIDToken(ctx context.Context, auth Authorization, accessToken, code string) (string, time.Time, error) {
+	return i.signToken(ctx, auth, accessToken, code, "")
+}
+
+// signToken mints a JWT with ID token claims and the given typ header, omitted
+// when typ is empty.
+func (i *Issuer) signToken(ctx context.Context, auth Authorization, accessToken, code, typ string) (string, time.Time, error) {
 	issuedAt := i.now()
-	expiry := issuedAt.Add(i.idTokensValidFor)
+	expiry := issuedAt.Add(i.expiryPolicy.IDTokensValidFor(auth.ConnectorID))
 
 	subjectString, err := GenSubject(auth.Claims.UserID, auth.ConnectorID)
 	if err != nil {
@@ -113,6 +132,8 @@ func (i *Issuer) SignIDToken(ctx context.Context, auth Authorization, accessToke
 	if !auth.AuthTime.IsZero() {
 		tok.AuthTime = auth.AuthTime.Unix()
 	}
+
+	tok.SessionID = auth.SessionID
 
 	signingAlg, err := i.signer.Algorithm(ctx)
 	if err != nil {
@@ -179,11 +200,11 @@ func (i *Issuer) SignIDToken(ctx context.Context, auth Authorization, accessToke
 		return "", expiry, fmt.Errorf("could not serialize claims: %v", err)
 	}
 
-	idToken, err := i.signer.Sign(ctx, payload)
+	token, err := i.signer.SignWithType(ctx, payload, typ)
 	if err != nil {
 		return "", expiry, fmt.Errorf("failed to sign payload: %v", err)
 	}
-	return idToken, expiry, nil
+	return token, expiry, nil
 }
 
 // crossClientTrusted reports whether peerID's client trusts clientID as a peer.

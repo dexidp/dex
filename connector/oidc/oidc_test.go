@@ -8,13 +8,17 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -470,6 +474,25 @@ func TestHandleCallback(t *testing.T) {
 			},
 		},
 		{
+			// A groups claim delivered as a single string must still be run
+			// through the configured groupsFilter, like the array form.
+			name:               "filterGroupClaimsString",
+			userIDKey:          "", // not configured
+			userNameKey:        "", // not configured
+			groupsRegex:        `^.*\d$`,
+			expectUserID:       "subvalue",
+			expectUserName:     "namevalue",
+			expectGroups:       nil,
+			expectedEmailField: "emailvalue",
+			token: map[string]interface{}{
+				"sub":            "subvalue",
+				"name":           "namevalue",
+				"groups":         "groupA",
+				"email":          "emailvalue",
+				"email_verified": true,
+			},
+		},
+		{
 			name:               "filterGroupClaimsMap",
 			userIDKey:          "", // not configured
 			userNameKey:        "", // not configured
@@ -590,6 +613,153 @@ func TestHandleCallback(t *testing.T) {
 	}
 }
 
+func TestHandleCallbackAllowedGroups(t *testing.T) {
+	baseToken := func(groups interface{}) map[string]interface{} {
+		tok := map[string]interface{}{
+			"sub":            "subvalue",
+			"name":           "namevalue",
+			"email":          "emailvalue",
+			"email_verified": true,
+		}
+		if groups != nil {
+			tok["groups"] = groups
+		}
+		return tok
+	}
+
+	const notAllowed = `user "subvalue" is not in any of the required groups [admins]`
+
+	tests := []struct {
+		name                 string
+		insecureEnableGroups bool
+		allowedGroups        []string
+		token                map[string]interface{}
+		expectGroups         []string
+		expectError          string
+	}{
+		{
+			name:          "list set and flag unset allows a member without passing groups through",
+			allowedGroups: []string{"admins"},
+			token:         baseToken([]string{"admins", "developers"}),
+			expectGroups:  nil,
+		},
+		{
+			name:          "list set and flag unset denies a non-member",
+			allowedGroups: []string{"admins"},
+			token:         baseToken([]string{"developers"}),
+			expectError:   notAllowed,
+		},
+		{
+			name:          "list set and flag unset denies a missing claim",
+			allowedGroups: []string{"admins"},
+			token:         baseToken(nil),
+			expectError:   notAllowed,
+		},
+		{
+			name:          "list set and flag unset denies an empty claim",
+			allowedGroups: []string{"admins"},
+			token:         baseToken([]string{}),
+			expectError:   notAllowed,
+		},
+		{
+			name:                 "list set and flag set filters groups as before",
+			insecureEnableGroups: true,
+			allowedGroups:        []string{"admins"},
+			token:                baseToken([]string{"admins", "developers"}),
+			expectGroups:         []string{"admins"},
+		},
+		{
+			name:                 "list set and flag set denies a non-member",
+			insecureEnableGroups: true,
+			allowedGroups:        []string{"admins"},
+			token:                baseToken([]string{"developers"}),
+			expectError:          notAllowed,
+		},
+		{
+			name:         "list unset and flag unset passes no groups",
+			token:        baseToken([]string{"admins", "developers"}),
+			expectGroups: nil,
+		},
+		{
+			name:                 "list unset and flag set passes all groups",
+			insecureEnableGroups: true,
+			token:                baseToken([]string{"admins", "developers"}),
+			expectGroups:         []string{"admins", "developers"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			testServer, err := setupServer(tc.token, true)
+			require.NoError(t, err)
+			defer testServer.Close()
+
+			serverURL := testServer.URL
+			basicAuth := true
+			config := Config{
+				Issuer:               serverURL,
+				ClientID:             "clientID",
+				ClientSecret:         "clientSecret",
+				Scopes:               []string{"email", "groups"},
+				RedirectURI:          fmt.Sprintf("%s/callback", serverURL),
+				InsecureEnableGroups: tc.insecureEnableGroups,
+				AllowedGroups:        tc.allowedGroups,
+				BasicAuthUnsupported: &basicAuth,
+			}
+			conn, err := newConnector(config)
+			require.NoError(t, err)
+			defer conn.Close()
+
+			req, err := newRequestWithAuthCode(serverURL, "someCode")
+			require.NoError(t, err)
+
+			identity, err := conn.HandleCallback(connector.Scopes{Groups: true}, nil, req)
+			if tc.expectError != "" {
+				// The callback handler answers this error type with 403.
+				var groupsErr *connector.UserNotInRequiredGroupsError
+				require.ErrorAs(t, err, &groupsErr)
+				require.EqualError(t, err, tc.expectError)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.expectGroups, identity.Groups)
+		})
+	}
+}
+
+func TestAllowedGroupsStartupWarning(t *testing.T) {
+	testServer, err := setupServer(map[string]interface{}{
+		"sub":            "subvalue",
+		"name":           "namevalue",
+		"email":          "emailvalue",
+		"email_verified": true,
+	}, true)
+	require.NoError(t, err)
+	defer testServer.Close()
+
+	serverURL := testServer.URL
+	basicAuth := true
+	config := Config{
+		Issuer:               serverURL,
+		ClientID:             "clientID",
+		ClientSecret:         "clientSecret",
+		Scopes:               []string{"email", "groups"},
+		RedirectURI:          fmt.Sprintf("%s/callback", serverURL),
+		AllowedGroups:        []string{"admins"},
+		BasicAuthUnsupported: &basicAuth,
+	}
+
+	var logs bytes.Buffer
+	c, err := config.Open("test-connector", slog.New(slog.NewTextHandler(&logs, nil)))
+	require.NoError(t, err)
+	conn, ok := c.(*oidcConnector)
+	require.True(t, ok)
+	defer conn.Close()
+
+	require.Contains(t, logs.String(), "allowedGroups")
+	require.Contains(t, logs.String(), "insecureEnableGroups")
+}
+
 func TestRefresh(t *testing.T) {
 	t.Helper()
 
@@ -670,6 +840,45 @@ func TestRefresh(t *testing.T) {
 	}
 }
 
+// TestRefreshUpstreamRejection verifies that a refresh the upstream refuses keeps
+// the upstream's OAuth2 error, so the server can tell a rejected refresh token
+// apart from other failures.
+func TestRefreshUpstreamRejection(t *testing.T) {
+	mux, err := oidcTestMux(map[string]interface{}{"sub": "subvalue"}, true)
+	require.NoError(t, err)
+
+	testServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/token" {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Add("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(&map[string]string{
+			"error":             "invalid_grant",
+			"error_description": "The refresh token is invalid or expired.",
+		})
+	}))
+	defer testServer.Close()
+
+	conn, err := newConnector(Config{
+		Issuer:       testServer.URL,
+		ClientID:     "clientID",
+		ClientSecret: "clientSecret",
+		Scopes:       []string{"openid", "offline_access"},
+		RedirectURI:  fmt.Sprintf("%s/callback", testServer.URL),
+	})
+	require.NoError(t, err)
+
+	_, err = conn.Refresh(t.Context(), connector.Scopes{OfflineAccess: true}, connector.Identity{
+		ConnectorData: []byte(`{"RefreshToken":"asdf"}`),
+	})
+
+	var retrieveErr *oauth2.RetrieveError
+	require.ErrorAs(t, err, &retrieveErr)
+	require.Equal(t, "invalid_grant", retrieveErr.ErrorCode)
+}
+
 func TestTokenIdentity(t *testing.T) {
 	tokenTypeAccess := "urn:ietf:params:oauth:token-type:access_token"
 	tokenTypeID := "urn:ietf:params:oauth:token-type:id_token"
@@ -748,6 +957,135 @@ func TestTokenIdentity(t *testing.T) {
 			expectEquals(t, identity.Username, "namevalue")
 		})
 	}
+}
+
+// TestTokenIdentityRootCAsWithOverride is a regression test for the override
+// branch of getProvider dropping the rootCAs-aware HTTP client.
+//
+// The connector is configured with both a custom RootCAs trust bundle (the
+// self-signed CA of a TLS test server) and ProviderDiscoveryOverrides, which
+// routes provider construction through getProvider's override branch. An
+// RFC 8693 id_token exchange then verifies the token signature, which requires
+// fetching the JWKS from the TLS server. That fetch uses the provider's
+// build-time HTTP client, so it only succeeds if the override branch retained
+// the rootCAs client.
+//
+// Before the fix the override branch built the provider with
+// context.Background(), discarding the rootCAs client; JWKS verification then
+// fell back to the system trust store and failed with
+// "x509: certificate signed by unknown authority".
+func TestTokenIdentityRootCAsWithOverride(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	testServer, caPEM, err := setupTLSServer(map[string]any{
+		"sub":  "subvalue",
+		"name": "namevalue",
+	}, true)
+	require.NoError(t, err)
+	defer testServer.Close()
+
+	conn, err := newConnector(Config{
+		Issuer:  testServer.URL,
+		Scopes:  []string{"openid", "groups"},
+		RootCAs: []string{caPEM},
+		// Setting an override forces provider construction through the override
+		// branch of getProvider. The JWKS URL matches discovery, so behavior
+		// is otherwise identical to the no-override case.
+		ProviderDiscoveryOverrides: ProviderDiscoveryOverrides{
+			JWKSURL: testServer.URL + "/keys",
+		},
+	})
+	require.NoError(t, err)
+
+	res, err := testServer.Client().Get(testServer.URL + "/token")
+	require.NoError(t, err)
+	defer res.Body.Close()
+
+	var tokenResponse map[string]any
+	require.NoError(t, json.NewDecoder(res.Body).Decode(&tokenResponse))
+
+	origToken := tokenResponse["id_token"].(string)
+	identity, err := conn.TokenIdentity(ctx, "urn:ietf:params:oauth:token-type:id_token", origToken)
+	require.NoError(t, err)
+
+	expectEquals(t, identity.UserID, "subvalue")
+	expectEquals(t, identity.Username, "namevalue")
+}
+
+func TestTokenIdentityKeysFetchTimeout(t *testing.T) {
+	defer func(timeout time.Duration) { jwksFetchTimeout = timeout }(jwksFetchTimeout)
+	jwksFetchTimeout = 200 * time.Millisecond
+
+	backend, err := setupServer(map[string]any{
+		"sub":  "subvalue",
+		"name": "namevalue",
+	}, true)
+	require.NoError(t, err)
+	defer backend.Close()
+	backendURL, err := url.Parse(backend.URL)
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(backendURL)
+
+	// While keysDown is set, the keys endpoint accepts the connection and
+	// never answers. stop releases a hanging request when the test ends.
+	var keysDown atomic.Bool
+	keysDown.Store(true)
+	stop := make(chan struct{})
+	testServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/keys" && keysDown.Load() {
+			select {
+			case <-r.Context().Done():
+			case <-stop:
+			}
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	defer testServer.Close()
+	defer close(stop)
+
+	conn, err := newConnector(Config{
+		Issuer: testServer.URL,
+		Scopes: []string{"openid", "groups"},
+	})
+	require.NoError(t, err)
+
+	res, err := http.Get(testServer.URL + "/token")
+	require.NoError(t, err)
+	defer res.Body.Close()
+	var tokenResponse map[string]any
+	require.NoError(t, json.NewDecoder(res.Body).Decode(&tokenResponse))
+	idToken := tokenResponse["id_token"].(string)
+
+	const tokenTypeID = "urn:ietf:params:oauth:token-type:id_token"
+	ctx := context.Background()
+
+	// Run the exchange in the background so the test fails instead of hanging
+	// when the key fetch has no limit.
+	errc := make(chan error, 1)
+	go func() {
+		_, err := conn.TokenIdentity(ctx, tokenTypeID, idToken)
+		errc <- err
+	}()
+	select {
+	case err := <-errc:
+		require.Error(t, err)
+	case <-time.After(jwksFetchTimeout + 2*time.Second):
+		t.Fatal("token exchange hung, the key fetch is not bounded")
+	}
+
+	// The failed fetch does not stick: once the keys endpoint answers, the
+	// next exchange verifies. go-oidc signals the failed fetch before it clears
+	// it, so a call right after can still get the old error: retry briefly.
+	keysDown.Store(false)
+	var identity connector.Identity
+	require.Eventually(t, func() bool {
+		var err error
+		identity, err = conn.TokenIdentity(ctx, tokenTypeID, idToken)
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond)
+	expectEquals(t, identity.UserID, "subvalue")
 }
 
 func TestPromptType(t *testing.T) {
@@ -871,7 +1209,17 @@ func TestProviderOverride(t *testing.T) {
 	})
 }
 
-func setupServer(tok map[string]interface{}, idTokenDesired bool) (*httptest.Server, error) {
+// issuerURL derives the issuer base URL from the request, honoring TLS so the
+// same handler set can back both plain-HTTP and HTTPS test servers.
+func issuerURL(r *http.Request) string {
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	return fmt.Sprintf("%s://%s", scheme, r.Host)
+}
+
+func oidcTestMux(tok map[string]interface{}, idTokenDesired bool, userInfoOverride ...map[string]interface{}) (*http.ServeMux, error) {
 	key, err := rsa.GenerateKey(rand.Reader, 1024)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate rsa key: %v", err)
@@ -888,7 +1236,7 @@ func setupServer(tok map[string]interface{}, idTokenDesired bool) (*httptest.Ser
 	mux.HandleFunc("/keys", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(&map[string]interface{}{
 			"keys": []map[string]interface{}{{
-				"alg": jwk.Algorithm,
+				"alg": "RS256",
 				"kty": jwk.Algorithm,
 				"kid": jwk.KeyID,
 				"n":   n(&key.PublicKey),
@@ -898,7 +1246,7 @@ func setupServer(tok map[string]interface{}, idTokenDesired bool) (*httptest.Ser
 	})
 
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
-		url := fmt.Sprintf("http://%s", r.Host)
+		url := issuerURL(r)
 		tok["iss"] = url
 		tok["exp"] = time.Now().Add(time.Hour).Unix()
 		tok["aud"] = "clientID"
@@ -922,13 +1270,18 @@ func setupServer(tok map[string]interface{}, idTokenDesired bool) (*httptest.Ser
 		}
 	})
 
+	userInfo := tok
+	if len(userInfoOverride) > 0 {
+		userInfo = userInfoOverride[0]
+	}
+
 	mux.HandleFunc("/userinfo", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(tok)
+		json.NewEncoder(w).Encode(userInfo)
 	})
 
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
-		url := fmt.Sprintf("http://%s", r.Host)
+		url := issuerURL(r)
 
 		json.NewEncoder(w).Encode(&map[string]string{
 			"issuer":                 url,
@@ -939,7 +1292,30 @@ func setupServer(tok map[string]interface{}, idTokenDesired bool) (*httptest.Ser
 		})
 	})
 
+	return mux, nil
+}
+
+func setupServer(tok map[string]interface{}, idTokenDesired bool, userInfoOverride ...map[string]interface{}) (*httptest.Server, error) {
+	mux, err := oidcTestMux(tok, idTokenDesired, userInfoOverride...)
+	if err != nil {
+		return nil, err
+	}
 	return httptest.NewServer(mux), nil
+}
+
+// setupTLSServer starts an HTTPS OIDC test server and returns the server along
+// with its self-signed CA in PEM form, suitable for the connector's RootCAs.
+func setupTLSServer(tok map[string]interface{}, idTokenDesired bool) (*httptest.Server, string, error) {
+	mux, err := oidcTestMux(tok, idTokenDesired)
+	if err != nil {
+		return nil, "", err
+	}
+	srv := httptest.NewTLSServer(mux)
+	caPEM := pem.EncodeToMemory(&pem.Block{
+		Type:  "CERTIFICATE",
+		Bytes: srv.Certificate().Raw,
+	})
+	return srv, string(caPEM), nil
 }
 
 func newToken(key *jose.JSONWebKey, claims map[string]interface{}) (string, error) {
@@ -1117,4 +1493,284 @@ func TestEndSessionURLOverride(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, "https://custom.example.com/logout", conn.endSessionURL)
+}
+
+func TestHandleCallbackUserInfoSubMatch(t *testing.T) {
+	tests := []struct {
+		name string
+		// When set, the userinfo endpoint returns this sub instead of the ID Token's.
+		userInfoSub string
+		expectError bool
+	}{
+		{
+			name: "userinfo sub matches id_token sub",
+		},
+		{
+			name:        "userinfo sub differs from id_token sub",
+			userInfoSub: "other-subvalue",
+			expectError: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var userInfoOverride []map[string]interface{}
+			if tc.userInfoSub != "" {
+				userInfoOverride = append(userInfoOverride, map[string]interface{}{"sub": tc.userInfoSub})
+			}
+
+			testServer, err := setupServer(map[string]interface{}{
+				"sub":            "subvalue",
+				"name":           "namevalue",
+				"email":          "emailvalue",
+				"email_verified": true,
+			}, true, userInfoOverride...)
+			if err != nil {
+				t.Fatal("failed to setup test server", err)
+			}
+			defer testServer.Close()
+
+			basicAuth := true
+			conn, err := newConnector(Config{
+				Issuer:               testServer.URL,
+				ClientID:             "clientID",
+				ClientSecret:         "clientSecret",
+				RedirectURI:          fmt.Sprintf("%s/callback", testServer.URL),
+				GetUserInfo:          true,
+				BasicAuthUnsupported: &basicAuth,
+			})
+			if err != nil {
+				t.Fatal("failed to create new connector", err)
+			}
+
+			req, err := newRequestWithAuthCode(testServer.URL, "someCode")
+			if err != nil {
+				t.Fatal("failed to create request", err)
+			}
+
+			connectorData := []byte(`{"codeChallenge":"","codeChallengeMethod":""}`)
+			identity, err := conn.HandleCallback(connector.Scopes{}, connectorData, req)
+			if tc.expectError {
+				if err == nil {
+					t.Fatalf("expected the userinfo sub mismatch to be rejected, got identity %+v", identity)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal("handle callback failed", err)
+			}
+			expectEquals(t, identity.UserID, "subvalue")
+		})
+	}
+}
+
+func TestTokenIdentityKeysUnavailable(t *testing.T) {
+	backend, err := setupServer(map[string]any{
+		"sub":  "subvalue",
+		"name": "namevalue",
+	}, true)
+	require.NoError(t, err)
+	defer backend.Close()
+	backendURL, err := url.Parse(backend.URL)
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(backendURL)
+
+	// While keysDown is set, the keys endpoint fails.
+	var keysDown atomic.Bool
+	keysDown.Store(true)
+	testServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/keys" && keysDown.Load() {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	defer testServer.Close()
+
+	conn, err := newConnector(Config{
+		Issuer: testServer.URL,
+		Scopes: []string{"openid", "groups"},
+	})
+	require.NoError(t, err)
+
+	res, err := http.Get(testServer.URL + "/token")
+	require.NoError(t, err)
+	defer res.Body.Close()
+	var tokenResponse map[string]any
+	require.NoError(t, json.NewDecoder(res.Body).Decode(&tokenResponse))
+	idToken := tokenResponse["id_token"].(string)
+
+	const tokenTypeID = "urn:ietf:params:oauth:token-type:id_token"
+	ctx := context.Background()
+
+	var unavailableErr *connector.UpstreamUnavailableError
+	_, err = conn.TokenIdentity(ctx, tokenTypeID, idToken)
+	require.ErrorAs(t, err, &unavailableErr)
+
+	// go-oidc signals the failed fetch before it clears it, so a call right
+	// after can still get the old error: retry briefly.
+	keysDown.Store(false)
+	var identity connector.Identity
+	require.Eventually(t, func() bool {
+		var err error
+		identity, err = conn.TokenIdentity(ctx, tokenTypeID, idToken)
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond)
+	expectEquals(t, identity.UserID, "subvalue")
+
+	// A token signed with another key does not verify. That is not an outage.
+	otherKey, err := rsa.GenerateKey(rand.Reader, 1024)
+	require.NoError(t, err)
+	forged, err := newToken(&jose.JSONWebKey{Key: otherKey, KeyID: "keyId", Algorithm: "RSA"}, map[string]any{
+		"iss": testServer.URL,
+		"sub": "subvalue",
+		"aud": "clientID",
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	require.NoError(t, err)
+	_, err = conn.TokenIdentity(ctx, tokenTypeID, forged)
+	require.Error(t, err)
+	require.False(t, errors.As(err, &unavailableErr), "a token that does not verify is not an upstream outage: %v", err)
+}
+
+func TestTokenIdentityAlgFetchingKeys(t *testing.T) {
+	backend, err := setupServer(map[string]any{"sub": "subvalue"}, true)
+	require.NoError(t, err)
+	defer backend.Close()
+	conn, err := newConnector(Config{Issuer: backend.URL, Scopes: []string{"openid"}})
+	require.NoError(t, err)
+
+	// go-jose puts the header's alg into its parse error, so the token
+	// controls this text. It must not turn into an upstream outage.
+	enc := base64.RawURLEncoding.EncodeToString
+	token := enc([]byte(`{"alg":"fetching keys","kid":"keyId"}`)) + "." + enc([]byte(`{"sub":"subvalue"}`)) + "." + enc([]byte("sig"))
+
+	_, err = conn.TokenIdentity(context.Background(), "urn:ietf:params:oauth:token-type:id_token", token)
+
+	require.Error(t, err)
+	var unavailableErr *connector.UpstreamUnavailableError
+	require.False(t, errors.As(err, &unavailableErr), "a malformed token is not an upstream outage: %v", err)
+}
+
+func TestTokenIdentityCanceled(t *testing.T) {
+	backend, err := setupServer(map[string]any{"sub": "subvalue"}, true)
+	require.NoError(t, err)
+	defer backend.Close()
+	conn, err := newConnector(Config{Issuer: backend.URL, Scopes: []string{"openid"}})
+	require.NoError(t, err)
+	res, err := http.Get(backend.URL + "/token")
+	require.NoError(t, err)
+	defer res.Body.Close()
+	var tokenResponse map[string]any
+	require.NoError(t, json.NewDecoder(res.Body).Decode(&tokenResponse))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err = conn.TokenIdentity(ctx, "urn:ietf:params:oauth:token-type:id_token", tokenResponse["id_token"].(string))
+
+	require.Error(t, err)
+	var unavailableErr *connector.UpstreamUnavailableError
+	require.False(t, errors.As(err, &unavailableErr), "a canceled request is not an upstream outage: %v", err)
+}
+
+// The provider's error response on the callback redirect maps to the typed
+// error the server renders with a matching status.
+func TestHandleCallbackErrorParam(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		query  string
+		target any
+	}{
+		{"access denied", "error=access_denied&error_description=the+user+denied+access", new(*connector.AccessDeniedError)},
+		{"provider server error", "error=server_error", new(*connector.UpstreamUnavailableError)},
+		{"provider temporarily unavailable", "error=temporarily_unavailable", new(*connector.UpstreamUnavailableError)},
+		{"other error code", "error=invalid_request", new(*connector.OAuth2Error)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest("GET", "/?"+tc.query, nil)
+			require.NoError(t, err)
+
+			c := &oidcConnector{}
+			_, err = c.HandleCallback(connector.Scopes{}, nil, req)
+			require.Error(t, err)
+			require.ErrorAs(t, err, tc.target)
+		})
+	}
+}
+
+// A failed code exchange keeps its upstream error classified: a rejected
+// authorization code is an InvalidGrantError, a provider outage is an
+// UpstreamUnavailableError, and anything else stays a server fault.
+func TestHandleCallbackExchangeErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		statusCode int
+		body       map[string]string
+		target     any // nil means the error must stay unclassified
+	}{
+		{"invalid grant", http.StatusBadRequest, map[string]string{"error": "invalid_grant"}, new(*connector.InvalidGrantError)},
+		{"provider server error", http.StatusBadRequest, map[string]string{"error": "server_error"}, new(*connector.UpstreamUnavailableError)},
+		{"provider 5xx", http.StatusBadGateway, nil, new(*connector.UpstreamUnavailableError)},
+		{"unclassified provider rejection", http.StatusUnauthorized, map[string]string{"error": "invalid_client"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.statusCode)
+				json.NewEncoder(w).Encode(tc.body)
+			}))
+			defer s.Close()
+
+			c := &oidcConnector{
+				oauth2Config: &oauth2.Config{
+					ClientID:     "client-id",
+					ClientSecret: "client-secret",
+					Endpoint:     oauth2.Endpoint{TokenURL: s.URL},
+				},
+				httpClient: s.Client(),
+			}
+
+			req, err := http.NewRequest("GET", "/?code=some-code", nil)
+			require.NoError(t, err)
+
+			_, err = c.HandleCallback(connector.Scopes{}, nil, req)
+			require.Error(t, err)
+
+			if tc.target == nil {
+				var grantErr *connector.InvalidGrantError
+				var unavailableErr *connector.UpstreamUnavailableError
+				require.False(t, errors.As(err, &grantErr))
+				require.False(t, errors.As(err, &unavailableErr))
+				return
+			}
+			require.ErrorAs(t, err, tc.target)
+		})
+	}
+}
+
+// A token endpoint Dex cannot reach is an upstream outage, not an internal
+// fault.
+func TestHandleCallbackExchangeUnreachable(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	tokenURL := s.URL
+	httpClient := s.Client()
+	s.Close()
+
+	c := &oidcConnector{
+		oauth2Config: &oauth2.Config{
+			ClientID:     "client-id",
+			ClientSecret: "client-secret",
+			Endpoint:     oauth2.Endpoint{TokenURL: tokenURL},
+		},
+		httpClient: httpClient,
+	}
+
+	req, err := http.NewRequest("GET", "/?code=some-code", nil)
+	require.NoError(t, err)
+
+	_, err = c.HandleCallback(connector.Scopes{}, nil, req)
+	require.Error(t, err)
+
+	var unavailableErr *connector.UpstreamUnavailableError
+	require.ErrorAs(t, err, &unavailableErr)
 }

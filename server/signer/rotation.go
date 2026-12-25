@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/hex"
@@ -35,37 +36,62 @@ type rotationStrategy struct {
 	// Algorithm used for newly generated signing keys.
 	algorithm jose.SignatureAlgorithm
 
-	// Local signer keys can be RSA, ECDSA, or Ed25519 depending on the configured algorithm.
+	// Local signer keys can be RSA, ECDSA, Ed25519 or ML-DSA depending on the configured algorithm.
 	key func() (crypto.Signer, error)
+}
+
+// localKeyGenerators maps each algorithm supported for local key rotation to a
+// function generating a new key for it. RSA key sizes grow with the hash size so
+// that the key strength matches the strength of the digest.
+var localKeyGenerators = map[jose.SignatureAlgorithm]func() (crypto.Signer, error){
+	jose.RS256:   rsaKeyGenerator(2048),
+	jose.RS384:   rsaKeyGenerator(3072),
+	jose.RS512:   rsaKeyGenerator(4096),
+	jose.ES256:   ecdsaKeyGenerator(elliptic.P256()),
+	jose.ES384:   ecdsaKeyGenerator(elliptic.P384()),
+	jose.ES512:   ecdsaKeyGenerator(elliptic.P521()),
+	jose.EdDSA:   ed25519Key,
+	jose.MLDSA44: mldsaKeyGenerator(mldsa.MLDSA44()),
+	jose.MLDSA65: mldsaKeyGenerator(mldsa.MLDSA65()),
+	jose.MLDSA87: mldsaKeyGenerator(mldsa.MLDSA87()),
+}
+
+func rsaKeyGenerator(bits int) func() (crypto.Signer, error) {
+	return func() (crypto.Signer, error) {
+		return rsa.GenerateKey(rand.Reader, bits)
+	}
+}
+
+func ecdsaKeyGenerator(curve elliptic.Curve) func() (crypto.Signer, error) {
+	return func() (crypto.Signer, error) {
+		return ecdsa.GenerateKey(curve, rand.Reader)
+	}
+}
+
+func ed25519Key() (crypto.Signer, error) {
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	return key, err
+}
+
+func mldsaKeyGenerator(params mldsa.Parameters) func() (crypto.Signer, error) {
+	return func() (crypto.Signer, error) {
+		return mldsa.GenerateKey(params)
+	}
 }
 
 // rotationStrategyForAlgorithm builds a key rotation strategy for the provided
 // local signer algorithm.
 func rotationStrategyForAlgorithm(rotationFrequency, idTokenValidFor time.Duration, algorithm jose.SignatureAlgorithm) (rotationStrategy, error) {
-	strategy := rotationStrategy{
+	key, ok := localKeyGenerators[algorithm]
+	if !ok {
+		return rotationStrategy{}, fmt.Errorf("unsupported local signer algorithm %q", algorithm)
+	}
+	return rotationStrategy{
 		rotationFrequency: rotationFrequency,
 		idTokenValidFor:   idTokenValidFor,
 		algorithm:         algorithm,
-	}
-	// Only RS256, ES256, and EdDSA are supported for local key rotation; all other algorithms are handled by the default case.
-	switch algorithm { //nolint:exhaustive
-	case jose.RS256:
-		strategy.key = func() (crypto.Signer, error) {
-			return rsa.GenerateKey(rand.Reader, 2048)
-		}
-	case jose.ES256:
-		strategy.key = func() (crypto.Signer, error) {
-			return ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		}
-	case jose.EdDSA:
-		strategy.key = func() (crypto.Signer, error) {
-			_, priv, err := ed25519.GenerateKey(rand.Reader)
-			return priv, err
-		}
-	default:
-		return rotationStrategy{}, fmt.Errorf("unsupported local signer algorithm %q", algorithm)
-	}
-	return strategy, nil
+		key:               key,
+	}, nil
 }
 
 func newJWKPair(key crypto.Signer, algorithm jose.SignatureAlgorithm) (priv, pub *jose.JSONWebKey, err error) {
@@ -75,17 +101,19 @@ func newJWKPair(key crypto.Signer, algorithm jose.SignatureAlgorithm) (priv, pub
 	}
 	keyID := hex.EncodeToString(b)
 
-	return &jose.JSONWebKey{
-			Key:       key,
-			KeyID:     keyID,
-			Algorithm: string(algorithm),
-			Use:       "sig",
-		}, &jose.JSONWebKey{
-			Key:       key.Public(),
-			KeyID:     keyID,
-			Algorithm: string(algorithm),
-			Use:       "sig",
-		}, nil
+	priv = &jose.JSONWebKey{
+		Key:       key,
+		KeyID:     keyID,
+		Algorithm: string(algorithm),
+		Use:       "sig",
+	}
+	pub = &jose.JSONWebKey{
+		Key:       key.Public(),
+		KeyID:     keyID,
+		Algorithm: string(algorithm),
+		Use:       "sig",
+	}
+	return priv, pub, nil
 }
 
 type keyRotator struct {
@@ -97,9 +125,18 @@ type keyRotator struct {
 	logger *slog.Logger
 }
 
-func (k keyRotator) rotationReason(keys storage.Keys, tNow time.Time) string {
+// rotationReason reports why the signing key must be rotated now, or "" if it
+// does not have to be. When checkAlgorithm is set, a signing key whose algorithm
+// differs from the configured one is rotated as well.
+func (k keyRotator) rotationReason(keys storage.Keys, tNow time.Time, checkAlgorithm bool) string {
 	if keys.SigningKey == nil {
 		return "missing signing key"
+	}
+
+	if checkAlgorithm {
+		if alg, err := signatureAlgorithm(keys.SigningKey); err == nil && alg != k.strategy.algorithm {
+			return "signing algorithm changed"
+		}
 	}
 
 	if tNow.Before(keys.NextRotation) {
@@ -108,13 +145,17 @@ func (k keyRotator) rotationReason(keys storage.Keys, tNow time.Time) string {
 	return "expired"
 }
 
-func (k keyRotator) rotate() error {
+// rotate replaces the signing key if rotationReason requires it. checkAlgorithm
+// is set only on startup: switching the configured algorithm and restarting
+// then takes effect immediately, while instances that share storage but are
+// configured with different algorithms do not keep rotating each other's keys.
+func (k keyRotator) rotate(checkAlgorithm bool) error {
 	keys, err := k.GetKeys(context.Background())
 	if err != nil && err != storage.ErrNotFound {
 		return fmt.Errorf("get keys: %v", err)
 	}
 
-	reason := k.rotationReason(keys, k.now())
+	reason := k.rotationReason(keys, k.now(), checkAlgorithm)
 	if reason == "" {
 		return nil
 	}
@@ -133,7 +174,7 @@ func (k keyRotator) rotate() error {
 	var nextRotation time.Time
 	err = k.Storage.UpdateKeys(context.Background(), func(keys storage.Keys) (storage.Keys, error) {
 		tNow := k.now()
-		reason := k.rotationReason(keys, tNow)
+		reason := k.rotationReason(keys, tNow, checkAlgorithm)
 
 		// if you are running multiple instances of dex, another instance
 		// could have already rotated the keys.

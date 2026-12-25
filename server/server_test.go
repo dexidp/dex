@@ -799,7 +799,7 @@ func TestOAuth2ImplicitFlow(t *testing.T) {
 	var (
 		reqDump, respDump []byte
 		gotIDToken        bool
-		state             = "a_state"
+		state             = "a_state/with=reserved&chars"
 		nonce             = "a_nonce"
 	)
 	defer func() {
@@ -862,9 +862,12 @@ func TestOAuth2ImplicitFlow(t *testing.T) {
 		if u.Fragment == "" {
 			return fmt.Errorf("url has no fragment: %s", u)
 		}
-		v, err := url.ParseQuery(u.Fragment)
+		v, err := url.ParseQuery(u.EscapedFragment())
 		if err != nil {
 			return fmt.Errorf("failed to parse fragment: %v", err)
+		}
+		if got := v.Get("state"); got != state {
+			return fmt.Errorf("state was %q, but want %q", got, state)
 		}
 		rawIDToken := v.Get("id_token")
 		if rawIDToken == "" {
@@ -1260,78 +1263,6 @@ func TestPasswordDBUsernamePrompt(t *testing.T) {
 	expected := "Email Address"
 	if actual := conn.Prompt(); actual != expected {
 		t.Errorf("expected %v, got %v", expected, actual)
-	}
-}
-
-type storageWithKeysTrigger struct {
-	storage.Storage
-	f func()
-}
-
-func (s storageWithKeysTrigger) GetKeys(ctx context.Context) (storage.Keys, error) {
-	s.f()
-	return s.Storage.GetKeys(ctx)
-}
-
-func TestKeyCacher(t *testing.T) {
-	tNow := time.Now()
-	now := func() time.Time { return tNow }
-	ctx := t.Context()
-	logger := newLogger(t)
-	s := memory.New(logger)
-
-	tests := []struct {
-		before            func()
-		wantCallToStorage bool
-	}{
-		{
-			before:            func() {},
-			wantCallToStorage: true,
-		},
-		{
-			before: func() {
-				s.UpdateKeys(ctx, func(old storage.Keys) (storage.Keys, error) {
-					old.NextRotation = tNow.Add(time.Minute)
-					return old, nil
-				})
-			},
-			wantCallToStorage: true,
-		},
-		{
-			before:            func() {},
-			wantCallToStorage: false,
-		},
-		{
-			before: func() {
-				tNow = tNow.Add(time.Hour)
-			},
-			wantCallToStorage: true,
-		},
-		{
-			before: func() {
-				tNow = tNow.Add(time.Hour)
-				s.UpdateKeys(ctx, func(old storage.Keys) (storage.Keys, error) {
-					old.NextRotation = tNow.Add(time.Minute)
-					return old, nil
-				})
-			},
-			wantCallToStorage: true,
-		},
-		{
-			before:            func() {},
-			wantCallToStorage: false,
-		},
-	}
-
-	gotCall := false
-	s = newKeyCacher(storageWithKeysTrigger{s, func() { gotCall = true }}, now)
-	for i, tc := range tests {
-		gotCall = false
-		tc.before()
-		s.GetKeys(t.Context())
-		if gotCall != tc.wantCallToStorage {
-			t.Errorf("case %d: expected call to storage=%t got call to storage=%t", i, tc.wantCallToStorage, gotCall)
-		}
 	}
 }
 
@@ -1732,6 +1663,7 @@ func TestConnectorFailureHandling(t *testing.T) {
 		name                       string
 		connectors                 []storage.Connector
 		continueOnConnectorFailure bool
+		apiConnectorsCRUD          bool
 		wantErr                    bool
 		wantErrContains            string
 		expectConnectors           []string // IDs of connectors that should be loaded successfully
@@ -1862,10 +1794,56 @@ func TestConnectorFailureHandling(t *testing.T) {
 			wantErr:                    true,
 			wantErrContains:            "no connectors specified",
 		},
+		{
+			name:                       "no connectors with empty connectors allowed",
+			connectors:                 []storage.Connector{},
+			continueOnConnectorFailure: true,
+			apiConnectorsCRUD:          true,
+			wantErr:                    false,
+			expectConnectors:           []string{},
+		},
+		{
+			name:                       "no connectors with empty connectors allowed and no partial start",
+			connectors:                 []storage.Connector{},
+			continueOnConnectorFailure: false,
+			apiConnectorsCRUD:          true,
+			wantErr:                    false,
+			expectConnectors:           []string{},
+		},
+		{
+			name: "all connectors fail with empty connectors allowed",
+			connectors: []storage.Connector{
+				{
+					ID:   "bad",
+					Type: "nonexistent",
+					Name: "Bad",
+				},
+			},
+			continueOnConnectorFailure: true,
+			apiConnectorsCRUD:          true,
+			wantErr:                    false,
+			expectConnectors:           []string{},
+		},
+		{
+			name: "broken connector with empty connectors allowed and no partial start",
+			connectors: []storage.Connector{
+				{
+					ID:   "bad",
+					Type: "nonexistent",
+					Name: "Bad",
+				},
+			},
+			continueOnConnectorFailure: false,
+			apiConnectorsCRUD:          true,
+			wantErr:                    true,
+			wantErrContains:            "Failed to open connector bad",
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			setAPIConnectorsCRUD(t, tc.apiConnectorsCRUD)
+
 			logger := newLogger(t)
 
 			sig, err := signer.NewMockSigner(testKey)
@@ -1932,6 +1910,48 @@ func TestConnectorFailureHandling(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEmptyConnectorsPicksUpAddedConnector(t *testing.T) {
+	ctx := t.Context()
+
+	setAPIConnectorsCRUD(t, true)
+
+	httpServer, s := newTestServerWith(t, nil, func(c *Config) {
+		require.NoError(t, c.Storage.CreateClient(ctx, storage.Client{
+			ID:           "test",
+			RedirectURIs: []string{"http://example.com/callback"},
+		}))
+	})
+	defer httpServer.Close()
+
+	authURL := httpServer.URL + "/auth?response_type=code&client_id=test&redirect_uri=http://example.com/callback&scope=openid"
+
+	rr := httptest.NewRecorder()
+	s.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, authURL, nil))
+	require.Equal(t, http.StatusBadRequest, rr.Code)
+	require.Contains(t, rr.Body.String(), "No connectors available")
+
+	// Add a connector the same way the connectors API does.
+	require.NoError(t, s.storage.CreateConnector(ctx, mockConnector("mock")))
+
+	_, ok := s.connectors.Cached("mock")
+	require.False(t, ok, "connector should not be opened before login")
+
+	rr = httptest.NewRecorder()
+	s.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, authURL, nil))
+	require.Equal(t, http.StatusFound, rr.Code)
+
+	connectorURL := rr.Header().Get("Location")
+	require.Contains(t, connectorURL, "/auth/mock")
+
+	// Following the redirect opens the new connector without a restart.
+	rr = httptest.NewRecorder()
+	s.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, connectorURL, nil))
+	require.Equal(t, http.StatusFound, rr.Code)
+
+	_, ok = s.connectors.Cached("mock")
+	require.True(t, ok, "connector should be opened after login")
 }
 
 func TestHandleHealth(t *testing.T) {
