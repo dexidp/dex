@@ -11,11 +11,14 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/dexidp/dex/pkg/health"
+	"github.com/dexidp/dex/storage"
 	"github.com/dexidp/dex/storage/kubernetes/k8sapi"
 )
 
@@ -436,6 +439,55 @@ func TestClientReturnsThrottlingPastBudget(t *testing.T) {
 	elapsed := time.Since(start)
 	require.GreaterOrEqual(t, elapsed, 200*time.Millisecond, "the pauses use most of the budget")
 	require.Less(t, elapsed, 5*time.Second)
+}
+
+// Throttle the readiness check's create once and its delete on every attempt.
+type throttledHealthTransport struct {
+	creates, deletes int
+	createdAt        time.Time
+}
+
+func (tr *throttledHealthTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		req.Body.Close()
+	}
+	resp := &http.Response{Request: req, Body: http.NoBody, StatusCode: http.StatusTooManyRequests}
+	switch req.Method {
+	case http.MethodPost:
+		tr.creates++
+		if tr.creates == 2 {
+			tr.createdAt = time.Now()
+			resp.StatusCode = http.StatusCreated
+			return resp, nil
+		}
+	case http.MethodDelete:
+		tr.deletes++
+	}
+	resp.Header = http.Header{"Retry-After": {"32"}}
+	return resp, nil
+}
+
+func TestThrottledStorageCheckFinishesBeforeTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tr := &throttledHealthTransport{}
+		cli := &client{
+			client:     &http.Client{Transport: tr},
+			baseURL:    "https://api.example.com",
+			apiVersion: "dex.coreos.com/v1",
+			namespace:  "default",
+		}
+		check := storage.NewCustomHealthCheckFunc(cli, time.Now)
+
+		start := time.Now()
+		details, err := check(t.Context())
+		require.NoError(t, err)
+		require.NotNil(t, details, "the check should report throttling")
+		require.Equal(t, 2, tr.creates)
+		require.GreaterOrEqual(t, tr.deletes, 2)
+		require.Less(t, time.Since(start), health.DefaultTimeout)
+		require.LessOrEqual(t, tr.createdAt.Sub(start), 3*time.Second)
+		require.LessOrEqual(t, time.Since(tr.createdAt), 3*time.Second)
+	})
 }
 
 func TestThrottlePause(t *testing.T) {

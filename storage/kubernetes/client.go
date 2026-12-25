@@ -386,8 +386,9 @@ func (cli *client) put(resource, name string, v interface{}) error {
 }
 
 // throttleRetryBudget bounds the total pause before the retries of a request
-// that the API server throttled. It is a variable for tests.
-var throttleRetryBudget = 10 * time.Second
+// that the API server throttled. The readiness check creates and deletes an
+// auth request within ten seconds, so leave time for both calls and their I/O.
+var throttleRetryBudget = 3 * time.Second
 
 // minThrottlePause is the first pause without Retry-After, and the least
 // budget worth another retry.
