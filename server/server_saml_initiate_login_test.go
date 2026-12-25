@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"errors"
+	"html"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -110,7 +111,7 @@ func TestUnsolicitedSAMLResponseRefused(t *testing.T) {
 		form url.Values
 		want string
 	}{
-		{name: "empty RelayState", path: "/dex/callback", form: url.Values{"SAMLResponse": {"unsolicited"}}, want: "User session error."},
+		{name: "empty RelayState", path: "/dex/callback", form: url.Values{"SAMLResponse": {"unsolicited"}}, want: "The identity provider didn't return the RelayState parameter."},
 		{name: "unknown client", path: "/dex/callback", form: url.Values{"RelayState": {"unknown"}, "SAMLResponse": {"unsolicited"}}, want: expired},
 		{name: "client without the URI", path: "/dex/callback", form: url.Values{"RelayState": {"no-uri"}, "SAMLResponse": {"unsolicited"}}, want: expired},
 		{name: "insecure URI in the storage", path: "/dex/callback", form: url.Values{"RelayState": {"insecure"}, "SAMLResponse": {"unsolicited"}}, want: expired},
@@ -125,7 +126,7 @@ func TestUnsolicitedSAMLResponseRefused(t *testing.T) {
 			rr := postCallback(s, tc.path, tc.form)
 
 			require.Equal(t, http.StatusBadRequest, rr.Code)
-			require.Contains(t, rr.Body.String(), tc.want)
+			require.Contains(t, html.UnescapeString(rr.Body.String()), tc.want)
 			require.Empty(t, rr.Header().Get("Location"))
 			require.Zero(t, saml.responses, "the response must not be read")
 		})

@@ -24,12 +24,12 @@ func (h *Handler) handleConnectorCallback(w http.ResponseWriter, r *http.Request
 	switch r.Method {
 	case http.MethodGet: // OAuth2 callback
 		if authID = r.URL.Query().Get("state"); authID == "" {
-			h.renderError(r, w, http.StatusBadRequest, "User session error.")
+			h.renderError(r, w, http.StatusBadRequest, "The identity provider didn't return the state parameter.")
 			return
 		}
 	case http.MethodPost: // SAML POST binding
 		if authID = r.PostFormValue("RelayState"); authID == "" {
-			h.renderError(r, w, http.StatusBadRequest, "User session error.")
+			h.renderError(r, w, http.StatusBadRequest, "The identity provider didn't return the RelayState parameter.")
 			return
 		}
 	}
