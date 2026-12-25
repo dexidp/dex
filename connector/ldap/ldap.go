@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/go-ldap/ldap/v3"
@@ -727,14 +728,30 @@ func (c *ldapConnector) groups(ctx context.Context, user ldap.Entry) ([]string, 
 		return nil, nil
 	}
 
+	// Avoid opening a connection when there is nothing to search for.
+	if !slices.ContainsFunc(c.GroupSearch.UserMatchers, func(m UserMatcher) bool {
+		return len(c.getAttrs(user, m.UserAttr)) > 0
+	}) {
+		return nil, nil
+	}
+
+	var names []string
+	err := c.do(ctx, func(conn *ldap.Conn) error {
+		var err error
+		names, err = c.searchGroups(conn, user)
+		return err
+	})
+	return names, err
+}
+
+func (c *ldapConnector) searchGroups(conn *ldap.Conn, user ldap.Entry) ([]string, error) {
 	var groupNames []string
-	var seenGroupNames map[string]struct{}
 
 	for _, matcher := range c.GroupSearch.UserMatchers {
 		// Initial Search
 		var groups []*ldap.Entry
 		for _, attr := range c.getAttrs(user, matcher.UserAttr) {
-			obtained, filter, err := c.queryGroups(ctx, matcher.GroupAttr, attr)
+			obtained, filter, err := c.queryGroups(conn, matcher.GroupAttr, attr)
 			if err != nil {
 				return nil, err
 			}
@@ -757,22 +774,12 @@ func (c *ldapConnector) groups(ctx context.Context, user ldap.Entry) ([]string, 
 					)
 				}
 				groupNames = append(groupNames, name)
-				if seenGroupNames != nil {
-					seenGroupNames[name] = struct{}{}
-				}
 			}
 			continue
 		}
 
 		// Recursive Search
 		c.logger.Info("Recursive group search enabled", "groupAttr", matcher.GroupAttr, "recursionAttr", matcher.RecursionGroupAttr)
-		if seenGroupNames == nil {
-			seenGroupNames = make(map[string]struct{}, len(groupNames)+len(groups))
-			// Earlier non-recursive matchers may already have contributed names.
-			for _, name := range groupNames {
-				seenGroupNames[name] = struct{}{}
-			}
-		}
 		for {
 			var nextLevel []*ldap.Entry
 			for _, group := range groups {
@@ -783,16 +790,22 @@ func (c *ldapConnector) groups(ctx context.Context, user ldap.Entry) ([]string, 
 				}
 
 				// Prevent duplicates and circular references.
-				if _, duplicate := seenGroupNames[name]; duplicate {
-					c.logger.Debug("Found duplicate group", "name", name)
+				duplicate := false
+				for _, existingName := range groupNames {
+					if name == existingName {
+						c.logger.Debug("Found duplicate group", "name", name)
+						duplicate = true
+						break
+					}
+				}
+				if duplicate {
 					continue
 				}
 
 				groupNames = append(groupNames, name)
-				seenGroupNames[name] = struct{}{}
 
 				// Search for parent groups using the group's DN.
-				parents, filter, err := c.queryGroups(ctx, matcher.RecursionGroupAttr, group.DN)
+				parents, filter, err := c.queryGroups(conn, matcher.RecursionGroupAttr, group.DN)
 				if err != nil {
 					return nil, err
 				}
@@ -811,7 +824,7 @@ func (c *ldapConnector) groups(ctx context.Context, user ldap.Entry) ([]string, 
 	return groupNames, nil
 }
 
-func (c *ldapConnector) queryGroups(ctx context.Context, memberAttr, dn string) ([]*ldap.Entry, string, error) {
+func (c *ldapConnector) queryGroups(conn *ldap.Conn, memberAttr, dn string) ([]*ldap.Entry, string, error) {
 	filter := fmt.Sprintf("(%s=%s)", memberAttr, ldap.EscapeFilter(dn))
 	if c.GroupSearch.Filter != "" {
 		filter = fmt.Sprintf("(&%s%s)", c.GroupSearch.Filter, filter)
@@ -824,28 +837,21 @@ func (c *ldapConnector) queryGroups(ctx context.Context, memberAttr, dn string) 
 		Attributes: []string{c.GroupSearch.NameAttr},
 	}
 
-	var entries []*ldap.Entry
-	if err := c.do(ctx, func(conn *ldap.Conn) error {
-		c.logger.Info(
-			"performing ldap search",
-			"base_dn", req.BaseDN,
-			"scope", scopeString(req.Scope),
-			"filter", req.Filter,
-		)
-		resp, err := conn.Search(req)
-		if err != nil {
-			if ldapErr, ok := err.(*ldap.Error); ok && ldapErr.ResultCode == ldap.LDAPResultNoSuchObject {
-				c.logger.Info("LDAP search returned no groups", "filter", filter)
-				return nil
-			}
-			return fmt.Errorf("ldap: search failed: %v", err)
+	c.logger.Info(
+		"performing ldap search",
+		"base_dn", req.BaseDN,
+		"scope", scopeString(req.Scope),
+		"filter", req.Filter,
+	)
+	resp, err := conn.Search(req)
+	if err != nil {
+		if ldapErr, ok := err.(*ldap.Error); ok && ldapErr.ResultCode == ldap.LDAPResultNoSuchObject {
+			c.logger.Info("LDAP search returned no groups", "filter", filter)
+			return nil, filter, nil
 		}
-		entries = append(entries, resp.Entries...)
-		return nil
-	}); err != nil {
-		return nil, filter, err
+		return nil, filter, fmt.Errorf("ldap: search failed: %v", err)
 	}
-	return entries, filter, nil
+	return resp.Entries, filter, nil
 }
 
 func (c *ldapConnector) Prompt() string {

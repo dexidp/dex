@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/go-ldap/ldap/v3"
 	"github.com/kylelemons/godebug/pretty"
 
 	"github.com/dexidp/dex/connector"
@@ -675,6 +676,16 @@ func TestNestedGroups(t *testing.T) {
 	runTests(t, connectLDAP, c, tests)
 }
 
+func TestGroupsWithoutMatchingAttributes(t *testing.T) {
+	c := &ldapConnector{logger: slog.New(slog.DiscardHandler)}
+	c.GroupSearch.BaseDN = "ou=Groups,dc=example,dc=org"
+	c.GroupSearch.UserMatchers = []UserMatcher{{UserAttr: "uid", GroupAttr: "memberUid"}}
+	groups, err := c.groups(t.Context(), ldap.Entry{DN: "cn=jane,dc=example,dc=org"})
+	if err != nil || len(groups) != 0 {
+		t.Fatalf("expected no groups without contacting LDAP, got %v, %v", groups, err)
+	}
+}
+
 func TestNestedGroupsWithMultipleMatchers(t *testing.T) {
 	ldapHost := os.Getenv("DEX_LDAP_HOST")
 	if ldapHost == "" {
@@ -699,7 +710,12 @@ func TestNestedGroupsWithMultipleMatchers(t *testing.T) {
 	// LDAP does not guarantee search order. Preserve the order of each search
 	// rather than assuming an order for the entries in the fixture.
 	names := func(attr string) []string {
-		entries, _, err := conn.queryGroups(context.Background(), attr, userDN)
+		var entries []*ldap.Entry
+		err := conn.do(t.Context(), func(client *ldap.Conn) error {
+			var err error
+			entries, _, err = conn.queryGroups(client, attr, userDN)
+			return err
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
