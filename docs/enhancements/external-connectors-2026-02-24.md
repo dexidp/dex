@@ -369,7 +369,7 @@ The generated `main.go` looks like:
 package main
 
 import (
-    dex "github.com/dexidp/dex/cmd/dex"
+    "github.com/dexidp/dex/cmd/dex/app"
 
     // Core connectors
     _ "github.com/dexidp/dex/connector/ldap"
@@ -384,7 +384,7 @@ import (
 )
 
 func main() {
-    dex.Main()
+    app.Main()
 }
 ```
 
@@ -392,10 +392,13 @@ If two imported connector modules register the same type name, the binary will p
 at startup during `init()` execution with a clear error message:
 `panic: connector type "github" already registered`.
 
-This requires extracting the core CLI logic from `cmd/dex/main.go` into an exported `Main()` function:
+Go doesn't allow importing `package main`, so the CLI code has to move from `cmd/dex` to an importable
+package, `cmd/dex/app`, with an exported `Main()` function. `cmd/dex` keeps only its own `main.go`,
+which calls `app.Main()`, and the connector imports:
 
 ```go
-// cmd/dex/run.go
+// cmd/dex/app/run.go
+package app
 
 // Main is the entry point for the dex server.
 // It is exported so that custom distributions can call it from their own main().
@@ -436,7 +439,7 @@ connectors.
 4. **Create `cmd/dex/connectors.go`** with blank imports of all connectors
    (for the default distribution).
 
-5. **Export `Main()` function** from `cmd/dex/` for custom distribution entry points.
+5. **Move the CLI code to `cmd/dex/app`** and export `Main()` there for custom distribution entry points.
 
 6. **Create `cmd/dexbuilder/`** — the builder tool.
 
