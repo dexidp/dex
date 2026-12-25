@@ -192,7 +192,7 @@ func (h *Handler) Mount(m router.Mux) {
 		&refresh{storage: h.Storage, issuer: h.Issuer, expiry: h.ExpiryPolicy, sessions: h.Sessions, sessionsEnabled: h.SessionsEnabled, now: h.Now, logger: h.Logger},
 		&deviceCode{storage: h.Storage, now: h.Now, logger: h.Logger},
 	)
-	m.HandleCORS("/token", h.handleToken)
+	m.HandleCORS("/token", h.handleToken, http.MethodPost)
 }
 
 // handleToken serves /token: it validates the request shape and dispatches to the
@@ -200,10 +200,6 @@ func (h *Handler) Mount(m router.Mux) {
 func (h *Handler) handleToken(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	w.Header().Set("Content-Type", "application/json")
-	if r.Method != http.MethodPost {
-		h.writeError(w, r, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "method not allowed", Status: http.StatusBadRequest})
-		return
-	}
 	if err := r.ParseForm(); err != nil {
 		h.Logger.ErrorContext(ctx, "could not parse request body", "err", err)
 		h.writeError(w, r, &oauth2.Error{Type: oauth2.InvalidRequest, Status: http.StatusBadRequest})
