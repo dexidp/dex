@@ -519,37 +519,41 @@ func (cli *client) UpdateRefreshToken(ctx context.Context, id string, updater fu
 }
 
 func (cli *client) UpdateClient(ctx context.Context, id string, updater func(old storage.Client) (storage.Client, error)) error {
-	c, err := cli.getClient(id)
-	if err != nil {
-		return err
-	}
+	return retryOnConflict(ctx, func() error {
+		c, err := cli.getClient(id)
+		if err != nil {
+			return err
+		}
 
-	updated, err := updater(toStorageClient(c))
-	if err != nil {
-		return err
-	}
-	updated.ID = c.ID
+		updated, err := updater(toStorageClient(c))
+		if err != nil {
+			return err
+		}
+		updated.ID = c.ID
 
-	newClient := cli.fromStorageClient(updated)
-	newClient.ObjectMeta = c.ObjectMeta
-	return cli.put(resourceClient, c.ObjectMeta.Name, newClient)
+		newClient := cli.fromStorageClient(updated)
+		newClient.ObjectMeta = c.ObjectMeta
+		return cli.put(resourceClient, c.ObjectMeta.Name, newClient)
+	})
 }
 
 func (cli *client) UpdatePassword(ctx context.Context, email string, updater func(old storage.Password) (storage.Password, error)) error {
-	p, err := cli.getPassword(email)
-	if err != nil {
-		return err
-	}
+	return retryOnConflict(ctx, func() error {
+		p, err := cli.getPassword(email)
+		if err != nil {
+			return err
+		}
 
-	updated, err := updater(toStoragePassword(p))
-	if err != nil {
-		return err
-	}
-	updated.Email = p.Email
+		updated, err := updater(toStoragePassword(p))
+		if err != nil {
+			return err
+		}
+		updated.Email = p.Email
 
-	newPassword := cli.fromStoragePassword(updated)
-	newPassword.ObjectMeta = p.ObjectMeta
-	return cli.put(resourcePassword, p.ObjectMeta.Name, newPassword)
+		newPassword := cli.fromStoragePassword(updated)
+		newPassword.ObjectMeta = p.ObjectMeta
+		return cli.put(resourcePassword, p.ObjectMeta.Name, newPassword)
+	})
 }
 
 func (cli *client) UpdateOfflineSessions(ctx context.Context, userID string, connID string, updater func(old storage.OfflineSessions) (storage.OfflineSessions, error)) error {
@@ -616,20 +620,22 @@ func (cli *client) UpdateKeys(ctx context.Context, updater func(old storage.Keys
 }
 
 func (cli *client) UpdateAuthRequest(ctx context.Context, id string, updater func(a storage.AuthRequest) (storage.AuthRequest, error)) error {
-	var req AuthRequest
-	err := cli.get(resourceAuthRequest, id, &req)
-	if err != nil {
-		return err
-	}
+	return retryOnConflict(ctx, func() error {
+		var req AuthRequest
+		err := cli.get(resourceAuthRequest, id, &req)
+		if err != nil {
+			return err
+		}
 
-	updated, err := updater(toStorageAuthRequest(req))
-	if err != nil {
-		return err
-	}
+		updated, err := updater(toStorageAuthRequest(req))
+		if err != nil {
+			return err
+		}
 
-	newReq := cli.fromStorageAuthRequest(updated)
-	newReq.ObjectMeta = req.ObjectMeta
-	return cli.put(resourceAuthRequest, id, newReq)
+		newReq := cli.fromStorageAuthRequest(updated)
+		newReq.ObjectMeta = req.ObjectMeta
+		return cli.put(resourceAuthRequest, id, newReq)
+	})
 }
 
 func (cli *client) UpdateConnector(ctx context.Context, id string, updater func(a storage.Connector) (storage.Connector, error)) error {
