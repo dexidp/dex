@@ -1669,6 +1669,8 @@ func TestRouteMethods(t *testing.T) {
 		"/userinfo":                         "GET, HEAD, POST",
 		"/token":                            "POST",
 		"/token/introspect":                 "POST",
+		"/auth":                             "GET, POST",
+		"/auth/mock":                        "GET, POST",
 		"/auth/mock/login":                  "GET, POST",
 		"/callback":                         "GET, POST",
 		"/callback/mock":                    "GET, POST",
