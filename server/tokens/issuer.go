@@ -3,11 +3,13 @@ package tokens
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
 	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/google/uuid"
 
 	"github.com/dexidp/dex/server/signer"
@@ -32,6 +34,10 @@ type Issuer struct {
 
 	// Refresh persists and rotates refresh tokens.
 	Refresh *RefreshStore
+
+	// Sessions resolves whether the browser session a token was issued under
+	// is still alive. Nil when sessions are disabled.
+	Sessions SessionChecker
 }
 
 // NewIssuer wires an issuer from the shared dependencies. expiry resolves the
@@ -226,4 +232,88 @@ func (i *Issuer) crossClientTrusted(ctx context.Context, clientID, peerID string
 		}
 	}
 	return false, nil
+}
+
+// ErrInvalidToken reports a token this issuer did not sign, that has expired,
+// or whose issuing client cannot be resolved.
+var ErrInvalidToken = errors.New("invalid token")
+
+// ErrSessionEnded reports a token bound to a browser session that has ended.
+var ErrSessionEnded = errors.New("token session has ended")
+
+// SessionChecker reports whether sessions are configured, and whether a browser
+// session is still alive.
+type SessionChecker interface {
+	Enabled() bool
+	Alive(ctx context.Context, sessionID string) bool
+}
+
+// VerifiedToken is a token this issuer signed, verified and still live.
+type VerifiedToken struct {
+	Token *oidc.IDToken
+	// Client is the client the token was issued to, resolved from its aud and
+	// azp, not the client presenting it.
+	Client storage.Client
+}
+
+// VerifyIssuedToken verifies a token this issuer signed (an ID or access token),
+// resolves the client it was issued to, and applies that client's session
+// binding: a token carrying sid, issued to a client whose tokens end with the
+// session (RefreshTokenLifetime session), is refused once that session ends
+// (RFC 7662 §4 reports such a token inactive). It returns ErrInvalidToken or
+// ErrSessionEnded for those refusals and other errors for storage failures.
+func (i *Issuer) VerifyIssuedToken(ctx context.Context, raw string) (*VerifiedToken, error) {
+	verifier := oidc.NewVerifier(i.issuerURL.String(), &signer.KeySet{Signer: i.signer, AcceptAccessTokens: true}, &oidc.Config{
+		SkipClientIDCheck:    true,
+		Now:                  i.now,
+		SupportedSigningAlgs: signer.SupportedSigningAlgs(),
+	})
+	token, err := verifier.Verify(ctx, raw)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidToken, err)
+	}
+	var claims struct {
+		AuthorizingParty string `json:"azp"`
+		SessionID        string `json:"sid"`
+	}
+	if err := token.Claims(&claims); err != nil {
+		return nil, fmt.Errorf("%w: decode claims: %v", ErrInvalidToken, err)
+	}
+	clientID, err := GetClientID(token.Audience, claims.AuthorizingParty)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidToken, err)
+	}
+	client, err := i.storage.GetClient(ctx, clientID)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil, fmt.Errorf("%w: issuing client %q not found", ErrInvalidToken, clientID)
+		}
+		return nil, fmt.Errorf("get client %q: %w", clientID, err)
+	}
+	if !i.SessionAlive(ctx, client, claims.SessionID) {
+		return nil, ErrSessionEnded
+	}
+	return &VerifiedToken{Token: token, Client: client}, nil
+}
+
+// SessionAlive reports whether a token's session still stands, for clients that
+// asked to be judged that way.
+//
+// RFC 7662 §4 requires the server to report a revoked token as inactive, and ending
+// a session revokes the tokens bound to it. Which tokens those are is the client's
+// RefreshTokenLifetime, the same declaration the refresh grant reads — the two must
+// agree, or a standalone client refreshes into a token that is inactive from birth.
+//
+// When sessions are disabled the grant skips its check entirely, so this must too:
+// Alive returns false then, which would otherwise flip every bound token inactive
+// the moment sessions are turned off.
+//
+// The comparison is against the sid, not merely the existence of a session: signing
+// out and back in makes a new session under the same subject, and the old token must
+// not be revived by it.
+func (i *Issuer) SessionAlive(ctx context.Context, client storage.Client, sessionID string) bool {
+	if sessionID == "" || !client.RefreshBoundToSession() || i.Sessions == nil || !i.Sessions.Enabled() {
+		return true
+	}
+	return i.Sessions.Alive(ctx, sessionID)
 }
