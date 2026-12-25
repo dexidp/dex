@@ -1615,13 +1615,13 @@ func TestDeleteUserIdentity(t *testing.T) {
 
 	// Create identity + session + offline sessions + refresh token.
 	if err := s.CreateUserIdentity(ctx, storage.UserIdentity{
-		UserID: "user1", ConnectorID: "conn1",
+		UserID: "user1", ConnectorID: "local",
 		Claims: storage.Claims{Email: "test@test.com"}, CreatedAt: now, LastLogin: now,
 	}); err != nil {
 		t.Fatalf("create user identity: %v", err)
 	}
 	if err := s.CreateAuthSession(ctx, storage.AuthSession{
-		UserID: "user1", ConnectorID: "conn1", ID: "n", Secret: "n",
+		UserID: "user1", ConnectorID: "local", ID: "n", Secret: "n",
 		ClientStates: map[string]*storage.ClientAuthState{}, CreatedAt: now, LastActivity: now,
 		AbsoluteExpiry: now.Add(time.Hour), IdleExpiry: now.Add(time.Hour),
 	}); err != nil {
@@ -1629,14 +1629,14 @@ func TestDeleteUserIdentity(t *testing.T) {
 	}
 	refreshID := storage.NewID()
 	if err := s.CreateRefresh(ctx, storage.RefreshToken{
-		ID: refreshID, Token: "tok", Nonce: "n", ClientID: "c1", ConnectorID: "conn1",
+		ID: refreshID, Token: "tok", Nonce: "n", ClientID: "c1", ConnectorID: "local",
 		Scopes: []string{"openid"}, CreatedAt: now, LastUsed: now,
 		Claims: storage.Claims{UserID: "user1", Email: "test@test.com"},
 	}); err != nil {
 		t.Fatalf("create refresh: %v", err)
 	}
 	if err := s.CreateOfflineSessions(ctx, storage.OfflineSessions{
-		UserID: "user1", ConnID: "conn1",
+		UserID: "user1", ConnID: "local",
 		Refresh: map[string]*storage.RefreshTokenRef{
 			"c1": {ID: refreshID, ClientID: "c1", CreatedAt: now, LastUsed: now},
 		},
@@ -1652,7 +1652,7 @@ func TestDeleteUserIdentity(t *testing.T) {
 
 	// Delete identity (cascading).
 	resp, err := client.DeleteUserIdentity(ctx, &api.DeleteUserIdentityReq{
-		UserId: "user1", ConnectorId: "conn1",
+		UserId: "user1", ConnectorId: "local",
 	})
 	if err != nil {
 		t.Fatalf("delete user identity: %v", err)
@@ -1662,7 +1662,7 @@ func TestDeleteUserIdentity(t *testing.T) {
 	}
 
 	// Verify everything is deleted.
-	if _, err := s.GetUserIdentity(ctx, "user1", "conn1"); err == nil {
+	if _, err := s.GetUserIdentity(ctx, "user1", "local"); err == nil {
 		t.Error("expected user identity to be deleted")
 	}
 	if _, err := s.GetAuthSession(ctx, "n"); err == nil {
@@ -1671,7 +1671,7 @@ func TestDeleteUserIdentity(t *testing.T) {
 	if _, err := s.GetRefresh(ctx, refreshID); err == nil {
 		t.Error("expected refresh token to be deleted")
 	}
-	if _, err := s.GetOfflineSessions(ctx, "user1", "conn1"); err == nil {
+	if _, err := s.GetOfflineSessions(ctx, "user1", "local"); err == nil {
 		t.Error("expected offline sessions to be deleted")
 	}
 	if _, err := s.GetPassword(ctx, "test@test.com"); err == nil {
@@ -1680,7 +1680,7 @@ func TestDeleteUserIdentity(t *testing.T) {
 
 	// Not found case.
 	resp, err = client.DeleteUserIdentity(ctx, &api.DeleteUserIdentityReq{
-		UserId: "user1", ConnectorId: "conn1",
+		UserId: "user1", ConnectorId: "local",
 	})
 	if err != nil {
 		t.Fatalf("delete user identity: %v", err)
