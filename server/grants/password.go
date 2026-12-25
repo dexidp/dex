@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/dexidp/dex/connector"
+	"github.com/dexidp/dex/pkg/featureflags"
 	"github.com/dexidp/dex/server/connectors"
 	"github.com/dexidp/dex/server/oauth2"
 	"github.com/dexidp/dex/server/tokens"
@@ -54,20 +54,21 @@ func (g *password) ScopePolicy() ScopePolicy {
 	return passwordScopePolicy
 }
 
-// ConnectorID reads the connector_id parameter (a Dex extension) and falls back
-// to the connector the password grant is configured to use.
+// ConnectorID is the connector the password grant is configured to use. Without
+// one the grant is open to all connectors, and the request names it in the
+// connector_id parameter (a Dex extension).
 func (g *password) ConnectorID(ctx context.Context, req *Request, client storage.Client) (string, *oauth2.Error) {
-	return cmp.Or(req.ConnectorID, g.connectorID), nil
+	if g.connectorID == "" && req.ConnectorID == "" {
+		return "", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Missing required parameter connector_id.", Status: http.StatusBadRequest}
+	}
+	if featureflags.PasswordGrantAllConnectors.Enabled() && g.connectorID != "" && req.ConnectorID != "" && req.ConnectorID != g.connectorID {
+		return "", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Requested connector does not support this grant type.", Status: http.StatusBadRequest}
+	}
+	return cmp.Or(g.connectorID, req.ConnectorID), nil
 }
 
 func (g *password) Authorize(ctx context.Context, req *Request, client storage.Client, conn connectors.Connector) (Responder, error) {
-	connectorID := cmp.Or(req.ConnectorID, g.connectorID)
-	// Any other connector must list the password grant itself: an empty list
-	// allows every grant, and it must not open the connector to this one.
-	if connectorID != g.connectorID && !slices.Contains(conn.GrantTypes, oauth2.GrantTypePassword) {
-		return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Requested connector does not support this grant type.", Status: http.StatusBadRequest}
-	}
-
+	connectorID := cmp.Or(g.connectorID, req.ConnectorID)
 	passwordConnector, ok := conn.Connector.(connector.PasswordConnector)
 	if !ok {
 		return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Requested password connector does not correct type.", Status: http.StatusBadRequest}

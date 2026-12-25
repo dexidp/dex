@@ -18,6 +18,7 @@ import (
 	gosundheit "github.com/AppsFlyer/go-sundheit"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/dexidp/dex/pkg/featureflags"
 	"github.com/dexidp/dex/server/authflow"
 	"github.com/dexidp/dex/server/grants"
 	"github.com/dexidp/dex/server/mfa"
@@ -267,7 +268,10 @@ func supportedTypes(c *Config) (map[string]bool, []string, error) {
 		responseTypes[respType] = true
 	}
 
-	if c.PasswordConnector != "" {
+	// Without a password connector the grant opens to all connectors, so it must
+	// be listed explicitly.
+	if c.PasswordConnector != "" ||
+		featureflags.PasswordGrantAllConnectors.Enabled() && slices.Contains(c.AllowedGrantTypes, oauth2.GrantTypePassword) {
 		allGrants[oauth2.GrantTypePassword] = true
 	}
 

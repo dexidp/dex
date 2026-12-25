@@ -22,6 +22,10 @@ var (
 	// without requiring explicit configuration in oauth2.grantTypes.
 	ClientCredentialGrantEnabledByDefault = newFlag("client_credential_grant_enabled_by_default", false)
 
+	// PasswordGrantAllConnectors opens the password grant to all connectors when "password" is listed in
+	// oauth2.grantTypes and oauth2.passwordConnector is not set. Clients pick the connector with connector_id.
+	PasswordGrantAllConnectors = newFlag("password_grant_all_connectors", false)
+
 	// SessionsEnabled enables experimental auth sessions support.
 	SessionsEnabled = newFlag("sessions_enabled", false)
 

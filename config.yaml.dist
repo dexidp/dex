@@ -135,6 +135,8 @@ web:
 #
 #   # Uncomment to use a specific connector for password grants
 #   passwordConnector: local
+#   # To open password grants to all connectors instead, leave passwordConnector out, list "password" in
+#   # grantTypes and set DEX_PASSWORD_GRANT_ALL_CONNECTORS=true. Requests must then send connector_id.
 #
 #   # PKCE (Proof Key for Code Exchange) configuration
 #   pkce:

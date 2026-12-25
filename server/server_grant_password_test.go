@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -310,47 +311,73 @@ func TestHandlePasswordAllowedConnectors(t *testing.T) {
 
 func TestHandlePasswordConnectorID(t *testing.T) {
 	tests := []struct {
-		name          string
-		connectorID   string
-		grantTypes    []string
-		username      string
-		password      string
-		wantCode      int
-		wantConnector string
+		name              string
+		flag              bool
+		passwordConnector string
+		connectorID       string
+		grantTypes        []string // of the "other" connector
+		username          string
+		password          string
+		wantCode          int
+		wantConnector     string
 	}{
 		{
-			name:          "configured connector by default",
-			username:      "test",
-			password:      "test",
-			wantCode:      http.StatusOK,
-			wantConnector: "test",
+			name:              "flag off, connector_id is ignored",
+			passwordConnector: "test",
+			connectorID:       "other",
+			username:          "test",
+			password:          "test",
+			wantCode:          http.StatusOK,
+			wantConnector:     "test",
 		},
 		{
-			name:          "configured connector by name",
-			connectorID:   "test",
-			username:      "test",
-			password:      "test",
-			wantCode:      http.StatusOK,
-			wantConnector: "test",
-		},
-		{
-			name:          "connector that lists the password grant",
-			connectorID:   "other",
-			grantTypes:    []string{"password"},
-			username:      "foo",
-			password:      "bar",
-			wantCode:      http.StatusOK,
-			wantConnector: "other",
-		},
-		{
-			name:        "connector without grant types",
+			name:        "flag off, no password connector",
 			connectorID: "other",
 			username:    "foo",
 			password:    "bar",
 			wantCode:    http.StatusBadRequest,
 		},
 		{
-			name:        "connector with other grant types",
+			name:              "password connector by default",
+			flag:              true,
+			passwordConnector: "test",
+			username:          "test",
+			password:          "test",
+			wantCode:          http.StatusOK,
+			wantConnector:     "test",
+		},
+		{
+			name:              "password connector by name",
+			flag:              true,
+			passwordConnector: "test",
+			connectorID:       "test",
+			username:          "test",
+			password:          "test",
+			wantCode:          http.StatusOK,
+			wantConnector:     "test",
+		},
+		{
+			name:              "password connector closes the others",
+			flag:              true,
+			passwordConnector: "test",
+			connectorID:       "other",
+			grantTypes:        []string{"password"},
+			username:          "foo",
+			password:          "bar",
+			wantCode:          http.StatusBadRequest,
+		},
+		{
+			name:          "all connectors",
+			flag:          true,
+			connectorID:   "other",
+			username:      "foo",
+			password:      "bar",
+			wantCode:      http.StatusOK,
+			wantConnector: "other",
+		},
+		{
+			name:        "all connectors, one without the password grant",
+			flag:        true,
 			connectorID: "other",
 			grantTypes:  []string{"authorization_code"},
 			username:    "foo",
@@ -358,7 +385,15 @@ func TestHandlePasswordConnectorID(t *testing.T) {
 			wantCode:    http.StatusBadRequest,
 		},
 		{
-			name:        "unknown connector",
+			name:     "all connectors, no connector_id",
+			flag:     true,
+			username: "foo",
+			password: "bar",
+			wantCode: http.StatusBadRequest,
+		},
+		{
+			name:        "all connectors, unknown connector",
+			flag:        true,
 			connectorID: "missing",
 			username:    "foo",
 			password:    "bar",
@@ -367,8 +402,10 @@ func TestHandlePasswordConnectorID(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DEX_PASSWORD_GRANT_ALL_CONNECTORS", strconv.FormatBool(tc.flag))
 			httpServer, s := newTestServer(t, func(c *Config) {
-				c.PasswordConnector = "test"
+				c.PasswordConnector = tc.passwordConnector
+				c.AllowedGrantTypes = []string{"password"}
 				c.Now = time.Now
 			})
 			defer httpServer.Close()

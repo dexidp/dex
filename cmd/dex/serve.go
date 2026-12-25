@@ -784,6 +784,10 @@ func applyConfigOverrides(options serveOptions, config *Config) {
 		if featureflags.ClientCredentialGrantEnabledByDefault.Enabled() {
 			config.OAuth2.GrantTypes = append(config.OAuth2.GrantTypes, "client_credentials")
 		}
+		// The default list must not open the password grant to all connectors.
+		if featureflags.PasswordGrantAllConnectors.Enabled() && config.OAuth2.PasswordConnector == "" {
+			config.OAuth2.GrantTypes = slices.DeleteFunc(config.OAuth2.GrantTypes, func(grant string) bool { return grant == "password" })
+		}
 	}
 }
 

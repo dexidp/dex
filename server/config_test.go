@@ -87,6 +87,20 @@ func TestNormalizeConfigGrantTypes(t *testing.T) {
 		require.Contains(t, rc.grantTypes, oauth2.GrantTypePassword)
 	})
 
+	t.Run("only a listed password grant opens to all connectors", func(t *testing.T) {
+		t.Setenv("DEX_PASSWORD_GRANT_ALL_CONNECTORS", "true")
+		c := baseConfig(t)
+
+		rc, err := normalizeConfig(&c)
+		require.NoError(t, err)
+		require.NotContains(t, rc.grantTypes, oauth2.GrantTypePassword)
+
+		c.AllowedGrantTypes = []string{oauth2.GrantTypePassword}
+		rc, err = normalizeConfig(&c)
+		require.NoError(t, err)
+		require.Contains(t, rc.grantTypes, oauth2.GrantTypePassword)
+	})
+
 	t.Run("AllowedGrantTypes narrows the set", func(t *testing.T) {
 		c := baseConfig(t)
 		c.AllowedGrantTypes = []string{oauth2.GrantTypeRefreshToken, "not-a-grant"}

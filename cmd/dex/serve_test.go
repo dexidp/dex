@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -463,6 +464,28 @@ connectors:
 `), 0o600))
 
 			require.ErrorContains(t, runServe(serveOptions{config: config}), tc.wantErr)
+		})
+	}
+}
+
+func TestDefaultGrantTypesPassword(t *testing.T) {
+	tests := []struct {
+		name   string
+		flag   string
+		oauth2 OAuth2
+		want   bool
+	}{
+		{name: "flag off", flag: "false", want: true},
+		{name: "default list", flag: "true", want: false},
+		{name: "password connector", flag: "true", oauth2: OAuth2{PasswordConnector: "local"}, want: true},
+		{name: "listed", flag: "true", oauth2: OAuth2{GrantTypes: []string{"password"}}, want: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DEX_PASSWORD_GRANT_ALL_CONNECTORS", tc.flag)
+			c := Config{OAuth2: tc.oauth2}
+			applyConfigOverrides(serveOptions{}, &c)
+			require.Equal(t, tc.want, slices.Contains(c.OAuth2.GrantTypes, "password"))
 		})
 	}
 }
