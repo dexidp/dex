@@ -279,6 +279,74 @@ func TestPassword(t *testing.T) {
 	}
 }
 
+// Attempts to retrieve a single password by email.
+func TestGetPassword(t *testing.T) {
+	logger := newLogger(t)
+	s := memory.New(logger)
+
+	client := newAPI(t, s, logger)
+	defer client.Close()
+
+	ctx := t.Context()
+
+	email := "test@example.com"
+	p := api.Password{
+		Email: email,
+		// bcrypt hash of the value "test1" with cost 10
+		Hash:     []byte("$2a$10$XVMN/Fid.Ks4CXgzo8fpR.iU1khOMsP5g9xQeXuBm1wXjRX8pjUtO"),
+		Username: "test",
+		UserId:   "test123",
+		Groups:   []string{"admins", "developers"},
+	}
+
+	if _, err := client.CreatePassword(ctx, &api.CreatePasswordReq{Password: &p}); err != nil {
+		t.Fatalf("Unable to create password: %v", err)
+	}
+
+	getResp, err := client.GetPassword(ctx, &api.GetPasswordReq{Email: email})
+	if err != nil {
+		t.Fatalf("Unable to get password: %v", err)
+	}
+	if getResp.NotFound {
+		t.Fatal("GetPassword returned not found for an existing email")
+	}
+	if getResp.Password == nil {
+		t.Fatal("GetPassword returned no password for an existing email")
+	}
+	if getResp.Password.Email != p.Email {
+		t.Fatalf("GetPassword returned the wrong email. Expected %s retrieved %s", p.Email, getResp.Password.Email)
+	}
+	if getResp.Password.Username != p.Username {
+		t.Fatalf("GetPassword returned the wrong username. Expected %s retrieved %s", p.Username, getResp.Password.Username)
+	}
+	if getResp.Password.UserId != p.UserId {
+		t.Fatalf("GetPassword returned the wrong user ID. Expected %s retrieved %s", p.UserId, getResp.Password.UserId)
+	}
+	if !slices.Equal(getResp.Password.Groups, p.Groups) {
+		t.Fatalf("GetPassword failed to return groups. Expected %v retrieved %v", p.Groups, getResp.Password.Groups)
+	}
+	if getResp.Password.Hash != nil {
+		t.Fatalf("GetPassword returned the password hash. Expected none retrieved %v", getResp.Password.Hash)
+	}
+
+	// A lookup for an email that does not exist reports not_found instead of an error.
+	notFoundResp, err := client.GetPassword(ctx, &api.GetPasswordReq{Email: "missing@example.com"})
+	if err != nil {
+		t.Fatalf("Unable to get password: %v", err)
+	}
+	if !notFoundResp.NotFound {
+		t.Fatalf("Expected not found response for get password with a missing email. expected %t, found %t", true, notFoundResp.NotFound)
+	}
+	if notFoundResp.Password != nil {
+		t.Fatalf("GetPassword returned a password for a missing email. Expected none retrieved %v", notFoundResp.Password)
+	}
+
+	// An empty email is rejected.
+	if _, err := client.GetPassword(ctx, &api.GetPasswordReq{}); err == nil {
+		t.Fatal("GetPassword accepted an empty email")
+	}
+}
+
 // Attempts to list and revoke an existing refresh token.
 func TestRefreshToken(t *testing.T) {
 	logger := newLogger(t)

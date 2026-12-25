@@ -189,6 +189,18 @@ message ListPasswordResp {
   repeated Password passwords = 1;
 }
 
+// GetPasswordReq is a request to retrieve a password by email.
+message GetPasswordReq {
+  // The email used to look up the password.
+  string email = 1;
+}
+
+// GetPasswordResp returns the password.
+message GetPasswordResp {
+  Password password = 1;
+  bool not_found = 2;
+}
+
 // Connector is a strategy used by Dex for authenticating a user against another identity provider
 message Connector {
   string id = 1;
@@ -610,6 +622,8 @@ service Dex {
   rpc DeletePassword(DeletePasswordReq) returns (DeletePasswordResp) {};
   // ListPassword lists all password entries.
   rpc ListPasswords(ListPasswordReq) returns (ListPasswordResp) {};
+  // GetPassword returns a password entry by email.
+  rpc GetPassword(GetPasswordReq) returns (GetPasswordResp) {};
   // CreateConnector creates a connector.
   rpc CreateConnector(CreateConnectorReq) returns (CreateConnectorResp) {};
   // UpdateConnector modifies existing connector.
