@@ -28,6 +28,9 @@ connectors:
     #insecureSkipVerify: false
     #rootCAData: 'CERT'
     # ...where CERT="$( base64 -w 0 your-cert.crt )"
+    #
+    # 4) Several servers with the same data, tried in this order:
+    #hosts: [ldap1.example.com, ldap2.example.com]
 
     # This would normally be a read-only user.
     bindDN: cn=admin,dc=example,dc=org
