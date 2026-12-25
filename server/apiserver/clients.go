@@ -30,6 +30,7 @@ func (d dexAPI) GetClient(ctx context.Context, req *api.GetClientReq) (*api.GetC
 			BackchannelLogoutUri:   c.BackchannelLogoutURI,
 			PostLogoutRedirectUris: c.PostLogoutRedirectURIs,
 			RefreshTokenLifetime:   c.RefreshTokenLifetime,
+			InitiateLoginUri:       c.InitiateLoginURI,
 		},
 	}, nil
 }
@@ -52,6 +53,9 @@ func (d dexAPI) CreateClient(ctx context.Context, req *api.CreateClientReq) (*ap
 	if err := storage.ValidateGrantTypes(req.Client.GrantTypes); err != nil {
 		return nil, err
 	}
+	if err := storage.ValidateInitiateLoginURI(req.Client.InitiateLoginUri); err != nil {
+		return nil, err
+	}
 
 	c := storage.Client{
 		ID:                     req.Client.Id,
@@ -67,6 +71,7 @@ func (d dexAPI) CreateClient(ctx context.Context, req *api.CreateClientReq) (*ap
 		BackchannelLogoutURI:   req.Client.BackchannelLogoutUri,
 		PostLogoutRedirectURIs: req.Client.PostLogoutRedirectUris,
 		RefreshTokenLifetime:   req.Client.RefreshTokenLifetime,
+		InitiateLoginURI:       req.Client.InitiateLoginUri,
 	}
 	if err := d.s.CreateClient(ctx, c); err != nil {
 		if err == storage.ErrAlreadyExists {
@@ -89,6 +94,9 @@ func (d dexAPI) UpdateClient(ctx context.Context, req *api.UpdateClientReq) (*ap
 		return nil, err
 	}
 	if err := storage.ValidateGrantTypes(req.GetGrantTypes().GetGrantTypes()); err != nil {
+		return nil, err
+	}
+	if err := storage.ValidateInitiateLoginURI(req.GetInitiateLoginUri()); err != nil {
 		return nil, err
 	}
 
@@ -147,6 +155,9 @@ func (d dexAPI) UpdateClient(ctx context.Context, req *api.UpdateClientReq) (*ap
 		if req.RefreshTokenLifetime != nil {
 			old.RefreshTokenLifetime = req.GetRefreshTokenLifetime()
 		}
+		if req.InitiateLoginUri != nil {
+			old.InitiateLoginURI = req.GetInitiateLoginUri()
+		}
 		return old, nil
 	})
 	if err != nil {
@@ -193,6 +204,7 @@ func (d dexAPI) ListClients(ctx context.Context, req *api.ListClientReq) (*api.L
 			BackchannelLogoutUri:   client.BackchannelLogoutURI,
 			PostLogoutRedirectUris: client.PostLogoutRedirectURIs,
 			RefreshTokenLifetime:   client.RefreshTokenLifetime,
+			InitiateLoginUri:       client.InitiateLoginURI,
 		}
 		clients = append(clients, &c)
 	}

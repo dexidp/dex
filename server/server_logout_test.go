@@ -23,6 +23,7 @@ import (
 	"github.com/dexidp/dex/server/oauth2"
 	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
+	"github.com/dexidp/dex/storage/memory"
 )
 
 // keepLogoutSessionData is embedded by the fake stateful logout connectors: the
@@ -787,6 +788,99 @@ func TestLogoutCallbackSuccessDoesNotConsumeNewerLogoutState(t *testing.T) {
 	require.NoError(t, err, "stale successful callback must not delete the session")
 	require.NotNil(t, got.LogoutState)
 	require.Equal(t, []byte("_new_req_id"), got.LogoutState.ConnectorState)
+}
+
+// conflictingUpdateStorage makes the first UpdateAuthSession conflict, as a storage
+// that retries sees it: the updater runs, its result is discarded because another
+// request has replaced the LogoutState, and the updater runs again on the new state.
+type conflictingUpdateStorage struct {
+	storage.Storage
+	winner    *storage.LogoutState // state the other request leaves
+	conflicts int
+}
+
+func (s *conflictingUpdateStorage) UpdateAuthSession(ctx context.Context, id string, updater func(storage.AuthSession) (storage.AuthSession, error)) error {
+	if s.conflicts == 0 {
+		old, err := s.Storage.GetAuthSession(ctx, id)
+		if err != nil {
+			return err
+		}
+		if _, err := updater(old); err != nil {
+			return err
+		}
+		if err := s.Storage.UpdateAuthSession(ctx, id, func(old storage.AuthSession) (storage.AuthSession, error) {
+			old.LogoutState = s.winner
+			return old, nil
+		}); err != nil {
+			return err
+		}
+		s.conflicts++
+	}
+	return s.Storage.UpdateAuthSession(ctx, id, updater)
+}
+
+// TestLogoutCallbackConflictDoesNotCompleteStaleLogout verifies that a callback whose
+// update conflicts with another request does not end the session when its logout is no
+// longer the current one on the retry.
+func TestLogoutCallbackConflictDoesNotCompleteStaleLogout(t *testing.T) {
+	const connectorID = "stateful-conflict-fake"
+
+	tests := []struct {
+		name   string
+		winner *storage.LogoutState
+	}{
+		{
+			name: "replaced by a newer logout",
+			winner: &storage.LogoutState{
+				ConnectorID:    connectorID,
+				ConnectorState: []byte("_new_req_id"),
+			},
+		},
+		{
+			name:   "already consumed by another callback",
+			winner: nil,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &conflictingUpdateStorage{Storage: memory.New(newLogger(t)), winner: tc.winner}
+			httpServer, server := newTestServerWithSessions(t, func(c *Config) {
+				c.Storage = store
+			})
+			defer httpServer.Close()
+
+			ctx := t.Context()
+			sessionID := "test-session-conflict"
+			registerTestConnector(t, server, connectorID, capturingStatefulLogoutConnector{})
+
+			require.NoError(t, store.CreateAuthSession(ctx, storage.AuthSession{
+				ID:           sessionID,
+				Secret:       testSessionSecret(sessionID),
+				UserID:       "test-user",
+				ConnectorID:  connectorID,
+				CreatedAt:    time.Now(),
+				LastActivity: time.Now(),
+				LogoutState: &storage.LogoutState{
+					ConnectorID:    connectorID,
+					ConnectorState: []byte("_old_req_id"),
+				},
+			}))
+
+			rr := httptest.NewRecorder()
+			req := httptest.NewRequest("GET", "/logout/callback", nil)
+			req.AddCookie(testSessionCookie(sessionID))
+			server.ServeHTTP(rr, req)
+
+			require.Equal(t, 1, store.conflicts, "the update must have conflicted")
+			require.Equal(t, http.StatusBadRequest, rr.Code)
+			require.Contains(t, rr.Body.String(), "Logout request is no longer current.")
+
+			got, err := store.GetAuthSession(ctx, sessionID)
+			require.NoError(t, err, "stale callback must not delete the session")
+			require.Equal(t, tc.winner, got.LogoutState)
+		})
+	}
 }
 
 func TestLogoutCallbackMissingStatefulConnectorFailsClosed(t *testing.T) {

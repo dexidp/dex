@@ -34,6 +34,7 @@ import (
 	"github.com/dexidp/dex/connector/mock"
 	"github.com/dexidp/dex/server/connectors"
 	"github.com/dexidp/dex/server/device"
+	"github.com/dexidp/dex/server/mfa"
 	"github.com/dexidp/dex/server/oauth2"
 	"github.com/dexidp/dex/server/signer"
 	"github.com/dexidp/dex/server/tokens"
@@ -1654,6 +1655,45 @@ func TestHeaders(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Equal(t, "max-age=31536000; includeSubDomains", resp.Header.Get("Strict-Transport-Security"))
+}
+
+func TestRouteMethods(t *testing.T) {
+	httpServer, s := newTestServerWithSessions(t, func(c *Config) {
+		c.MFAProviders = map[string]mfa.Provider{"totp": mfa.NewTOTPProvider("test", nil)}
+	})
+	defer httpServer.Close()
+
+	for route, allow := range map[string]string{
+		"/.well-known/openid-configuration": "GET, HEAD",
+		"/keys":                             "GET, HEAD",
+		"/userinfo":                         "GET, HEAD, POST",
+		"/token":                            "POST",
+		"/token/introspect":                 "POST",
+		"/auth":                             "GET, POST",
+		"/auth/mock":                        "GET, POST",
+		"/auth/mock/login":                  "GET, POST",
+		"/callback":                         "GET, POST",
+		"/callback/mock":                    "GET, POST",
+		"/device":                           "GET, HEAD",
+		"/device/auth/verify_code":          "POST",
+		"/device/code":                      "POST",
+		"/device/callback":                  "GET",
+		"/approval":                         "GET, HEAD, POST",
+		"/logout":                           "GET, POST",
+		"/mfa/totp":                         "GET, POST",
+		"/mfa/webauthn":                     "GET, HEAD",
+		"/mfa/webauthn/register/begin":      "POST",
+		"/mfa/webauthn/register/finish":     "POST",
+		"/mfa/webauthn/login/begin":         "POST",
+		"/mfa/webauthn/login/finish":        "POST",
+	} {
+		t.Run(route, func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			s.ServeHTTP(rr, httptest.NewRequest(http.MethodPut, route, nil))
+			require.Equal(t, http.StatusMethodNotAllowed, rr.Code)
+			require.Equal(t, allow, rr.Header().Get("Allow"))
+		})
+	}
 }
 
 func TestConnectorFailureHandling(t *testing.T) {

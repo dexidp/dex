@@ -132,8 +132,9 @@ func (g *idJAG) verifySubjectToken(ctx context.Context, req *Request, client sto
 }
 
 // Authorize verifies the subject token, an ID token this server issued to the
-// client, applies the client's policy and issues the ID-JAG.
-func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Client) (Responder, error) {
+// client, applies the client's policy and issues the ID-JAG. checkLock refuses
+// a user whose account was locked after the subject token was issued.
+func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Client, checkLock func(ctx context.Context, userID, connectorID string) *oauth2.Error) (Responder, error) {
 	connectorID := req.ConnectorID
 	logAttrs := []any{
 		"client_id", client.ID,
@@ -200,6 +201,13 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 	// client bound to it.
 	if subjectClaims.SessionID != "" && client.RefreshBoundToSession() && !g.sessions.Alive(ctx, subjectClaims.SessionID) {
 		return nil, reject("session_ended", &oauth2.Error{Type: oauth2.InvalidRequest, Description: idJAGInvalidSubjectTokenDescription, Status: http.StatusBadRequest})
+	}
+
+	if oerr := checkLock(ctx, subject.UserId, subject.ConnId); oerr != nil {
+		if oerr.Type == oauth2.ServerError {
+			return nil, oerr
+		}
+		return nil, reject("account_locked", oerr)
 	}
 
 	audience := req.Audience[0]

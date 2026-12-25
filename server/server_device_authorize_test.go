@@ -44,8 +44,7 @@ func TestHandleDeviceCode(t *testing.T) {
 			clientID:             "test",
 			requestType:          "GET",
 			scopes:               []string{"openid", "profile", "email"},
-			expectedResponseCode: http.StatusBadRequest,
-			expectedContentType:  "application/json",
+			expectedResponseCode: http.StatusMethodNotAllowed,
 		},
 		{
 			testName:             "New Code with valid PKCE",

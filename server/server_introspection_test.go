@@ -20,6 +20,7 @@ import (
 	"github.com/dexidp/dex/server/signer"
 	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
+	"github.com/dexidp/dex/storage/memory"
 )
 
 func toJSON(a interface{}) string {
@@ -31,7 +32,7 @@ func toJSON(a interface{}) string {
 	return string(b)
 }
 
-func mockTestStorage(t *testing.T, s storage.Storage) {
+func mockTestStorage(t *testing.T, s storage.Storage, now time.Time) {
 	ctx := t.Context()
 	c := storage.Client{
 		ID:           "test",
@@ -65,8 +66,8 @@ func mockTestStorage(t *testing.T, s storage.Storage) {
 		ClientID:      "test",
 		ConnectorID:   "test",
 		Scopes:        []string{"openid", "email", "profile"},
-		CreatedAt:     time.Now().UTC().Round(time.Millisecond),
-		LastUsed:      time.Now().UTC().Round(time.Millisecond),
+		CreatedAt:     now.UTC().Truncate(time.Millisecond),
+		LastUsed:      now.UTC().Truncate(time.Millisecond),
 		Claims: storage.Claims{
 			UserID:        "1",
 			Username:      "jane",
@@ -86,8 +87,8 @@ func mockTestStorage(t *testing.T, s storage.Storage) {
 		ClientID:      "test",
 		ConnectorID:   "test",
 		Scopes:        []string{"openid", "email", "profile"},
-		CreatedAt:     time.Now().AddDate(-1, 0, 0).UTC().Round(time.Millisecond),
-		LastUsed:      time.Now().AddDate(-1, 0, 0).UTC().Round(time.Millisecond),
+		CreatedAt:     now.AddDate(-1, 0, 0).UTC().Truncate(time.Millisecond),
+		LastUsed:      now.AddDate(-1, 0, 0).UTC().Truncate(time.Millisecond),
 		Claims: storage.Claims{
 			UserID:        "1",
 			Username:      "jane",
@@ -155,7 +156,7 @@ func TestHandleIntrospect(t *testing.T) {
 	})
 	defer httpServer.Close()
 
-	mockTestStorage(t, s.storage)
+	mockTestStorage(t, s.storage, t0)
 
 	activeAccessToken, expiry, err := s.issuer.SignIDToken(ctx, tokens.Authorization{
 		Client: storage.Client{ID: "test"},
@@ -270,7 +271,7 @@ func TestHandleIntrospectAccessTokenDeletedClient(t *testing.T) {
 	})
 	defer httpServer.Close()
 
-	mockTestStorage(t, s.storage)
+	mockTestStorage(t, s.storage, time.Now())
 
 	accessToken, _, err := s.issuer.SignIDToken(ctx, tokens.Authorization{
 		Client: storage.Client{ID: "test"},
@@ -313,7 +314,7 @@ func TestHandleIntrospectRefreshTokenWithoutAbsoluteLifetime(t *testing.T) {
 	httpServer, s := newTestServer(t, nil)
 	defer httpServer.Close()
 
-	mockTestStorage(t, s.storage)
+	mockTestStorage(t, s.storage, time.Now())
 
 	refreshToken, err := internal.Marshal(&internal.RefreshToken{RefreshId: "test", Token: "bar"})
 	require.NoError(t, err)
@@ -349,7 +350,7 @@ func TestHandleIntrospectTypedAccessToken(t *testing.T) {
 	})
 	defer httpServer.Close()
 
-	mockTestStorage(t, s.storage)
+	mockTestStorage(t, s.storage, time.Now())
 
 	accessToken, _, err := s.issuer.SignAccessToken(t.Context(), tokens.Authorization{
 		Client: storage.Client{ID: "test"},
@@ -402,7 +403,7 @@ func TestHandleIntrospectRefreshTokenSessionBinding(t *testing.T) {
 	httpServer, s := newTestServerWithSessions(t, nil)
 	defer httpServer.Close()
 
-	mockTestStorage(t, s.storage)
+	mockTestStorage(t, s.storage, time.Now())
 
 	// The refresh token was issued under a browser session.
 	require.NoError(t, s.storage.UpdateOfflineSessions(ctx, "1", "test",
@@ -471,4 +472,71 @@ func TestHandleIntrospectRefreshTokenSessionBinding(t *testing.T) {
 		},
 	}))
 	require.Contains(t, introspect(), `"active":true`)
+}
+
+// TestHandleIntrospectEdDSA drives the full introspection endpoint with an
+// EdDSA-signed access token. It is a regression test for guessTokenType: without
+// SupportedSigningAlgs on its verifier config, go-oidc defaults to RS256 only and
+// rejects the EdDSA token, so the access token is mis-classified as a refresh
+// token and introspection returns active: false.
+func TestHandleIntrospectEdDSA(t *testing.T) {
+	t0 := time.Now()
+
+	ctx := t.Context()
+
+	now := func() time.Time { return t0 }
+
+	logger := newLogger(t)
+
+	refreshTokenPolicy := tokens.NewRefreshStrategy(true, 24*time.Hour, 0, 0, now)
+
+	localConfig := signer.LocalConfig{
+		KeysRotationPeriod: time.Hour.String(),
+		Algorithm:          jose.EdDSA,
+	}
+	eddsaSigner, err := localConfig.Open(ctx, memory.New(logger), time.Hour, now, logger)
+	require.NoError(t, err)
+
+	httpServer, s := newTestServer(t, func(c *Config) {
+		c.Issuer += "/non-root-path"
+		c.RefreshTokenPolicy = refreshTokenPolicy
+		c.Now = now
+		c.Signer = eddsaSigner
+	})
+	defer httpServer.Close()
+
+	mockTestStorage(t, s.storage, t0)
+
+	activeAccessToken, expiry, err := s.issuer.SignIDToken(ctx, tokens.Authorization{
+		Client: storage.Client{ID: "test"},
+		Claims: storage.Claims{
+			UserID:        "1",
+			Username:      "jane",
+			Email:         "jane.doe@example.com",
+			EmailVerified: true,
+			Groups:        []string{"a", "b"},
+		},
+		Scopes:      []string{"openid", "email", "profile", "groups"},
+		Nonce:       "foo",
+		ConnectorID: "test",
+	}, "", "")
+	require.NoError(t, err)
+
+	// The full /token/introspect endpoint must report the EdDSA access token as
+	// active, which only happens if guessTokenType classified it as an access token.
+	data := url.Values{}
+	data.Set("token", activeAccessToken)
+
+	u, err := url.Parse(s.issuerURL.String())
+	require.NoError(t, err)
+	u.Path = path.Join(u.Path, "token", "introspect")
+
+	req, _ := http.NewRequest("POST", u.String(), bytes.NewBufferString(data.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	rr := httptest.NewRecorder()
+	s.ServeHTTP(rr, req)
+
+	require.Equal(t, 200, rr.Code)
+	require.JSONEq(t, toJSON(getIntrospectionValue(s.issuerURL.URL, t0, expiry, "access_token")), rr.Body.String())
 }

@@ -133,8 +133,6 @@ func (h *Handler) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 		}
 
 		http.Redirect(w, r, h.buildContinueURL(authReq), http.StatusSeeOther)
-	default:
-		h.renderError(r, w, http.StatusBadRequest, "Unsupported request method.")
 	}
 }
 

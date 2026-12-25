@@ -4,13 +4,16 @@ package authflow
 // redirect-based connectors (OAuth2 callback and SAML POST binding).
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 
 	"github.com/gorilla/mux"
 
 	"github.com/dexidp/dex/connector"
+	"github.com/dexidp/dex/server/connectors"
 	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
 )
@@ -21,22 +24,23 @@ func (h *Handler) handleConnectorCallback(w http.ResponseWriter, r *http.Request
 	switch r.Method {
 	case http.MethodGet: // OAuth2 callback
 		if authID = r.URL.Query().Get("state"); authID == "" {
-			h.renderError(r, w, http.StatusBadRequest, "User session error.")
+			h.renderError(r, w, http.StatusBadRequest, "The identity provider didn't return the state parameter.")
 			return
 		}
 	case http.MethodPost: // SAML POST binding
 		if authID = r.PostFormValue("RelayState"); authID == "" {
-			h.renderError(r, w, http.StatusBadRequest, "User session error.")
+			h.renderError(r, w, http.StatusBadRequest, "The identity provider didn't return the RelayState parameter.")
 			return
 		}
-	default:
-		h.renderError(r, w, http.StatusBadRequest, "Method not supported")
-		return
 	}
 
 	authReq, err := h.Storage.GetAuthRequest(ctx, authID)
 	if err != nil {
 		if err == storage.ErrNotFound {
+			if r.Method == http.MethodPost && r.PostFormValue("SAMLResponse") != "" {
+				h.handleUnsolicitedSAMLResponse(w, r, authID)
+				return
+			}
 			h.renderLoginExpired(r, w)
 			return
 		}
@@ -129,4 +133,64 @@ func (h *Handler) handleConnectorCallback(w http.ResponseWriter, r *http.Request
 	}
 
 	http.Redirect(w, r, h.buildContinueURL(authReq), http.StatusSeeOther)
+}
+
+// handleUnsolicitedSAMLResponse lets the client named by RelayState start a normal login; the response is not read.
+func (h *Handler) handleUnsolicitedSAMLResponse(w http.ResponseWriter, r *http.Request, clientID string) {
+	ctx := r.Context()
+	client, err := h.Storage.GetClient(ctx, clientID)
+	if err != nil {
+		if err == storage.ErrNotFound {
+			h.renderLoginExpired(r, w)
+			return
+		}
+		h.Logger.ErrorContext(ctx, "failed to get client", "client_id", clientID, "err", err)
+		h.renderError(r, w, http.StatusInternalServerError, "Database error.")
+		return
+	}
+
+	loginURL, err := h.initiateLoginURL(ctx, client, mux.Vars(r)["connector"])
+	if err != nil {
+		h.Logger.WarnContext(ctx, "cannot start the login a SAML provider asked for", "client_id", client.ID, "err", err)
+		h.renderLoginExpired(r, w)
+		return
+	}
+	http.Redirect(w, r, loginURL, http.StatusSeeOther)
+}
+
+func (h *Handler) initiateLoginURL(ctx context.Context, client storage.Client, escapedConnID string) (string, error) {
+	if client.InitiateLoginURI == "" {
+		return "", errors.New("client has no initiateLoginURI")
+	}
+	// A client can come into the storage without this check, for example as a Kubernetes object.
+	if err := storage.ValidateInitiateLoginURI(client.InitiateLoginURI); err != nil {
+		return "", err
+	}
+
+	connID, err := url.PathUnescape(escapedConnID)
+	if err != nil {
+		return "", fmt.Errorf("parse connector: %w", err)
+	}
+	// The bare /callback names no connector, and only the unread response could.
+	if connID != "" {
+		conn, err := h.Connectors.Get(ctx, connID)
+		if err != nil {
+			return "", err
+		}
+		if _, ok := conn.Connector.(connector.SAMLConnector); !ok {
+			return "", fmt.Errorf("connector %q is not a SAML connector", connID)
+		}
+		if !connectors.ConnectorAllowed(client.AllowedConnectors, connID) {
+			return "", fmt.Errorf("connector %q is not allowed for this client", connID)
+		}
+	}
+
+	loginURL, err := url.Parse(client.InitiateLoginURI)
+	if err != nil {
+		return "", err
+	}
+	query := loginURL.Query()
+	query.Set("iss", h.IssuerURL.String())
+	loginURL.RawQuery = query.Encode()
+	return loginURL.String(), nil
 }

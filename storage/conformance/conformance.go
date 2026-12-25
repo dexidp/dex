@@ -317,6 +317,7 @@ func testClientCRUD(t *testing.T, s storage.Storage) {
 		// Explicitly persisted fields: at their zero values they round-trip even
 		// when a backend drops them.
 		BackchannelLogoutURI:   "https://auth.example.com/backchannel-logout",
+		InitiateLoginURI:       "https://auth.example.com/login",
 		PostLogoutRedirectURIs: []string{"https://auth.example.com/"},
 		RefreshTokenLifetime:   storage.RefreshTokenLifetimeSession,
 		ClientCredentialsClaims: &storage.ClientCredentialsClaims{
@@ -376,6 +377,7 @@ func testClientCRUD(t *testing.T, s storage.Storage) {
 		old.RefreshTokenLifetime = storage.RefreshTokenLifetimeStandalone
 		old.GrantTypes = []string{"client_credentials"}
 		old.BackchannelLogoutURI = "https://auth.example.com/logout-2"
+		old.InitiateLoginURI = "https://auth.example.com/login-2"
 		old.ClientCredentialsClaims = &storage.ClientCredentialsClaims{Groups: []string{"operators"}}
 		return old, nil
 	})
@@ -385,6 +387,7 @@ func testClientCRUD(t *testing.T, s storage.Storage) {
 	c1.RefreshTokenLifetime = storage.RefreshTokenLifetimeStandalone
 	c1.GrantTypes = []string{"client_credentials"}
 	c1.BackchannelLogoutURI = "https://auth.example.com/logout-2"
+	c1.InitiateLoginURI = "https://auth.example.com/login-2"
 	c1.ClientCredentialsClaims = &storage.ClientCredentialsClaims{Groups: []string{"operators"}}
 	getAndCompare(id1, c1)
 

@@ -27,6 +27,8 @@ message Client {
   // issued them: "standalone" (the default) or "session".
   string refresh_token_lifetime = 12;
   repeated string grant_types = 13;
+  // Where the client starts a login that a SAML provider asked for (OIDC Core 1.0 Section 4).
+  string initiate_login_uri = 14;
 }
 
 // ClientInfo represents an OAuth2 client without sensitive information.
@@ -43,6 +45,7 @@ message ClientInfo {
   repeated string post_logout_redirect_uris = 10;
   string refresh_token_lifetime = 11;
   repeated string grant_types = 12;
+  string initiate_login_uri = 13;
 }
 
 // GetClientReq is a request to retrieve client details.
@@ -119,6 +122,8 @@ message UpdateClientReq {
     optional string new_logo_url = 16;
     // Absent preserves the restriction; an empty list clears it.
     GrantTypes grant_types = 17;
+    // Absent preserves the URI; an empty string clears it.
+    optional string initiate_login_uri = 18;
 }
 
 // UpdateClientResp returns the response from updating a client.
@@ -187,6 +192,18 @@ message ListPasswordReq {}
 // ListPasswordResp returns a list of passwords.
 message ListPasswordResp {
   repeated Password passwords = 1;
+}
+
+// GetPasswordReq is a request to retrieve a password by email.
+message GetPasswordReq {
+  // The email used to look up the password.
+  string email = 1;
+}
+
+// GetPasswordResp returns the password.
+message GetPasswordResp {
+  Password password = 1;
+  bool not_found = 2;
 }
 
 // Connector is a strategy used by Dex for authenticating a user against another identity provider
@@ -610,6 +627,8 @@ service Dex {
   rpc DeletePassword(DeletePasswordReq) returns (DeletePasswordResp) {};
   // ListPassword lists all password entries.
   rpc ListPasswords(ListPasswordReq) returns (ListPasswordResp) {};
+  // GetPassword returns a password entry by email.
+  rpc GetPassword(GetPasswordReq) returns (GetPasswordResp) {};
   // CreateConnector creates a connector.
   rpc CreateConnector(CreateConnectorReq) returns (CreateConnectorResp) {};
   // UpdateConnector modifies existing connector.

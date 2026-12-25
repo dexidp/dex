@@ -138,6 +138,48 @@ func TestStaticClientGrantTypes(t *testing.T) {
 	}
 }
 
+func TestStaticClientInitiateLoginURI(t *testing.T) {
+	for _, testCase := range []struct {
+		name    string
+		uri     string
+		wantErr bool
+	}{
+		{name: "omitted"},
+		{name: "https", uri: "https://app.example.com/login?tenant=a"},
+		{name: "http on localhost", uri: "http://localhost:5555/login"},
+		{name: "http on a loopback address", uri: "http://[::1]:5555/login"},
+		{name: "http on an IPv4 loopback address", uri: "http://127.0.0.1:5555/login"},
+		{name: "http", uri: "http://app.example.com/login", wantErr: true},
+		{name: "http on a host that starts with localhost", uri: "http://localhost.example.com/login", wantErr: true},
+		{name: "http on a host that ends with localhost", uri: "http://applocalhost/login", wantErr: true},
+		{name: "http on another address", uri: "http://192.0.2.1/login", wantErr: true},
+		{name: "ftp", uri: "ftp://app.example.com/login", wantErr: true},
+		{name: "user info", uri: "https://app.example.com@example.org/login", wantErr: true},
+		{name: "malformed query", uri: "https://app.example.com/login?a=1;b=2", wantErr: true},
+		{name: "other scheme", uri: "javascript://localhost/%0aalert(1)", wantErr: true},
+		{name: "relative", uri: "/login", wantErr: true},
+		{name: "no host", uri: "https:///login", wantErr: true},
+		{name: "fragment", uri: "https://app.example.com/#login", wantErr: true},
+		{name: "empty fragment", uri: "https://app.example.com/login#", wantErr: true},
+		{name: "malformed", uri: "https://app.example.com/%zz", wantErr: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			configuration := Config{
+				Issuer:  "http://127.0.0.1:5556/dex",
+				Storage: Storage{Type: "sqlite3", Config: &sql.SQLite3{File: "examples/dex.db"}},
+				Web:     Web{HTTP: "127.0.0.1:5556"},
+			}
+			require.NoError(t, yaml.Unmarshal([]byte("staticClients:\n- id: application\n  initiateLoginURI: \""+testCase.uri+"\"\n"), &configuration))
+			err := configuration.Validate()
+			if testCase.wantErr {
+				require.ErrorContains(t, err, `client "application": invalid initiate login URI`)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
 // TestInvalidTLSPreferences: bad cipher suite and curve names must be reported
 // alongside the other config errors instead of hiding them.
 func TestInvalidTLSPreferences(t *testing.T) {

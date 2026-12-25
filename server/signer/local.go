@@ -20,7 +20,7 @@ type LocalConfig struct {
 	// If the stored signing key uses a different algorithm when Dex starts, it is
 	// rotated right away so that the new algorithm takes effect on restart.
 	// Supported values are RS256 (default), RS384, RS512, ES256, ES384, ES512,
-	// ML-DSA-44, ML-DSA-65 and ML-DSA-87.
+	// EdDSA (Ed25519), ML-DSA-44, ML-DSA-65 and ML-DSA-87.
 	Algorithm jose.SignatureAlgorithm `json:"algorithm"`
 }
 

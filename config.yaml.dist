@@ -103,7 +103,7 @@ web:
 #   type: local
 #   config:
 #     keysRotationPeriod: "6h"
-#     algorithm: "RS256" # supported values: "RS256" (default), "RS384", "RS512", "ES256", "ES384", "ES512", "ML-DSA-44", "ML-DSA-65" and "ML-DSA-87"; a change rotates the signing key on the next restart
+#     algorithm: "RS256" # supported values: "RS256" (default), "RS384", "RS512", "ES256", "ES384", "ES512", "EdDSA", "ML-DSA-44", "ML-DSA-65" and "ML-DSA-87"; a change rotates the signing key on the next restart
 
 # Authentication sessions configuration.
 # Requires DEX_SESSIONS_ENABLED=true feature flag.
@@ -185,6 +185,16 @@ web:
 #     allowedConnectors:
 #       - github
 #       - google
+#
+#   # Example of a client that users can open from a SAML provider, such as an Okta tile.
+#   # Set the default RelayState in the provider to the client ID (at most 80 bytes).
+#   # Dex sends the user to initiateLoginURI, where the client starts a normal login.
+#   - id: tile-app
+#     secret: tile-app-secret
+#     redirectURIs:
+#       - 'https://app.example.com/callback'
+#     name: 'Tile App'
+#     initiateLoginURI: 'https://app.example.com/login'
 #
 #   # Example of SSO sharing between clients.
 #   # ssoSharedWith defines which other clients can reuse this client's session.

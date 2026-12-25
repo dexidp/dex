@@ -899,6 +899,28 @@ func TestTokenExchangeIDJAGEndedSession(t *testing.T) {
 	}
 }
 
+// TestTokenExchangeIDJAGLockedAccountDenied checks that an ID token issued
+// before the account was locked cannot be exchanged for an ID-JAG.
+func TestTokenExchangeIDJAGLockedAccountDenied(t *testing.T) {
+	httpServer, s := newTestServerWithSessions(t, func(c *Config) {
+		require.NoError(t, c.Storage.CreateClient(t.Context(), storage.Client{ID: idJAGClientID, Secret: idJAGClientSecret}))
+		c.IDJAG = &grants.IDJAGConfig{Policies: map[string]grants.IDJAGPolicy{
+			idJAGClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
+		}}
+	})
+	defer httpServer.Close()
+
+	vals := idJAGRequest(signSubjectToken(t, s, idJAGClientID, idJAGConnectorID, true))
+	createLockedIdentity(t, s, idJAGUserID, idJAGConnectorID)
+	rr := postToken(t, s, httpServer, vals)
+	require.Equal(t, http.StatusBadRequest, rr.Code, "locked account must not get an ID-JAG: %s", rr.Body.String())
+	require.Contains(t, rr.Body.String(), oauth2.InvalidGrant)
+
+	unlockIdentity(t, s, idJAGUserID, idJAGConnectorID)
+	rr = postToken(t, s, httpServer, vals)
+	require.Equal(t, http.StatusOK, rr.Code, "unlocked account should get an ID-JAG: %s", rr.Body.String())
+}
+
 // TestTokenExchangeIDJAGAccessTokenSubject checks that a dex access token, which
 // carries ID token claims, is not accepted as the Identity Assertion
 // (draft-ietf-oauth-identity-assertion-authz-grant-06 §4.3.3).
