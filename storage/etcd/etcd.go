@@ -3,8 +3,10 @@ package etcd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand"
 	"strings"
 	"time"
 
@@ -570,7 +572,9 @@ func (c *conn) GetKeys(ctx context.Context) (keys storage.Keys, err error) {
 func (c *conn) UpdateKeys(ctx context.Context, updater func(old storage.Keys) (storage.Keys, error)) error {
 	ctx, cancel := context.WithTimeout(ctx, defaultStorageTimeout)
 	defer cancel()
-	return c.txnUpdate(ctx, keysName, func(currentValue []byte) ([]byte, error) {
+	// UpdateKeys does not retry on conflict: a lost compare-and-swap means
+	// another dex instance already rotated the keys.
+	return c.txnUpdateOnce(ctx, keysName, func(currentValue []byte) ([]byte, error) {
 		var current storage.Keys
 		if len(currentValue) > 0 {
 			if err := json.Unmarshal(currentValue, &current); err != nil {
@@ -671,7 +675,41 @@ func (c *conn) txnCreate(ctx context.Context, key string, value interface{}) err
 	return nil
 }
 
+// errConcurrentUpdate marks a lost compare-and-swap inside txnUpdate: another
+// writer changed the key between the read and the put.
+var errConcurrentUpdate = errors.New("concurrent conflicting update happened")
+
+// conflictRetrySteps are the base pauses, in milliseconds, before each retry of
+// a conflicting update. Each pause is its step plus up to the step again at
+// random. Concurrent writers of one object, such as parallel logins of one
+// user rotating the same refresh token, need pauses of that order to each get
+// a turn.
+var conflictRetrySteps = []int{5, 10, 20, 50, 100, 200, 400, 800}
+
+func retryOnConflict(ctx context.Context, action func() error) error {
+	err := action()
+	for attempt := 0; err != nil && errors.Is(err, errConcurrentUpdate); attempt++ {
+		if attempt == len(conflictRetrySteps) {
+			return fmt.Errorf("maximum timeout reached while retrying a conflicted request: %w", err)
+		}
+		step := conflictRetrySteps[attempt]
+		select {
+		case <-time.After(time.Duration(step+rand.Intn(step)) * time.Millisecond):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		err = action()
+	}
+	return err
+}
+
 func (c *conn) txnUpdate(ctx context.Context, key string, update func(current []byte) ([]byte, error)) error {
+	return retryOnConflict(ctx, func() error {
+		return c.txnUpdateOnce(ctx, key, update)
+	})
+}
+
+func (c *conn) txnUpdateOnce(ctx context.Context, key string, update func(current []byte) ([]byte, error)) error {
 	getResp, err := c.db.Get(ctx, key)
 	if err != nil {
 		return err
@@ -697,7 +735,7 @@ func (c *conn) txnUpdate(ctx context.Context, key string, update func(current []
 		return err
 	}
 	if !updateResp.Succeeded {
-		return fmt.Errorf("failed to update key=%q: concurrent conflicting update happened", key)
+		return fmt.Errorf("failed to update key=%q: %w", key, errConcurrentUpdate)
 	}
 	return nil
 }
