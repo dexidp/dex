@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+
+	"github.com/dexidp/dex/server/oauth2"
 )
 
 var (
@@ -117,6 +119,7 @@ type Storage interface {
 	// Delete methods MUST be atomic.
 	DeleteAuthRequest(ctx context.Context, id string) error
 	DeleteAuthCode(ctx context.Context, code string) error
+	DeleteDeviceToken(ctx context.Context, deviceCode string) error
 	DeleteClient(ctx context.Context, id string) error
 	DeleteRefresh(ctx context.Context, id string) error
 	DeletePassword(ctx context.Context, email string) error
@@ -203,6 +206,10 @@ type Client struct {
 	// If empty, all connectors are allowed.
 	AllowedConnectors []string `json:"allowedConnectors"`
 
+	// GrantTypes restricts the grants this client may use. Empty permits any
+	// grant enabled by the server.
+	GrantTypes []string `json:"grantTypes,omitempty"`
+
 	// MFAChain is an ordered list of MFA authenticator IDs that a user must complete
 	// during login. Empty means no MFA required.
 	MFAChain []string `json:"mfaChain"`
@@ -251,6 +258,21 @@ func ValidateRefreshTokenLifetime(lifetime string) error {
 // browser session that issued them.
 func (c Client) RefreshBoundToSession() bool {
 	return c.RefreshTokenLifetime == RefreshTokenLifetimeSession
+}
+
+// AllowsGrantType reports whether the client's grant restrictions permit grantType.
+func (c Client) AllowsGrantType(grantType string) bool {
+	return oauth2.GrantTypeAllowed(c.GrantTypes, grantType)
+}
+
+// ValidateGrantTypes rejects grant names the server cannot enforce.
+func ValidateGrantTypes(grantTypes []string) error {
+	for _, grantType := range grantTypes {
+		if !oauth2.ClientGrantTypes[grantType] {
+			return fmt.Errorf("unknown grant type %q", grantType)
+		}
+	}
+	return nil
 }
 
 // ClientCredentialsClaims contains claims that are included in tokens issued via
@@ -503,6 +525,15 @@ type LogoutState struct {
 	State                 string // RP's opaque state parameter
 	ClientID              string
 	ConnectorID           string
+
+	// ConnectorState is opaque bytes returned by
+	// StatefulLogoutCallbackConnector.LogoutURLWithState and handed back to
+	// HandleLogoutCallbackWithState. The SAML connector keeps the outgoing
+	// LogoutRequest ID and Dex's callback URL in it, so it can validate
+	// InResponseTo and Destination against server-side values, and a captured
+	// LogoutResponse cannot be replayed. Nil for connectors that don't need
+	// correlation state.
+	ConnectorState []byte
 }
 
 // AuthSession is one signed-in browser: a user, the connector they authenticated
@@ -527,6 +558,13 @@ type AuthSession struct {
 	UserID       string
 	ConnectorID  string
 	ClientStates map[string]*ClientAuthState // clientID -> auth state
+
+	// ConnectorData is what the connector that established this browser session
+	// returned from LogoutSessionData, and nothing else of the login's connector
+	// data. Stateful logout connectors use it to build an upstream logout request
+	// for this exact session. It is empty for connectors without upstream logout.
+	ConnectorData []byte
+
 	CreatedAt    time.Time
 	LastActivity time.Time
 
@@ -623,6 +661,30 @@ type Connector struct {
 	// GrantTypes is a list of grant types that this connector is allowed to be used with.
 	// If empty, all grant types are allowed.
 	GrantTypes []string `json:"grantTypes,omitempty"`
+
+	// Expiry, when set, overrides the corresponding fields of the top-level
+	// expiry config for tokens issued through this connector. Any field left
+	// unset falls back to the global value. Overrides must be at least as
+	// strict as their global counterpart.
+	Expiry *ConnectorExpiry `json:"expiry,omitempty"`
+}
+
+// ConnectorExpiry holds per-connector overrides for token lifetimes.
+// The string fields use the same duration format as the top-level expiry
+// config (e.g. "5m", "24h"). An empty string means "inherit the global value".
+type ConnectorExpiry struct {
+	IDTokens      string                  `json:"idTokens,omitempty"`
+	RefreshTokens *ConnectorRefreshExpiry `json:"refreshTokens,omitempty"`
+}
+
+// ConnectorRefreshExpiry holds per-connector refresh-token policy overrides.
+// DisableRotation is a *bool so "unset" (inherit) can be distinguished from
+// false. The duration strings inherit the global value when empty.
+type ConnectorRefreshExpiry struct {
+	DisableRotation   *bool  `json:"disableRotation,omitempty"`
+	ReuseInterval     string `json:"reuseInterval,omitempty"`
+	AbsoluteLifetime  string `json:"absoluteLifetime,omitempty"`
+	ValidIfNotUsedFor string `json:"validIfNotUsedFor,omitempty"`
 }
 
 // VerificationKey is a rotated signing key which can still be used to verify

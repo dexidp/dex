@@ -25,6 +25,8 @@ const (
 	FieldLogoURL = "logo_url"
 	// FieldAllowedConnectors holds the string denoting the allowed_connectors field in the database.
 	FieldAllowedConnectors = "allowed_connectors"
+	// FieldGrantTypes holds the string denoting the grant_types field in the database.
+	FieldGrantTypes = "grant_types"
 	// FieldMfaChain holds the string denoting the mfa_chain field in the database.
 	FieldMfaChain = "mfa_chain"
 	// FieldPostLogoutRedirectUris holds the string denoting the post_logout_redirect_uris field in the database.
@@ -51,6 +53,7 @@ var Columns = []string{
 	FieldName,
 	FieldLogoURL,
 	FieldAllowedConnectors,
+	FieldGrantTypes,
 	FieldMfaChain,
 	FieldPostLogoutRedirectUris,
 	FieldSSOSharedWith,
@@ -70,12 +73,6 @@ func ValidColumn(column string) bool {
 }
 
 var (
-	// SecretValidator is a validator for the "secret" field. It is called by the builders before save.
-	SecretValidator func(string) error
-	// NameValidator is a validator for the "name" field. It is called by the builders before save.
-	NameValidator func(string) error
-	// LogoURLValidator is a validator for the "logo_url" field. It is called by the builders before save.
-	LogoURLValidator func(string) error
 	// DefaultBackchannelLogoutURI holds the default value on creation for the "backchannel_logout_uri" field.
 	DefaultBackchannelLogoutURI string
 	// DefaultRefreshTokenLifetime holds the default value on creation for the "refresh_token_lifetime" field.

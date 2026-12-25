@@ -254,7 +254,7 @@ func (b *bitbucketConnector) Refresh(ctx context.Context, s connector.Scopes, id
 
 	user, err := b.user(ctx, client)
 	if err != nil {
-		return identity, fmt.Errorf("bitbucket: get user: %v", err)
+		return identity, fmt.Errorf("bitbucket: get user: %w", err)
 	}
 
 	identity.Username = user.Username
@@ -362,7 +362,7 @@ func (b *bitbucketConnector) getGroups(ctx context.Context, client *http.Client,
 	if len(b.teams) > 0 {
 		filteredTeams := groups.Filter(bitbucketTeams, b.teams)
 		if len(filteredTeams) == 0 {
-			return nil, fmt.Errorf("bitbucket: user %q is not in any of the required teams", userLogin)
+			return nil, &connector.UserNotInRequiredGroupsError{UserID: userLogin, Groups: b.teams}
 		}
 		return filteredTeams, nil
 	} else if groupScope {
@@ -449,7 +449,7 @@ func get(ctx context.Context, client *http.Client, apiURL string, v interface{})
 	req = req.WithContext(ctx)
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("bitbucket: get URL %v", err)
+		return fmt.Errorf("bitbucket: get URL %w", err)
 	}
 	defer resp.Body.Close()
 
