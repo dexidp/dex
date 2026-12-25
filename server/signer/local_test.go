@@ -122,6 +122,7 @@ func TestLocalSignerSignAndValidate(t *testing.T) {
 		"",
 		jose.RS256, jose.RS384, jose.RS512,
 		jose.ES256, jose.ES384, jose.ES512,
+		jose.EdDSA,
 		jose.MLDSA44, jose.MLDSA65, jose.MLDSA87,
 	} {
 		want := alg

@@ -23,6 +23,7 @@ var digestForSigAlg = map[jose.SignatureAlgorithm]func([]byte) []byte{
 	jose.ES256:   sha256Digest,
 	jose.ES384:   sha384Digest,
 	jose.ES512:   sha512Digest,
+	jose.EdDSA:   sha512Digest, // Ed25519 uses SHA-512
 	jose.MLDSA44: shake256Digest64,
 	jose.MLDSA65: shake256Digest64,
 	jose.MLDSA87: shake256Digest64,

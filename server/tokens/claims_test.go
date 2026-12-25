@@ -58,6 +58,7 @@ func TestAccessTokenHashKnownAnswers(t *testing.T) {
 		jose.ES384:   "adt46pcdiB-l6eTNifgoVM-5AIJAxq84",
 		jose.RS512:   "p2LHG4H-8pYDc0hyVOo3iIHvZJUqe9tbj3jESOuXbkY",
 		jose.ES512:   "p2LHG4H-8pYDc0hyVOo3iIHvZJUqe9tbj3jESOuXbkY",
+		jose.EdDSA:   "p2LHG4H-8pYDc0hyVOo3iIHvZJUqe9tbj3jESOuXbkY",
 		jose.MLDSA44: "sB_U72jyb0WgtX8TsVoqJnm6CD295W9gfSDRxkilB3I",
 		jose.MLDSA65: "sB_U72jyb0WgtX8TsVoqJnm6CD295W9gfSDRxkilB3I",
 		jose.MLDSA87: "sB_U72jyb0WgtX8TsVoqJnm6CD295W9gfSDRxkilB3I",
