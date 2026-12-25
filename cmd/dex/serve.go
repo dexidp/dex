@@ -39,6 +39,7 @@ import (
 
 	"github.com/dexidp/dex/api/v2"
 	"github.com/dexidp/dex/pkg/featureflags"
+	"github.com/dexidp/dex/pkg/health"
 	"github.com/dexidp/dex/server"
 	"github.com/dexidp/dex/server/apiserver"
 	"github.com/dexidp/dex/server/authflow"
@@ -214,7 +215,7 @@ func runServe(options serveOptions) error {
 		grpcOptions = append(grpcOptions, grpc.Creds(credentials.NewTLS(tlsConfig)))
 	}
 
-	s, err := c.Storage.Config.Open(logger)
+	s, err := openStorage(c.Storage.Config, logger, storageOpenPauses)
 	if err != nil {
 		return fmt.Errorf("failed to initialize storage: %v", err)
 	}
@@ -249,11 +250,11 @@ func runServe(options serveOptions) error {
 				client.Secret = os.Getenv(client.SecretEnv)
 			}
 			if sc.IDJAGPolicy != nil {
-				idJAGPolicies[client.ID] = grants.IDJAGPolicy{
-					AllowedAudiences:  sc.IDJAGPolicy.AllowedAudiences,
-					AllowedScopes:     sc.IDJAGPolicy.AllowedScopes,
-					AudienceClientIDs: sc.IDJAGPolicy.AudienceClientIDs,
+				audiences := make(map[string]grants.IDJAGAudience, len(sc.IDJAGPolicy.Audiences))
+				for audience, policy := range sc.IDJAGPolicy.Audiences {
+					audiences[audience] = grants.IDJAGAudience(policy)
 				}
+				idJAGPolicies[client.ID] = grants.IDJAGPolicy{Audiences: audiences}
 			}
 			logger.Info("config static client", "client_name", client.Name)
 			clients[i] = client
@@ -330,6 +331,11 @@ func runServe(options serveOptions) error {
 		idTokensValidFor, err = time.ParseDuration(c.Expiry.IDTokens)
 		if err != nil {
 			return fmt.Errorf("invalid config value %q for id token expiry: %v", c.Expiry.IDTokens, err)
+		}
+		// The value doubles as the ceiling on per-connector overrides, where
+		// 0 would read as "no ceiling".
+		if idTokensValidFor <= 0 {
+			return fmt.Errorf("invalid config value %q for id token expiry: must be positive", c.Expiry.IDTokens)
 		}
 		logger.Info("config id tokens", "valid_for", idTokensValidFor)
 	}
@@ -496,7 +502,12 @@ func runServe(options serveOptions) error {
 	healthChecker.RegisterCheck(
 		&checks.CustomCheck{
 			CheckName: "storage",
-			CheckFunc: storage.NewCustomHealthCheckFunc(serverConfig.Storage, serverConfig.Now),
+			// The check performs I/O; wrapped so that an unresponsive backend
+			// cannot leave it hanging. See health.NewTimeoutCheckFunc.
+			CheckFunc: health.NewTimeoutCheckFunc(
+				storage.NewCustomHealthCheckFunc(serverConfig.Storage, serverConfig.Now),
+				health.DefaultTimeout,
+			),
 		},
 		gosundheit.ExecutionPeriod(15*time.Second),
 		gosundheit.InitiallyPassing(true),
@@ -596,7 +607,7 @@ func runServe(options serveOptions) error {
 			return fmt.Errorf("invalid config: %v", err)
 		}
 
-		tlsConfig, err := newTLSReloader(logger, c.Web.TLSCert, c.Web.TLSKey, "", baseTLSConfig)
+		tlsConfig, err := newWebTLSConfig(logger, c.Web, baseTLSConfig)
 		if err != nil {
 			return fmt.Errorf("invalid config: get HTTP TLS: %v", err)
 		}
@@ -642,7 +653,7 @@ func runServe(options serveOptions) error {
 		}
 
 		grpcSrv := grpc.NewServer(grpcOptions...)
-		api.RegisterDexServer(grpcSrv, apiserver.NewAPI(serverConfig.Storage, logger, version, serv.Connectors(), serv.Discovery(), serv.Backchannel()))
+		api.RegisterDexServer(grpcSrv, apiserver.NewAPI(serverConfig.Storage, logger, version, serv.Connectors(), serv.Discovery(), serv.Backchannel(), serv.ExpiryPolicy()))
 
 		grpcMetrics.InitializeMetrics(grpcSrv)
 		if c.GRPC.Reflection {
@@ -666,6 +677,11 @@ func runServe(options serveOptions) error {
 		logger.Info("shutdown now", "err", err)
 	}
 	return nil
+}
+
+// newWebTLSConfig returns the reloading TLS config for the web HTTPS endpoint.
+func newWebTLSConfig(logger *slog.Logger, web Web, baseConfig *tls.Config) (*tls.Config, error) {
+	return newTLSReloader(logger, web.TLSCert, web.TLSKey, web.TLSClientCA, baseConfig)
 }
 
 // applyWebTLSPreferences sets the cipher suites and curve preferences configured in web on cfg.
@@ -773,7 +789,7 @@ func pprofHandler(router *http.ServeMux) {
 }
 
 // newTLSReloader returns a [tls.Config] with GetCertificate or GetConfigForClient set
-// to reload certificates from the given paths on SIGHUP or on file creates (atomic update via rename).
+// to reload certificates from the given paths on SIGHUP, file writes, or atomic file and projected volume updates.
 func newTLSReloader(logger *slog.Logger, certFile, keyFile, caFile string, baseConfig *tls.Config) (*tls.Config, error) {
 	// trigger reload on channel
 	sigc := make(chan os.Signal, 1)
@@ -830,7 +846,10 @@ func newTLSReloader(logger *slog.Logger, certFile, keyFile, caFile string, baseC
 			case sig := <-sigc:
 				logger.Debug("reloading cert from signal", "signal", sig)
 			case evt := <-watcher.Events:
-				if _, ok := watchFiles[evt.Name]; !ok || !evt.Has(fsnotify.Create) {
+				_, watchedFile := watchFiles[evt.Name]
+				_, watchedDir := watchDirs[filepath.Dir(evt.Name)]
+				projectedUpdate := watchedDir && filepath.Base(evt.Name) == "..data" && evt.Has(fsnotify.Create)
+				if !projectedUpdate && (!watchedFile || !evt.Has(fsnotify.Create|fsnotify.Write)) {
 					continue loop
 				}
 				logger.Debug("reloading cert from fsnotify", "event", evt.Name, "operation", evt.Op.String())
@@ -841,6 +860,7 @@ func newTLSReloader(logger *slog.Logger, certFile, keyFile, caFile string, baseC
 			loaded, err := loadTLSConfig(certFile, keyFile, caFile, baseConfig)
 			if err != nil {
 				logger.Error("reload TLS config", "err", err)
+				continue
 			}
 			ptr.Store(loaded)
 		}
@@ -853,6 +873,8 @@ func newTLSReloader(logger *slog.Logger, certFile, keyFile, caFile string, baseC
 		initialConfig.GetConfigForClient = func(chi *tls.ClientHelloInfo) (*tls.Config, error) { return ptr.Load(), nil }
 	} else {
 		// net/http only uses Certificates or GetCertificate
+		initialConfig = initialConfig.Clone()
+		initialConfig.Certificates = nil // Always call GetCertificate, including clients without SNI.
 		initialConfig.GetCertificate = func(chi *tls.ClientHelloInfo) (*tls.Certificate, error) { return &ptr.Load().Certificates[0], nil }
 	}
 	return initialConfig, nil
@@ -978,4 +1000,23 @@ func buildMFAProviders(authenticators []MFAAuthenticator, issuerURL string, logg
 		}
 	}
 	return providers
+}
+
+// storageOpenPauses are the pauses between attempts to open the storage at startup,
+// 30 seconds in total. The database often starts together with dex and needs a moment.
+var storageOpenPauses = []time.Duration{
+	time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second,
+}
+
+// openStorage opens the storage, trying again after each pause if it fails.
+func openStorage(config StorageConfig, logger *slog.Logger, pauses []time.Duration) (storage.Storage, error) {
+	for _, pause := range pauses {
+		s, err := config.Open(logger)
+		if err == nil {
+			return s, nil
+		}
+		logger.Warn("failed to open storage, will retry", "err", err, "retry_in", pause)
+		time.Sleep(pause)
+	}
+	return config.Open(logger)
 }

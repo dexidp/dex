@@ -83,12 +83,16 @@ func (s *memStorage) GarbageCollect(ctx context.Context, now time.Time) (result 
 				result.AuthCodes++
 			}
 		}
+		var live []time.Time
 		for id, a := range s.authReqs {
 			if now.After(a.Expiry) {
 				delete(s.authReqs, id)
 				result.AuthRequests++
+				continue
 			}
+			live = append(live, a.Expiry)
 		}
+		result.Due = storage.GCDue(live)
 		for id, a := range s.deviceRequests {
 			if now.After(a.Expiry) {
 				delete(s.deviceRequests, id)
@@ -676,6 +680,17 @@ func (s *memStorage) UpdateDeviceToken(ctx context.Context, deviceCode string, u
 		if r, err = updater(r); err == nil {
 			s.deviceTokens[deviceCode] = r
 		}
+	})
+	return
+}
+
+func (s *memStorage) DeleteDeviceToken(ctx context.Context, deviceCode string) (err error) {
+	s.tx(func() {
+		if _, ok := s.deviceTokens[deviceCode]; !ok {
+			err = storage.ErrNotFound
+			return
+		}
+		delete(s.deviceTokens, deviceCode)
 	})
 	return
 }

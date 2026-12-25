@@ -477,11 +477,12 @@ func (c *ldapConnector) do(_ context.Context, f func(c *ldap.Conn) error) error 
 }
 
 func (c *ldapConnector) getAttrs(e ldap.Entry, name string) []string {
+	// LDAP attribute names are case-insensitive, and the server may return a
+	// different case than the one in the config.
 	for _, a := range e.Attributes {
-		if a.Name != name {
-			continue
+		if strings.EqualFold(a.Name, name) {
+			return a.Values
 		}
-		return a.Values
 	}
 	if strings.ToLower(name) == "dn" {
 		return []string{e.DN}
