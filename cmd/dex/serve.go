@@ -239,6 +239,9 @@ func runServe(options serveOptions) error {
 					return fmt.Errorf("invalid config: ID and IDEnv fields are exclusive for client %q", client.ID)
 				}
 				client.ID = os.Getenv(client.IDEnv)
+				if client.ID == "" {
+					return fmt.Errorf("invalid config: environment variable %q from IDEnv is empty or not set", client.IDEnv)
+				}
 			}
 			if client.Secret == "" && client.SecretEnv == "" && !client.Public {
 				return fmt.Errorf("invalid config: Secret or SecretEnv field is required for client %q", client.ID)
@@ -248,6 +251,10 @@ func runServe(options serveOptions) error {
 					return fmt.Errorf("invalid config: Secret and SecretEnv fields are exclusive for client %q", client.ID)
 				}
 				client.Secret = os.Getenv(client.SecretEnv)
+				// A client with an empty secret authenticates without one.
+				if client.Secret == "" && !client.Public {
+					return fmt.Errorf("invalid config: environment variable %q from SecretEnv is empty or not set for client %q", client.SecretEnv, client.ID)
+				}
 			}
 			if sc.IDJAGPolicy != nil {
 				audiences := make(map[string]grants.IDJAGAudience, len(sc.IDJAGPolicy.Audiences))

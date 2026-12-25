@@ -428,3 +428,41 @@ func TestOpenStorage(t *testing.T) {
 		})
 	}
 }
+
+func TestStaticClientEmptyEnv(t *testing.T) {
+	t.Setenv("DEX_TEST_EMPTY", "")
+	t.Setenv("DEX_TEST_SET", "value")
+
+	// The connector without an ID stops runServe right after the clients are
+	// read, so a client that is accepted ends with this error.
+	const accepted = "ID, Type and Name fields are required for a connector"
+
+	tests := []struct {
+		name    string
+		client  string
+		wantErr string
+	}{
+		{"secret variable is set", "id: app, secretEnv: DEX_TEST_SET", accepted},
+		{"secret variable is empty", "id: app, secretEnv: DEX_TEST_EMPTY", `"DEX_TEST_EMPTY" from SecretEnv is empty or not set for client "app"`},
+		{"secret variable is not set", "id: app, secretEnv: DEX_TEST_MISSING", `"DEX_TEST_MISSING" from SecretEnv is empty or not set for client "app"`},
+		{"public client", "id: app, public: true, secretEnv: DEX_TEST_EMPTY", accepted},
+		{"id variable is set", "idEnv: DEX_TEST_SET, secret: s", accepted},
+		{"id variable is not set", "idEnv: DEX_TEST_MISSING, secret: s", `"DEX_TEST_MISSING" from IDEnv is empty or not set`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			config := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(config, []byte(`
+issuer: http://127.0.0.1:5556/dex
+storage: {type: memory}
+web: {http: 127.0.0.1:0}
+staticClients:
+- {name: App, `+tc.client+`}
+connectors:
+- {name: Stop, type: mockCallback}
+`), 0o600))
+
+			require.ErrorContains(t, runServe(serveOptions{config: config}), tc.wantErr)
+		})
+	}
+}
