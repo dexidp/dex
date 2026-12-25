@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -292,7 +293,7 @@ func (c *crowdConnector) user(ctx context.Context, client *http.Client, username
 
 	req, err := c.crowdUserManagementRequest(ctx,
 		"GET",
-		fmt.Sprintf("/user?username=%s", username),
+		"/user?username="+url.QueryEscape(username),
 		nil,
 	)
 	if err != nil {
@@ -331,7 +332,7 @@ func (c *crowdConnector) groups(ctx context.Context, client *http.Client, userna
 
 	req, err := c.crowdUserManagementRequest(ctx,
 		"GET",
-		fmt.Sprintf("/user/group/nested?username=%s", username),
+		"/user/group/nested?username="+url.QueryEscape(username),
 		nil,
 	)
 	if err != nil {
