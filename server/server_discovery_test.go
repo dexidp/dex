@@ -37,6 +37,7 @@ func TestHandleDiscovery(t *testing.T) {
 		UserInfo:       fmt.Sprintf("%s/userinfo", httpServer.URL),
 		DeviceEndpoint: fmt.Sprintf("%s/device/code", httpServer.URL),
 		Introspect:     fmt.Sprintf("%s/token/introspect", httpServer.URL),
+		Revocation:     fmt.Sprintf("%s/token/revoke", httpServer.URL),
 		GrantTypes: []string{
 			"authorization_code",
 			"client_credentials",
@@ -65,6 +66,10 @@ func TestHandleDiscovery(t *testing.T) {
 			"offline_access",
 		},
 		AuthMethods: []string{
+			"client_secret_basic",
+			"client_secret_post",
+		},
+		RevocationAuthMethods: []string{
 			"client_secret_basic",
 			"client_secret_post",
 		},

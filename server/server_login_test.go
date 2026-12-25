@@ -357,6 +357,8 @@ func TestHandlePasswordLoginWithSkipApproval(t *testing.T) {
 			if _, err := s.connectors.Open(sc); err != nil {
 				t.Fatalf("open connector: %v", err)
 			}
+			tc.authReq.ClientID = "login-client"
+			require.NoError(t, s.storage.CreateClient(t.Context(), storage.Client{ID: tc.authReq.ClientID}))
 			if err := s.storage.CreateAuthRequest(ctx, tc.authReq); err != nil {
 				t.Fatalf("failed to create AuthRequest: %v", err)
 			}
@@ -493,6 +495,8 @@ func TestHandleConnectorCallbackWithSkipApproval(t *testing.T) {
 			})
 			defer httpServer.Close()
 
+			tc.authReq.ClientID = "login-client"
+			require.NoError(t, s.storage.CreateClient(t.Context(), storage.Client{ID: tc.authReq.ClientID}))
 			if err := s.storage.CreateAuthRequest(ctx, tc.authReq); err != nil {
 				t.Fatalf("failed to create AuthRequest: %v", err)
 			}

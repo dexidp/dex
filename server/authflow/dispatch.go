@@ -27,7 +27,7 @@ func (h *Handler) handleContinue(w http.ResponseWriter, r *http.Request) {
 	authReq, err := h.Storage.GetAuthRequest(ctx, r.FormValue("req"))
 	if err != nil {
 		if err == storage.ErrNotFound {
-			h.renderError(r, w, http.StatusBadRequest, "User session error.")
+			h.renderLoginExpired(r, w)
 			return
 		}
 		h.Logger.ErrorContext(ctx, "failed to get auth request", "err", err)

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/dexidp/dex/server/internal"
@@ -28,14 +29,22 @@ type IDJAGConfig struct {
 	Policies map[string]IDJAGPolicy
 }
 
-// IDJAGPolicy lists the Resource Authorization Servers (audiences) a client may
-// request an ID-JAG for, and the scopes it may request at them.
+// IDJAGPolicy maps the Resource Authorization Servers (audiences) a client may
+// request an ID-JAG for to what it may request at each of them.
 type IDJAGPolicy struct {
-	AllowedAudiences []string
-	AllowedScopes    []string
-	// AudienceClientIDs maps an audience to the client's ID at that Resource
-	// Authorization Server. Without an entry, client_id is the dex client ID.
-	AudienceClientIDs map[string]string
+	Audiences map[string]IDJAGAudience
+}
+
+// IDJAGAudience is what a client may request at one audience.
+type IDJAGAudience struct {
+	// ClientID is the client's ID at that Resource Authorization Server. Empty
+	// means the dex client ID.
+	ClientID string
+	// Scopes the client may request at the audience.
+	Scopes []string
+	// Claims of the subject token copied into the ID-JAGs issued for the
+	// audience (draft §3.1). Only "groups" is supported.
+	Claims []string
 }
 
 // IDJAGMetrics counts ID-JAG requests. A nil *IDJAGMetrics records nothing.
@@ -73,6 +82,8 @@ const (
 	idJAGNoScopeAllowed     = "no_scope_allowed"
 )
 
+const idJAGInvalidSubjectTokenDescription = "Invalid subject_token."
+
 // idJAG issues ID-JAGs for token-exchange requests with requested_token_type
 // urn:ietf:params:oauth:token-type:id-jag.
 type idJAG struct {
@@ -94,20 +105,47 @@ func newIDJAG(config *IDJAGConfig, issuer *tokens.Issuer, sessions *session.Mana
 	return g
 }
 
+// subjectConnectorID returns the connector in a verified Dex ID token.
+// Invalid subjects resolve to no connector and are rejected by Authorize.
+func (g *idJAG) subjectConnectorID(ctx context.Context, req *Request, client storage.Client) string {
+	if req.SubjectTokenType != oauth2.TokenTypeID {
+		return ""
+	}
+	idToken, err := g.verifySubjectToken(ctx, req, client)
+	if err != nil {
+		return ""
+	}
+	var subject internal.IDTokenSubject
+	if err := internal.Unmarshal(idToken.Subject, &subject); err != nil {
+		return ""
+	}
+	return subject.ConnId
+}
+
+// verifySubjectToken verifies the subject token once per request. A failure is
+// final: a retry could succeed after the connector checks were skipped.
+func (g *idJAG) verifySubjectToken(ctx context.Context, req *Request, client storage.Client) (*oidc.IDToken, error) {
+	if req.idJAGSubjectToken == nil && req.idJAGSubjectErr == nil {
+		req.idJAGSubjectToken, req.idJAGSubjectErr = g.issuer.VerifyIDToken(ctx, req.SubjectToken, client.ID)
+	}
+	return req.idJAGSubjectToken, req.idJAGSubjectErr
+}
+
 // Authorize verifies the subject token, an ID token this server issued to the
 // client, applies the client's policy and issues the ID-JAG.
 func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Client) (Responder, error) {
+	connectorID := req.ConnectorID
 	logAttrs := []any{
-		"client_id", client.ID, "connector_id", req.ConnectorID,
+		"client_id", client.ID,
 		"audience", req.Audience, "resource", req.Resource, "requested_scope", req.Scopes,
 	}
 	reject := func(reason string, oerr *oauth2.Error, attrs ...any) error {
-		g.logger.InfoContext(ctx, "ID-JAG token exchange rejected", append(append(logAttrs, "reason", reason), attrs...)...)
+		g.logger.InfoContext(ctx, "ID-JAG token exchange rejected", append(append(logAttrs, "connector_id", connectorID, "reason", reason), attrs...)...)
 		g.metrics.reject()
 		return oerr
 	}
 	deny := func(reason string, oerr *oauth2.Error) error {
-		g.logger.InfoContext(ctx, "ID-JAG token exchange denied by policy", append(logAttrs, "reason", reason)...)
+		g.logger.InfoContext(ctx, "ID-JAG token exchange denied by policy", append(logAttrs, "connector_id", connectorID, "reason", reason)...)
 		g.metrics.deny(reason)
 		return oerr
 	}
@@ -116,9 +154,6 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 	// the draft requires.
 	if client.Public || client.Secret == "" {
 		return nil, reject("public_client", &oauth2.Error{Type: oauth2.InvalidClient, Description: "Client authentication is required.", Status: http.StatusUnauthorized})
-	}
-	if req.ConnectorID == "" {
-		return nil, reject("missing_connector_id", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Missing connector_id.", Status: http.StatusBadRequest})
 	}
 	if len(req.Audience) != 1 || req.Audience[0] == "" {
 		return nil, reject("invalid_audience", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Exactly one audience is required.", Status: http.StatusBadRequest})
@@ -132,22 +167,30 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 	if req.SubjectTokenType != oauth2.TokenTypeID {
 		return nil, reject("invalid_subject_token_type", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Invalid subject_token_type.", Status: http.StatusBadRequest})
 	}
+	if len(req.AuthorizationDetails) > 0 {
+		return nil, reject("unsupported_authorization_details", &oauth2.Error{Type: oauth2.InvalidAuthorizationDetails, Description: "authorization_details is not supported.", Status: http.StatusBadRequest})
+	}
 
-	idToken, err := g.issuer.VerifyIDToken(ctx, req.SubjectToken, client.ID)
+	idToken, err := g.verifySubjectToken(ctx, req, client)
 	if err != nil {
-		return nil, reject("invalid_subject_token", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Invalid subject_token.", Status: http.StatusBadRequest}, "err", err)
+		return nil, reject("invalid_subject_token", &oauth2.Error{Type: oauth2.InvalidRequest, Description: idJAGInvalidSubjectTokenDescription, Status: http.StatusBadRequest}, "err", err)
 	}
 	var subject internal.IDTokenSubject
-	if err := internal.Unmarshal(idToken.Subject, &subject); err != nil || subject.ConnId != req.ConnectorID {
+	if err := internal.Unmarshal(idToken.Subject, &subject); err != nil || subject.ConnId == "" {
+		return nil, reject("invalid_subject_token", &oauth2.Error{Type: oauth2.InvalidRequest, Description: idJAGInvalidSubjectTokenDescription, Status: http.StatusBadRequest})
+	}
+	if req.ConnectorID != "" && subject.ConnId != req.ConnectorID {
 		return nil, reject("connector_mismatch", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "subject_token was not issued through the requested connector.", Status: http.StatusBadRequest})
 	}
+	connectorID = subject.ConnId
 	logAttrs = append(logAttrs, "sub", idToken.Subject)
 
 	var subjectClaims struct {
-		Email         string `json:"email"`
-		EmailVerified bool   `json:"email_verified"`
-		SessionID     string `json:"sid"`
-		AuthTime      int64  `json:"auth_time"`
+		Email         string   `json:"email"`
+		EmailVerified bool     `json:"email_verified"`
+		SessionID     string   `json:"sid"`
+		AuthTime      int64    `json:"auth_time"`
+		Groups        []string `json:"groups"`
 	}
 	if err := idToken.Claims(&subjectClaims); err != nil {
 		g.logger.ErrorContext(ctx, "failed to decode subject token claims", "err", err)
@@ -156,7 +199,7 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 	// Same rule as introspection: ending the session revokes the tokens of a
 	// client bound to it.
 	if subjectClaims.SessionID != "" && client.RefreshBoundToSession() && !g.sessions.Alive(ctx, subjectClaims.SessionID) {
-		return nil, reject("session_ended", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Invalid subject_token.", Status: http.StatusBadRequest})
+		return nil, reject("session_ended", &oauth2.Error{Type: oauth2.InvalidRequest, Description: idJAGInvalidSubjectTokenDescription, Status: http.StatusBadRequest})
 	}
 
 	audience := req.Audience[0]
@@ -171,9 +214,10 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 		return nil, deny(reason, &oauth2.Error{Type: oauth2.AccessDenied, Status: http.StatusBadRequest})
 	}
 
+	policy := g.config.Policies[client.ID].Audiences[audience]
 	clientID := client.ID
-	if id, ok := g.config.Policies[client.ID].AudienceClientIDs[audience]; ok {
-		clientID = id
+	if policy.ClientID != "" {
+		clientID = policy.ClientID
 	}
 	claims := tokens.IDJAGClaims{
 		Subject:  idToken.Subject,
@@ -187,8 +231,12 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 	}
 	// The Resource AS may use email to resolve or provision the user, so only a
 	// verified one is passed on.
-	if subjectClaims.EmailVerified {
+	if subjectClaims.EmailVerified && subjectClaims.Email != "" {
 		claims.Email = subjectClaims.Email
+		claims.EmailVerified = true
+	}
+	if slices.Contains(policy.Claims, "groups") {
+		claims.Groups = subjectClaims.Groups
 	}
 
 	token, claims, err := g.issuer.SignIDJAG(ctx, claims, g.config.ValidFor)
@@ -198,7 +246,7 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 	}
 
 	scopesReduced := claims.Scope != strings.Join(req.Scopes, " ")
-	g.logger.InfoContext(ctx, "ID-JAG issued", append(logAttrs, "granted_scope", scopes, "jti", claims.JWTID)...)
+	g.logger.InfoContext(ctx, "ID-JAG issued", append(logAttrs, "connector_id", connectorID, "granted_scope", scopes, "jti", claims.JWTID)...)
 	g.metrics.issue(scopesReduced)
 
 	resp := tokens.Response{
@@ -219,7 +267,7 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 func (c IDJAGConfig) evaluate(clientID, audience string, scopes []string) ([]string, string) {
 	known := false
 	for _, p := range c.Policies {
-		if slices.Contains(p.AllowedAudiences, audience) {
+		if _, ok := p.Audiences[audience]; ok {
 			known = true
 			break
 		}
@@ -232,13 +280,14 @@ func (c IDJAGConfig) evaluate(clientID, audience string, scopes []string) ([]str
 	if !ok {
 		return nil, idJAGClientHasNoPolicy
 	}
-	if !slices.Contains(policy.AllowedAudiences, audience) {
+	entry, ok := policy.Audiences[audience]
+	if !ok {
 		return nil, idJAGAudienceNotAllowed
 	}
 
 	var granted []string
 	for _, scope := range scopes {
-		if slices.Contains(policy.AllowedScopes, scope) && !slices.Contains(granted, scope) {
+		if slices.Contains(entry.Scopes, scope) && !slices.Contains(granted, scope) {
 			granted = append(granted, scope)
 		}
 	}

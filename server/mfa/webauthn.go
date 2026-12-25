@@ -307,11 +307,6 @@ func (h *Handler) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reque
 // It reuses validateMFARequest for HMAC/auth checks, then asserts the provider type
 // and loads the user identity.
 func (h *Handler) validateWebAuthnAPIRequest(w http.ResponseWriter, r *http.Request) (*mfaRequestContext, *WebAuthnProvider, bool) {
-	if r.Method != http.MethodPost {
-		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed.")
-		return nil, nil, false
-	}
-
 	mfa, ok := h.validateMFARequest(w, r)
 	if !ok {
 		return nil, nil, false
@@ -399,11 +394,6 @@ func writeJSONError(w http.ResponseWriter, status int, message string) {
 }
 
 func (h *Handler) handleWebAuthn(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.renderError(r, w, http.StatusMethodNotAllowed, "Unsupported request method.")
-		return
-	}
-
 	mfa, ok := h.validateMFARequest(w, r)
 	if !ok {
 		return

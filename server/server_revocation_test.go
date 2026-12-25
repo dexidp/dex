@@ -10,11 +10,14 @@ import (
 	"net/url"
 	"path"
 	"testing"
+	"time"
 
+	"github.com/go-jose/go-jose/v4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/dexidp/dex/server/internal"
+	"github.com/dexidp/dex/server/signer"
 	"github.com/dexidp/dex/storage"
 	"github.com/dexidp/dex/storage/memory"
 )
@@ -23,7 +26,6 @@ import (
 // password user and two clients, "test" and "other".
 func newRevocationTestServer(t *testing.T, updateConfig func(c *Config)) *Server {
 	t.Helper()
-	t.Setenv("DEX_TOKEN_REVOCATION_ENABLED", "true")
 
 	httpServer, s := newTestServer(t, func(c *Config) {
 		c.PasswordConnector = "local"
@@ -202,14 +204,33 @@ func TestRevokeRefreshTokenErrors(t *testing.T) {
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 }
 
+func TestRevokeSignedTokens(t *testing.T) {
+	for _, alg := range []jose.SignatureAlgorithm{jose.EdDSA, jose.MLDSA44, jose.MLDSA65, jose.MLDSA87} {
+		t.Run(string(alg), func(t *testing.T) {
+			s := newRevocationTestServer(t, func(c *Config) {
+				cfg := signer.LocalConfig{KeysRotationPeriod: time.Hour.String(), Algorithm: alg}
+				sig, err := cfg.Open(t.Context(), c.Storage, time.Hour, time.Now, c.Logger)
+				require.NoError(t, err)
+				c.Signer = sig
+			})
+			tokens := passwordGrantTokens(t, s)
+			for _, token := range []string{tokens.AccessToken, tokens.IDToken} {
+				rr := revoke(s, token, "test", "barfoo")
+				require.Equal(t, http.StatusBadRequest, rr.Code)
+				require.Equal(t, "unsupported_token_type", oauth2ErrorCode(t, rr))
+			}
+		})
+	}
+}
+
 func TestRevokeRefreshTokenMethodNotAllowed(t *testing.T) {
 	s := newRevocationTestServer(t, nil)
 
 	req := httptest.NewRequest(http.MethodGet, s.issuerURL.String()+"/token/revoke", nil)
 	rr := httptest.NewRecorder()
 	s.ServeHTTP(rr, req)
-	require.Equal(t, http.StatusBadRequest, rr.Code)
-	assert.Equal(t, "invalid_request", oauth2ErrorCode(t, rr))
+	require.Equal(t, http.StatusMethodNotAllowed, rr.Code)
+	assert.Contains(t, rr.Header().Get("Allow"), http.MethodPost)
 }
 
 // failingRefreshStorage fails every read of a refresh token.
@@ -232,19 +253,6 @@ func TestRevokeRefreshTokenStorageFailure(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, rr.Code, rr.Body.String())
 	assert.Equal(t, "server_error", oauth2ErrorCode(t, rr))
 	assert.Equal(t, "5", rr.Header().Get("Retry-After"))
-}
-
-func TestRevocationEndpointDisabledByDefault(t *testing.T) {
-	t.Setenv("DEX_TOKEN_REVOCATION_ENABLED", "")
-	httpServer, s := newTestServer(t, nil)
-	defer httpServer.Close()
-
-	rr := postForm(s, "/token/revoke", url.Values{"token": {"x"}}, "test", "barfoo")
-	assert.Equal(t, http.StatusNotFound, rr.Code)
-
-	discovery := discoveryDocument(t, s)
-	assert.NotContains(t, discovery, "revocation_endpoint")
-	assert.NotContains(t, discovery, "revocation_endpoint_auth_methods_supported")
 }
 
 func TestRevocationEndpointInDiscovery(t *testing.T) {

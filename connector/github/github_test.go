@@ -4,12 +4,15 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -559,7 +562,11 @@ func TestPreferredEmailDomainConfigured_Error_BothPrimaryAndPreferredDomainEmail
 
 	_, err = c.user(ctx, client)
 	expectNotNil(t, err, "Email not found error")
-	expectEquals(t, err.Error(), "github: user has no verified, primary email or preferred-domain email")
+	var noEmailErr *connector.NoVerifiedEmailError
+	if !errors.As(err, &noEmailErr) {
+		t.Fatalf("expected NoVerifiedEmailError, got %T: %v", err, err)
+	}
+	expectEquals(t, noEmailErr.UserID, "some-login")
 }
 
 func Test_isPreferredEmailDomain(t *testing.T) {
@@ -653,6 +660,44 @@ func Test_Open_PreferredDomainConfig(t *testing.T) {
 			_, err := c.Open("id", log)
 
 			expectEquals(t, err, test.expected)
+		})
+	}
+}
+
+func Test_Open_RootCA(t *testing.T) {
+	log := slog.New(slog.DiscardHandler)
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer s.Close()
+
+	rootCA := filepath.Join(t.TempDir(), "ca.pem")
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.Certificate().Raw})
+	if err := os.WriteFile(rootCA, certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name       string
+		hostName   string
+		wantAPIURL string
+	}{
+		{name: "github.com", hostName: "", wantAPIURL: "https://api.github.com"},
+		{name: "enterprise", hostName: "github.example.com", wantAPIURL: "https://github.example.com/api/v3"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			c := Config{HostName: test.hostName, RootCA: rootCA}
+			conn, err := c.Open("id", log)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+
+			g := conn.(*githubConnector)
+			expectEquals(t, g.apiURL, test.wantAPIURL)
+			expectNotNil(t, g.httpClient, "expected an HTTP client that trusts rootCA")
+
+			resp, err := g.httpClient.Get(s.URL)
+			expectNil(t, err)
+			resp.Body.Close()
 		})
 	}
 }
@@ -778,6 +823,38 @@ func TestGroupsForOrgs_InRequiredTeam(t *testing.T) {
 	expectEquals(t, groups, []string{"required-org:devs"})
 }
 
+// The user's teams are fetched once, however many orgs are configured, and org
+// names from the config still match regardless of case.
+func TestGroupsForOrgs_FetchesTeamsOnce(t *testing.T) {
+	var teamCalls atomic.Int32
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/user/teams" {
+			// Org membership check.
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		teamCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode([]team{
+			{Name: "team-1", Org: org{Login: "org-1"}},
+			{Name: "team-2", Org: org{Login: "org-2"}},
+			{Name: "team-3", Org: org{Login: "org-2"}},
+		})
+	}))
+	defer s.Close()
+
+	c := githubConnector{
+		apiURL: s.URL,
+		logger: slog.New(slog.DiscardHandler),
+		orgs:   []Org{{Name: "org-1"}, {Name: "Org-2", Teams: []string{"team-2"}}, {Name: "org-3"}},
+	}
+	groups, err := c.groupsForOrgs(context.Background(), newClient(), "some-login")
+
+	expectNil(t, err)
+	expectEquals(t, groups, []string{"org-1:team-1", "Org-2:team-2"})
+	expectEquals(t, teamCalls.Load(), int32(1))
+}
+
 func newTestServer(responses map[string]testResponse) *httptest.Server {
 	var s *httptest.Server
 	s = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -860,4 +937,163 @@ func TestRefreshUpstreamRejection(t *testing.T) {
 	if !errors.As(err, &retrieveErr) || retrieveErr.ErrorCode != "invalid_grant" {
 		t.Fatalf("expected the upstream invalid_grant in the error chain, got %v", err)
 	}
+}
+
+func TestOpenWithoutRootCASetsHTTPTimeout(t *testing.T) {
+	c, err := (&Config{}).Open("github", slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gc := c.(*githubConnector)
+	if gc.httpClient == nil {
+		t.Fatal("expected an HTTP client without a root CA")
+	}
+	if got := gc.httpClient.Timeout; got != 30*time.Second {
+		t.Fatalf("github HTTP client timeout = %v, want %v", got, 30*time.Second)
+	}
+}
+
+func TestOpenWithRootCASetsHTTPTimeout(t *testing.T) {
+	ts := httptest.NewTLSServer(http.NotFoundHandler())
+	defer ts.Close()
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ts.Certificate().Raw})
+	if err := os.WriteFile(caFile, caPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	c, err := (&Config{HostName: "github.example.com", RootCA: caFile}).Open("github", slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.(*githubConnector).httpClient.Timeout; got != 30*time.Second {
+		t.Fatalf("github HTTP client timeout = %v, want %v", got, 30*time.Second)
+	}
+}
+
+// The provider's error response on the callback redirect maps to the typed
+// error the server renders with a matching status.
+func TestHandleCallbackErrorParam(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		query  string
+		target any
+	}{
+		{"access denied", "error=access_denied&error_description=the+user+denied+access", new(*connector.AccessDeniedError)},
+		{"provider server error", "error=server_error", new(*connector.UpstreamUnavailableError)},
+		{"provider temporarily unavailable", "error=temporarily_unavailable", new(*connector.UpstreamUnavailableError)},
+		{"other error code", "error=invalid_request", new(*connector.OAuth2Error)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest("GET", "/?"+tc.query, nil)
+			expectNil(t, err)
+
+			c := githubConnector{}
+			_, err = c.HandleCallback(connector.Scopes{}, nil, req)
+			expectNotNil(t, err, "expected HandleCallback to fail")
+
+			if !errors.As(err, tc.target) {
+				t.Fatalf("expected error matching %T, got %T: %v", tc.target, err, err)
+			}
+		})
+	}
+}
+
+// A failed code exchange keeps its upstream error classified: a rejected
+// authorization code is an InvalidGrantError, a provider outage is an
+// UpstreamUnavailableError, and anything else stays a server fault.
+func TestHandleCallbackExchangeErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		statusCode int
+		body       interface{}
+		target     any // nil means the error must stay unclassified
+	}{
+		{"bad verification code", http.StatusBadRequest, map[string]string{"error": "bad_verification_code"}, new(*connector.InvalidGrantError)},
+		{"invalid grant", http.StatusBadRequest, map[string]string{"error": "invalid_grant"}, new(*connector.InvalidGrantError)},
+		{"provider server error", http.StatusBadRequest, map[string]string{"error": "server_error"}, new(*connector.UpstreamUnavailableError)},
+		{"provider 5xx", http.StatusBadGateway, nil, new(*connector.UpstreamUnavailableError)},
+		{"unclassified provider rejection", http.StatusUnauthorized, map[string]string{"error": "invalid_client"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.statusCode)
+				json.NewEncoder(w).Encode(tc.body)
+			}))
+			defer s.Close()
+
+			hostURL, err := url.Parse(s.URL)
+			expectNil(t, err)
+
+			req, err := http.NewRequest("GET", hostURL.String()+"/?code=some-code", nil)
+			expectNil(t, err)
+
+			c := githubConnector{apiURL: s.URL, hostName: hostURL.Host, httpClient: newClient()}
+			_, err = c.HandleCallback(connector.Scopes{}, nil, req)
+			expectNotNil(t, err, "expected HandleCallback to fail")
+
+			if tc.target == nil {
+				var grantErr *connector.InvalidGrantError
+				var unavailableErr *connector.UpstreamUnavailableError
+				if errors.As(err, &grantErr) || errors.As(err, &unavailableErr) {
+					t.Fatalf("expected unclassified error, got %T: %v", err, err)
+				}
+				return
+			}
+			if !errors.As(err, tc.target) {
+				t.Fatalf("expected error matching %T, got %T: %v", tc.target, err, err)
+			}
+		})
+	}
+}
+
+// A token endpoint Dex cannot reach is an upstream outage, not an internal
+// fault.
+func TestHandleCallbackExchangeUnreachable(t *testing.T) {
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	hostURL, err := url.Parse(s.URL)
+	expectNil(t, err)
+	s.Close()
+
+	req, err := http.NewRequest("GET", hostURL.String()+"/?code=some-code", nil)
+	expectNil(t, err)
+
+	c := githubConnector{apiURL: s.URL, hostName: hostURL.Host, httpClient: newClient()}
+	_, err = c.HandleCallback(connector.Scopes{}, nil, req)
+	expectNotNil(t, err, "expected HandleCallback to fail")
+
+	var unavailableErr *connector.UpstreamUnavailableError
+	if !errors.As(err, &unavailableErr) {
+		t.Fatalf("expected UpstreamUnavailableError, got %T: %v", err, err)
+	}
+}
+
+// An account without a verified email GitHub accepts authenticates but does
+// not meet the connector's requirement: NoVerifiedEmailError renders 403.
+func TestHandleCallbackNoVerifiedEmail(t *testing.T) {
+	s := newTestServer(map[string]testResponse{
+		"/user":        {data: user{Login: "some-login", ID: 12345678, Name: "Joe Bloggs"}},
+		"/user/emails": {data: []userEmail{{Email: "some@email.com", Verified: true, Primary: false}}},
+		"/login/oauth/access_token": {data: map[string]interface{}{
+			"access_token": "access-token",
+			"expires_in":   28800,
+		}},
+	})
+	defer s.Close()
+
+	hostURL, err := url.Parse(s.URL)
+	expectNil(t, err)
+
+	req, err := http.NewRequest("GET", hostURL.String()+"/?code=some-code", nil)
+	expectNil(t, err)
+
+	c := githubConnector{apiURL: s.URL, hostName: hostURL.Host, httpClient: newClient()}
+	_, err = c.HandleCallback(connector.Scopes{}, nil, req)
+
+	var noEmailErr *connector.NoVerifiedEmailError
+	if !errors.As(err, &noEmailErr) {
+		t.Fatalf("expected NoVerifiedEmailError, got %T: %v", err, err)
+	}
+	expectEquals(t, noEmailErr.UserID, "some-login")
 }

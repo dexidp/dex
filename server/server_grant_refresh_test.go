@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/dexidp/dex/server/connectors"
 	"github.com/dexidp/dex/server/internal"
 	"github.com/dexidp/dex/server/session"
+	"github.com/dexidp/dex/server/signer"
 	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
 	"github.com/dexidp/dex/storage/memory"
@@ -381,6 +383,40 @@ func (failingUpdateStorage) UpdateRefreshToken(context.Context, string, func(sto
 	return errors.New("storage unavailable")
 }
 
+// A retry too late to join an ongoing refresh still presents a valid token.
+// Returning invalid_grant would tell the client to sign in again.
+func TestRefreshInProgressOutsideReuseWindow(t *testing.T) {
+	for _, window := range []time.Duration{0, 3 * time.Second} {
+		t.Run(window.String(), func(t *testing.T) {
+			now := time.Now()
+			clock := func() time.Time { return now }
+			httpServer, s := newTestServer(t, func(c *Config) {
+				c.Now = clock
+				c.RefreshTokenPolicy = tokens.NewRefreshStrategy(true, 0, 0, window, clock)
+			})
+			defer httpServer.Close()
+			mockRefreshTokenTestStorage(t, s.storage, false)
+
+			// The first request is still waiting for the provider.
+			require.NoError(t, s.storage.UpdateRefreshToken(t.Context(), "test", func(r storage.RefreshToken) (storage.RefreshToken, error) {
+				r.Rotation = &storage.RefreshRotation{ID: "first", StartedAt: now.Add(-4 * time.Second)}
+				return r, nil
+			}))
+			before, err := s.storage.GetRefresh(t.Context(), "test")
+			require.NoError(t, err)
+			raw, err := internal.Marshal(&internal.RefreshToken{RefreshId: before.ID, Token: before.Token})
+			require.NoError(t, err)
+
+			rr := doRefreshGrant(t, s, raw, time.Second)
+			require.Equal(t, http.StatusInternalServerError, rr.Code)
+			require.JSONEq(t, `{"error":"server_error"}`, rr.Body.String())
+			after, err := s.storage.GetRefresh(t.Context(), "test")
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+		})
+	}
+}
+
 // TestRefreshUpstreamRejection verifies that an upstream refusing the refresh
 // with invalid_grant is passed on to the client as invalid_grant and logged at
 // info, while any other failure stays a server error logged at error.
@@ -420,13 +456,13 @@ func TestRefreshUpstreamRejection(t *testing.T) {
 			name:       "upstream rejects the client",
 			err:        fmt.Errorf("oidc: failed to get refresh token: %w", &xoauth2.RetrieveError{ErrorCode: "invalid_client"}),
 			wantStatus: http.StatusInternalServerError,
-			wantError:  "invalid_request",
+			wantError:  "server_error",
 		},
 		{
 			name:        "storage fails during rotation",
 			failStorage: true,
 			wantStatus:  http.StatusInternalServerError,
-			wantError:   "invalid_request",
+			wantError:   "server_error",
 		},
 	}
 
@@ -1072,4 +1108,47 @@ func TestRefreshLockedAccountDenied(t *testing.T) {
 	}))
 	rr = doRefreshGrant(t, s, first, 0)
 	require.Equal(t, http.StatusOK, rr.Code, "unlocked account refresh failed: %s", rr.Body.String())
+}
+
+// keyReadCounter counts the reads of the signing keys from the storage.
+type keyReadCounter struct {
+	storage.Storage
+
+	reads atomic.Int64
+}
+
+func (s *keyReadCounter) GetKeys(ctx context.Context) (storage.Keys, error) {
+	s.reads.Add(1)
+	return s.Storage.GetKeys(ctx)
+}
+
+// TestTokenRequestsDoNotReadSigningKeys checks that the local signer serves the
+// signing keys from memory: every token it signs asks for them twice, which
+// would otherwise be four storage reads per password grant or refresh.
+func TestTokenRequestsDoNotReadSigningKeys(t *testing.T) {
+	keys := &keyReadCounter{Storage: memory.New(newLogger(t))}
+	httpServer, s := newTestServer(t, func(c *Config) {
+		c.PasswordConnector = "local"
+		c.Storage = keys
+
+		sig, err := (&signer.LocalConfig{KeysRotationPeriod: "6h"}).Open(t.Context(), keys, time.Hour, time.Now, newLogger(t))
+		require.NoError(t, err)
+		c.Signer = sig
+	})
+	defer httpServer.Close()
+	seedLocalPasswordDB(t, s)
+
+	before := keys.reads.Load()
+	refreshToken := doPasswordGrant(t, s)
+	assert.Zero(t, keys.reads.Load()-before, "password grant read the signing keys")
+
+	before = keys.reads.Load()
+	for range 3 {
+		rr := doRefreshGrant(t, s, refreshToken, 0)
+		require.Equal(t, http.StatusOK, rr.Code, "refresh grant failed: %s", rr.Body.String())
+		var resp tokenResponse
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+		refreshToken = resp.RefreshToken
+	}
+	assert.Zero(t, keys.reads.Load()-before, "refresh grants read the signing keys")
 }

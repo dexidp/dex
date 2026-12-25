@@ -57,7 +57,7 @@ func (h *Handler) Mount(mux router.Mux) {
 	if !h.Sessions.Enabled() {
 		return
 	}
-	mux.HandleFunc("/logout", h.handleLogout)
+	mux.HandleFunc("/logout", h.handleLogout, http.MethodGet, http.MethodPost)
 	mux.HandleFunc("/logout/callback", h.handleLogoutCallback)
 }
 
@@ -87,11 +87,6 @@ func (h *Handler) Mount(mux router.Mux) {
 //     and redirect to post_logout_redirect_uri (or render the logout page)
 func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-
-	if r.Method != http.MethodGet && r.Method != http.MethodPost {
-		h.renderError(r, w, http.StatusMethodNotAllowed, "Method not allowed.")
-		return
-	}
 
 	idTokenHint := r.FormValue("id_token_hint")
 	postLogoutRedirectURI := r.FormValue("post_logout_redirect_uri")
@@ -552,8 +547,9 @@ func (h *Handler) deleteAuthSession(ctx context.Context, session *storage.AuthSe
 // audience are intentionally skipped per RP-Initiated Logout.
 func (h *Handler) validateIDTokenHint(ctx context.Context, hint string) (*oidc.IDToken, error) {
 	verifier := oidc.NewVerifier(h.IssuerURL.String(), &signer.KeySet{Signer: h.Signer}, &oidc.Config{
-		SkipExpiryCheck:   true,
-		SkipClientIDCheck: true,
+		SupportedSigningAlgs: signer.SupportedSigningAlgs(),
+		SkipExpiryCheck:      true,
+		SkipClientIDCheck:    true,
 	})
 	return verifier.Verify(ctx, hint)
 }

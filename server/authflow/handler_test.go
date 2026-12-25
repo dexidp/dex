@@ -44,9 +44,9 @@ func testResolveConnector(conn storage.Connector) (connector.Connector, error) {
 // routes (the handlers read path variables with mux.Vars).
 type testMux struct{ r *mux.Router }
 
-func (m testMux) Handle(p string, h http.Handler)         { m.r.Handle(p, h) }
-func (m testMux) HandleFunc(p string, h http.HandlerFunc) { m.r.HandleFunc(p, h) }
-func (m testMux) HandleCORS(p string, h http.HandlerFunc) { m.r.HandleFunc(p, h) }
+func (m testMux) Handle(p string, h http.Handler, _ ...string)         { m.r.Handle(p, h) }
+func (m testMux) HandleFunc(p string, h http.HandlerFunc, _ ...string) { m.r.HandleFunc(p, h) }
+func (m testMux) HandleCORS(p string, h http.HandlerFunc, _ ...string) { m.r.HandleFunc(p, h) }
 func (m testMux) HandlePrefix(p string, h http.Handler) {
 	m.r.PathPrefix(p).Handler(http.StripPrefix(p, h))
 }
@@ -103,8 +103,8 @@ func newTestHandler(t *testing.T, updateConfig func(c *testFlowConfig)) (*httpte
 	require.NoError(t, err)
 
 	now := func() time.Time { return time.Now() }
-	conns := connectors.NewCache(store, testResolveConnector)
-	issuer := tokens.NewIssuer(store, sig, *issuerURL, 24*time.Hour, now, logger)
+	conns := connectors.NewCache(ctx, store, testResolveConnector)
+	issuer := tokens.NewIssuer(store, sig, *issuerURL, tokens.NewExpiryPolicy(24*time.Hour, nil, logger), now, logger)
 
 	tc := testFlowConfig{
 		Handler: Handler{

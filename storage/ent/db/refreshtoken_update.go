@@ -12,6 +12,7 @@ import (
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/dialect/sql/sqljson"
 	"entgo.io/ent/schema/field"
+	"github.com/dexidp/dex/storage"
 	"github.com/dexidp/dex/storage/ent/db/predicate"
 	"github.com/dexidp/dex/storage/ent/db/refreshtoken"
 )
@@ -217,6 +218,18 @@ func (_u *RefreshTokenUpdate) SetNillableObsoleteToken(v *string) *RefreshTokenU
 	return _u
 }
 
+// SetRotation sets the "rotation" field.
+func (_u *RefreshTokenUpdate) SetRotation(v *storage.RefreshRotation) *RefreshTokenUpdate {
+	_u.mutation.SetRotation(v)
+	return _u
+}
+
+// ClearRotation clears the value of the "rotation" field.
+func (_u *RefreshTokenUpdate) ClearRotation() *RefreshTokenUpdate {
+	_u.mutation.ClearRotation()
+	return _u
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (_u *RefreshTokenUpdate) SetCreatedAt(v time.Time) *RefreshTokenUpdate {
 	_u.mutation.SetCreatedAt(v)
@@ -366,6 +379,12 @@ func (_u *RefreshTokenUpdate) sqlSave(ctx context.Context) (_node int, err error
 	}
 	if value, ok := _u.mutation.ObsoleteToken(); ok {
 		_spec.SetField(refreshtoken.FieldObsoleteToken, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.Rotation(); ok {
+		_spec.SetField(refreshtoken.FieldRotation, field.TypeJSON, value)
+	}
+	if _u.mutation.RotationCleared() {
+		_spec.ClearField(refreshtoken.FieldRotation, field.TypeJSON)
 	}
 	if value, ok := _u.mutation.CreatedAt(); ok {
 		_spec.SetField(refreshtoken.FieldCreatedAt, field.TypeTime, value)
@@ -581,6 +600,18 @@ func (_u *RefreshTokenUpdateOne) SetNillableObsoleteToken(v *string) *RefreshTok
 	return _u
 }
 
+// SetRotation sets the "rotation" field.
+func (_u *RefreshTokenUpdateOne) SetRotation(v *storage.RefreshRotation) *RefreshTokenUpdateOne {
+	_u.mutation.SetRotation(v)
+	return _u
+}
+
+// ClearRotation clears the value of the "rotation" field.
+func (_u *RefreshTokenUpdateOne) ClearRotation() *RefreshTokenUpdateOne {
+	_u.mutation.ClearRotation()
+	return _u
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (_u *RefreshTokenUpdateOne) SetCreatedAt(v time.Time) *RefreshTokenUpdateOne {
 	_u.mutation.SetCreatedAt(v)
@@ -760,6 +791,12 @@ func (_u *RefreshTokenUpdateOne) sqlSave(ctx context.Context) (_node *RefreshTok
 	}
 	if value, ok := _u.mutation.ObsoleteToken(); ok {
 		_spec.SetField(refreshtoken.FieldObsoleteToken, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.Rotation(); ok {
+		_spec.SetField(refreshtoken.FieldRotation, field.TypeJSON, value)
+	}
+	if _u.mutation.RotationCleared() {
+		_spec.ClearField(refreshtoken.FieldRotation, field.TypeJSON)
 	}
 	if value, ok := _u.mutation.CreatedAt(); ok {
 		_spec.SetField(refreshtoken.FieldCreatedAt, field.TypeTime, value)

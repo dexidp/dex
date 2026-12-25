@@ -32,8 +32,6 @@ type Handler struct {
 	PKCEMethods     []string
 	SessionsEnabled bool
 	IDJAGEnabled    bool
-	// RevocationEnabled advertises the token revocation endpoint (RFC 7009).
-	RevocationEnabled bool
 
 	// Now is the clock, for tests. Defaults to time.Now.
 	Now func() time.Time
@@ -51,8 +49,8 @@ func (h *Handler) renderError(r *http.Request, w http.ResponseWriter, status int
 
 // Mount registers the discovery routes.
 func (h *Handler) Mount(m router.Mux) {
-	m.HandleCORS("/.well-known/openid-configuration", h.serveDocument)
-	m.HandleCORS("/keys", h.Keys)
+	m.HandleCORS("/.well-known/openid-configuration", h.serveDocument, http.MethodGet, http.MethodHead)
+	m.HandleCORS("/keys", h.Keys, http.MethodGet, http.MethodHead)
 }
 
 // Document is the OIDC discovery document.
@@ -64,11 +62,8 @@ type Document struct {
 	UserInfo       string `json:"userinfo_endpoint"`
 	DeviceEndpoint string `json:"device_authorization_endpoint"`
 	Introspect     string `json:"introspection_endpoint"`
-	// Revocation and RevocationAuthMethods advertise the token revocation
-	// endpoint (RFC 7009, RFC 8414 §2) when it is enabled.
-	Revocation            string   `json:"revocation_endpoint,omitempty"`
-	RevocationAuthMethods []string `json:"revocation_endpoint_auth_methods_supported,omitempty"`
-	EndSession            string   `json:"end_session_endpoint,omitempty"`
+	Revocation     string `json:"revocation_endpoint"`
+	EndSession     string `json:"end_session_endpoint,omitempty"`
 	// BackchannelLogout and BackchannelLogoutSession advertise OIDC Back-Channel
 	// Logout 1.0. Both are omitted rather than sent as false when sessions are off,
 	// matching how end_session_endpoint disappears with them.
@@ -81,6 +76,7 @@ type Document struct {
 	CodeChallengeAlgs        []string `json:"code_challenge_methods_supported"`
 	Scopes                   []string `json:"scopes_supported"`
 	AuthMethods              []string `json:"token_endpoint_auth_methods_supported"`
+	RevocationAuthMethods    []string `json:"revocation_endpoint_auth_methods_supported"`
 	Claims                   []string `json:"claims_supported"`
 	// IdentityChainingTokenTypes advertises ID-JAG issuance
 	// (draft-ietf-oauth-identity-assertion-authz-grant §7.1).
@@ -217,6 +213,7 @@ func (h *Handler) construct(ctx context.Context) (Document, error) {
 		UserInfo:          h.IssuerURL.AbsURL("/userinfo"),
 		DeviceEndpoint:    h.IssuerURL.AbsURL("/device/code"),
 		Introspect:        h.IssuerURL.AbsURL("/token/introspect"),
+		Revocation:        h.IssuerURL.AbsURL("/token/revoke"),
 		Subjects:          []string{"public"},
 		IDTokenAlgs:       []string{string(jose.RS256)},
 		CodeChallengeAlgs: h.PKCEMethods,
@@ -241,11 +238,7 @@ func (h *Handler) construct(ctx context.Context) (Document, error) {
 	sort.Strings(d.ResponseTypes)
 
 	d.GrantTypes = h.GrantTypes
-
-	if h.RevocationEnabled {
-		d.Revocation = h.IssuerURL.AbsURL("/token/revoke")
-		d.RevocationAuthMethods = []string{"client_secret_basic", "client_secret_post"}
-	}
+	d.RevocationAuthMethods = d.AuthMethods
 
 	if h.SessionsEnabled {
 		d.EndSession = h.IssuerURL.AbsURL("/logout")

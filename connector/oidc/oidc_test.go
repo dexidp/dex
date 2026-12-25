@@ -627,6 +627,8 @@ func TestHandleCallbackAllowedGroups(t *testing.T) {
 		return tok
 	}
 
+	const notAllowed = `user "subvalue" is not in any of the required groups [admins]`
+
 	tests := []struct {
 		name                 string
 		insecureEnableGroups bool
@@ -645,19 +647,19 @@ func TestHandleCallbackAllowedGroups(t *testing.T) {
 			name:          "list set and flag unset denies a non-member",
 			allowedGroups: []string{"admins"},
 			token:         baseToken([]string{"developers"}),
-			expectError:   "user not a member of allowed groups",
+			expectError:   notAllowed,
 		},
 		{
 			name:          "list set and flag unset denies a missing claim",
 			allowedGroups: []string{"admins"},
 			token:         baseToken(nil),
-			expectError:   "user not a member of allowed groups",
+			expectError:   notAllowed,
 		},
 		{
 			name:          "list set and flag unset denies an empty claim",
 			allowedGroups: []string{"admins"},
 			token:         baseToken([]string{}),
-			expectError:   "user not a member of allowed groups",
+			expectError:   notAllowed,
 		},
 		{
 			name:                 "list set and flag set filters groups as before",
@@ -671,7 +673,7 @@ func TestHandleCallbackAllowedGroups(t *testing.T) {
 			insecureEnableGroups: true,
 			allowedGroups:        []string{"admins"},
 			token:                baseToken([]string{"developers"}),
-			expectError:          "user not a member of allowed groups",
+			expectError:          notAllowed,
 		},
 		{
 			name:         "list unset and flag unset passes no groups",
@@ -713,7 +715,10 @@ func TestHandleCallbackAllowedGroups(t *testing.T) {
 
 			identity, err := conn.HandleCallback(connector.Scopes{Groups: true}, nil, req)
 			if tc.expectError != "" {
-				require.ErrorContains(t, err, tc.expectError)
+				// The callback handler answers this error type with 403.
+				var groupsErr *connector.UserNotInRequiredGroupsError
+				require.ErrorAs(t, err, &groupsErr)
+				require.EqualError(t, err, tc.expectError)
 				return
 			}
 			require.NoError(t, err)
@@ -1602,9 +1607,15 @@ func TestTokenIdentityKeysUnavailable(t *testing.T) {
 	_, err = conn.TokenIdentity(ctx, tokenTypeID, idToken)
 	require.ErrorAs(t, err, &unavailableErr)
 
+	// go-oidc signals the failed fetch before it clears it, so a call right
+	// after can still get the old error: retry briefly.
 	keysDown.Store(false)
-	identity, err := conn.TokenIdentity(ctx, tokenTypeID, idToken)
-	require.NoError(t, err)
+	var identity connector.Identity
+	require.Eventually(t, func() bool {
+		var err error
+		identity, err = conn.TokenIdentity(ctx, tokenTypeID, idToken)
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond)
 	expectEquals(t, identity.UserID, "subvalue")
 
 	// A token signed with another key does not verify. That is not an outage.
@@ -1660,4 +1671,106 @@ func TestTokenIdentityCanceled(t *testing.T) {
 	require.Error(t, err)
 	var unavailableErr *connector.UpstreamUnavailableError
 	require.False(t, errors.As(err, &unavailableErr), "a canceled request is not an upstream outage: %v", err)
+}
+
+// The provider's error response on the callback redirect maps to the typed
+// error the server renders with a matching status.
+func TestHandleCallbackErrorParam(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		query  string
+		target any
+	}{
+		{"access denied", "error=access_denied&error_description=the+user+denied+access", new(*connector.AccessDeniedError)},
+		{"provider server error", "error=server_error", new(*connector.UpstreamUnavailableError)},
+		{"provider temporarily unavailable", "error=temporarily_unavailable", new(*connector.UpstreamUnavailableError)},
+		{"other error code", "error=invalid_request", new(*connector.OAuth2Error)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest("GET", "/?"+tc.query, nil)
+			require.NoError(t, err)
+
+			c := &oidcConnector{}
+			_, err = c.HandleCallback(connector.Scopes{}, nil, req)
+			require.Error(t, err)
+			require.ErrorAs(t, err, tc.target)
+		})
+	}
+}
+
+// A failed code exchange keeps its upstream error classified: a rejected
+// authorization code is an InvalidGrantError, a provider outage is an
+// UpstreamUnavailableError, and anything else stays a server fault.
+func TestHandleCallbackExchangeErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		statusCode int
+		body       map[string]string
+		target     any // nil means the error must stay unclassified
+	}{
+		{"invalid grant", http.StatusBadRequest, map[string]string{"error": "invalid_grant"}, new(*connector.InvalidGrantError)},
+		{"provider server error", http.StatusBadRequest, map[string]string{"error": "server_error"}, new(*connector.UpstreamUnavailableError)},
+		{"provider 5xx", http.StatusBadGateway, nil, new(*connector.UpstreamUnavailableError)},
+		{"unclassified provider rejection", http.StatusUnauthorized, map[string]string{"error": "invalid_client"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.statusCode)
+				json.NewEncoder(w).Encode(tc.body)
+			}))
+			defer s.Close()
+
+			c := &oidcConnector{
+				oauth2Config: &oauth2.Config{
+					ClientID:     "client-id",
+					ClientSecret: "client-secret",
+					Endpoint:     oauth2.Endpoint{TokenURL: s.URL},
+				},
+				httpClient: s.Client(),
+			}
+
+			req, err := http.NewRequest("GET", "/?code=some-code", nil)
+			require.NoError(t, err)
+
+			_, err = c.HandleCallback(connector.Scopes{}, nil, req)
+			require.Error(t, err)
+
+			if tc.target == nil {
+				var grantErr *connector.InvalidGrantError
+				var unavailableErr *connector.UpstreamUnavailableError
+				require.False(t, errors.As(err, &grantErr))
+				require.False(t, errors.As(err, &unavailableErr))
+				return
+			}
+			require.ErrorAs(t, err, tc.target)
+		})
+	}
+}
+
+// A token endpoint Dex cannot reach is an upstream outage, not an internal
+// fault.
+func TestHandleCallbackExchangeUnreachable(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	tokenURL := s.URL
+	httpClient := s.Client()
+	s.Close()
+
+	c := &oidcConnector{
+		oauth2Config: &oauth2.Config{
+			ClientID:     "client-id",
+			ClientSecret: "client-secret",
+			Endpoint:     oauth2.Endpoint{TokenURL: tokenURL},
+		},
+		httpClient: httpClient,
+	}
+
+	req, err := http.NewRequest("GET", "/?code=some-code", nil)
+	require.NoError(t, err)
+
+	_, err = c.HandleCallback(connector.Scopes{}, nil, req)
+	require.Error(t, err)
+
+	var unavailableErr *connector.UpstreamUnavailableError
+	require.ErrorAs(t, err, &unavailableErr)
 }
