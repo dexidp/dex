@@ -12,8 +12,6 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/gorilla/mux"
-
 	"github.com/dexidp/dex/connector"
 	"github.com/dexidp/dex/server/connectors"
 	"github.com/dexidp/dex/server/oauth2"
@@ -39,12 +37,7 @@ func (h *Handler) handleConnectorLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	connID, err := url.PathUnescape(mux.Vars(r)["connector"])
-	if err != nil {
-		h.Logger.ErrorContext(r.Context(), "failed to parse connector", "err", err)
-		h.renderError(r, w, http.StatusBadRequest, "Requested resource does not exist")
-		return
-	}
+	connID := r.PathValue("connector")
 
 	// Validate that the connector is allowed for this client.
 	client, authErr := h.getClientWithAuthError(ctx, authReq.ClientID)
