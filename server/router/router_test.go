@@ -1,6 +1,7 @@
 package router
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -56,4 +57,38 @@ func TestMethods(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHeadServedAsGet(t *testing.T) {
+	r := mux.NewRouter()
+	m := New(Config{
+		Router:     r,
+		Instrument: func(_ string, h http.Handler) http.HandlerFunc { return h.ServeHTTP },
+		MethodNotAllowed: func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		},
+	})
+	page := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Method", r.Method)
+		io.WriteString(w, "page")
+	}
+	m.HandleFunc("/page", page, http.MethodGet, http.MethodHead)
+	m.HandleFunc("/callback", page, http.MethodGet)
+
+	s := httptest.NewServer(r)
+	defer s.Close()
+
+	resp, err := http.Head(s.URL + "/page")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, http.MethodGet, resp.Header.Get("X-Method"))
+	require.Empty(t, body)
+
+	resp, err = http.Head(s.URL + "/callback")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusMethodNotAllowed, resp.StatusCode)
 }

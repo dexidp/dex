@@ -22,7 +22,7 @@ type Handler struct {
 
 // Mount registers the userinfo route.
 func (h *Handler) Mount(m router.Mux) {
-	m.HandleCORS("/userinfo", h.handle, http.MethodGet, http.MethodPost)
+	m.HandleCORS("/userinfo", h.handle, http.MethodGet, http.MethodHead, http.MethodPost)
 }
 
 func (h *Handler) handle(w http.ResponseWriter, r *http.Request) {

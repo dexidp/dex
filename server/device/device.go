@@ -57,7 +57,7 @@ type Handler struct {
 
 // Mount registers the device authorization routes.
 func (h *Handler) Mount(m router.Mux) {
-	m.HandleFunc("/device", h.handleDeviceExchange, http.MethodGet)
+	m.HandleFunc("/device", h.handleDeviceExchange, http.MethodGet, http.MethodHead)
 	m.HandleFunc("/device/auth/verify_code", h.verifyUserCode, http.MethodPost)
 	m.HandleFunc("/device/code", h.handleDeviceCode, http.MethodPost)
 	m.HandleFunc(oauth2.DeviceCallbackURI, h.handleDeviceCallback, http.MethodGet)
