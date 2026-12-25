@@ -61,6 +61,10 @@ func (OAuth2Client) Fields() []ent.Field {
 			SchemaType(textSchema).
 			Default("").
 			Optional(),
+		field.Text("initiate_login_uri").
+			SchemaType(textSchema).
+			Default("").
+			Optional(),
 		field.JSON("client_credentials_claims", &storage.ClientCredentialsClaims{}).
 			Optional(),
 	}

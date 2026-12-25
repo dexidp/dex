@@ -6771,6 +6771,7 @@ type OAuth2ClientMutation struct {
 	appendsso_shared_with           []string
 	backchannel_logout_uri          *string
 	refresh_token_lifetime          *string
+	initiate_login_uri              *string
 	client_credentials_claims       **storage.ClientCredentialsClaims
 	clearedFields                   map[string]struct{}
 	done                            bool
@@ -7579,6 +7580,55 @@ func (m *OAuth2ClientMutation) ResetRefreshTokenLifetime() {
 	delete(m.clearedFields, oauth2client.FieldRefreshTokenLifetime)
 }
 
+// SetInitiateLoginURI sets the "initiate_login_uri" field.
+func (m *OAuth2ClientMutation) SetInitiateLoginURI(s string) {
+	m.initiate_login_uri = &s
+}
+
+// InitiateLoginURI returns the value of the "initiate_login_uri" field in the mutation.
+func (m *OAuth2ClientMutation) InitiateLoginURI() (r string, exists bool) {
+	v := m.initiate_login_uri
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldInitiateLoginURI returns the old "initiate_login_uri" field's value of the OAuth2Client entity.
+// If the OAuth2Client object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *OAuth2ClientMutation) OldInitiateLoginURI(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldInitiateLoginURI is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldInitiateLoginURI requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldInitiateLoginURI: %w", err)
+	}
+	return oldValue.InitiateLoginURI, nil
+}
+
+// ClearInitiateLoginURI clears the value of the "initiate_login_uri" field.
+func (m *OAuth2ClientMutation) ClearInitiateLoginURI() {
+	m.initiate_login_uri = nil
+	m.clearedFields[oauth2client.FieldInitiateLoginURI] = struct{}{}
+}
+
+// InitiateLoginURICleared returns if the "initiate_login_uri" field was cleared in this mutation.
+func (m *OAuth2ClientMutation) InitiateLoginURICleared() bool {
+	_, ok := m.clearedFields[oauth2client.FieldInitiateLoginURI]
+	return ok
+}
+
+// ResetInitiateLoginURI resets all changes to the "initiate_login_uri" field.
+func (m *OAuth2ClientMutation) ResetInitiateLoginURI() {
+	m.initiate_login_uri = nil
+	delete(m.clearedFields, oauth2client.FieldInitiateLoginURI)
+}
+
 // SetClientCredentialsClaims sets the "client_credentials_claims" field.
 func (m *OAuth2ClientMutation) SetClientCredentialsClaims(scc *storage.ClientCredentialsClaims) {
 	m.client_credentials_claims = &scc
@@ -7662,7 +7712,7 @@ func (m *OAuth2ClientMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *OAuth2ClientMutation) Fields() []string {
-	fields := make([]string, 0, 14)
+	fields := make([]string, 0, 15)
 	if m.secret != nil {
 		fields = append(fields, oauth2client.FieldSecret)
 	}
@@ -7702,6 +7752,9 @@ func (m *OAuth2ClientMutation) Fields() []string {
 	if m.refresh_token_lifetime != nil {
 		fields = append(fields, oauth2client.FieldRefreshTokenLifetime)
 	}
+	if m.initiate_login_uri != nil {
+		fields = append(fields, oauth2client.FieldInitiateLoginURI)
+	}
 	if m.client_credentials_claims != nil {
 		fields = append(fields, oauth2client.FieldClientCredentialsClaims)
 	}
@@ -7739,6 +7792,8 @@ func (m *OAuth2ClientMutation) Field(name string) (ent.Value, bool) {
 		return m.BackchannelLogoutURI()
 	case oauth2client.FieldRefreshTokenLifetime:
 		return m.RefreshTokenLifetime()
+	case oauth2client.FieldInitiateLoginURI:
+		return m.InitiateLoginURI()
 	case oauth2client.FieldClientCredentialsClaims:
 		return m.ClientCredentialsClaims()
 	}
@@ -7776,6 +7831,8 @@ func (m *OAuth2ClientMutation) OldField(ctx context.Context, name string) (ent.V
 		return m.OldBackchannelLogoutURI(ctx)
 	case oauth2client.FieldRefreshTokenLifetime:
 		return m.OldRefreshTokenLifetime(ctx)
+	case oauth2client.FieldInitiateLoginURI:
+		return m.OldInitiateLoginURI(ctx)
 	case oauth2client.FieldClientCredentialsClaims:
 		return m.OldClientCredentialsClaims(ctx)
 	}
@@ -7878,6 +7935,13 @@ func (m *OAuth2ClientMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetRefreshTokenLifetime(v)
 		return nil
+	case oauth2client.FieldInitiateLoginURI:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetInitiateLoginURI(v)
+		return nil
 	case oauth2client.FieldClientCredentialsClaims:
 		v, ok := value.(*storage.ClientCredentialsClaims)
 		if !ok {
@@ -7942,6 +8006,9 @@ func (m *OAuth2ClientMutation) ClearedFields() []string {
 	if m.FieldCleared(oauth2client.FieldRefreshTokenLifetime) {
 		fields = append(fields, oauth2client.FieldRefreshTokenLifetime)
 	}
+	if m.FieldCleared(oauth2client.FieldInitiateLoginURI) {
+		fields = append(fields, oauth2client.FieldInitiateLoginURI)
+	}
 	if m.FieldCleared(oauth2client.FieldClientCredentialsClaims) {
 		fields = append(fields, oauth2client.FieldClientCredentialsClaims)
 	}
@@ -7985,6 +8052,9 @@ func (m *OAuth2ClientMutation) ClearField(name string) error {
 		return nil
 	case oauth2client.FieldRefreshTokenLifetime:
 		m.ClearRefreshTokenLifetime()
+		return nil
+	case oauth2client.FieldInitiateLoginURI:
+		m.ClearInitiateLoginURI()
 		return nil
 	case oauth2client.FieldClientCredentialsClaims:
 		m.ClearClientCredentialsClaims()
@@ -8035,6 +8105,9 @@ func (m *OAuth2ClientMutation) ResetField(name string) error {
 		return nil
 	case oauth2client.FieldRefreshTokenLifetime:
 		m.ResetRefreshTokenLifetime()
+		return nil
+	case oauth2client.FieldInitiateLoginURI:
+		m.ResetInitiateLoginURI()
 		return nil
 	case oauth2client.FieldClientCredentialsClaims:
 		m.ResetClientCredentialsClaims()
