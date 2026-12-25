@@ -11,13 +11,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
 	"github.com/stretchr/testify/require"
 
 	"github.com/dexidp/dex/server/grants"
 	"github.com/dexidp/dex/server/internal"
 	"github.com/dexidp/dex/server/introspection"
+	"github.com/dexidp/dex/server/signer"
 	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
+	"github.com/dexidp/dex/storage/memory"
 )
 
 func toJSON(a interface{}) string {
@@ -338,6 +341,11 @@ func TestHandleIntrospectRefreshTokenWithoutAbsoluteLifetime(t *testing.T) {
 // accept the at+jwt access token of a client with an ID-JAG policy.
 func TestHandleIntrospectTypedAccessToken(t *testing.T) {
 	httpServer, s := newTestServer(t, func(c *Config) {
+		// Exercise both endpoints with an algorithm other than go-oidc's default RS256.
+		localConfig := signer.LocalConfig{KeysRotationPeriod: "1h", Algorithm: jose.ES256}
+		sig, err := localConfig.Open(t.Context(), c.Storage, time.Hour, time.Now, c.Logger)
+		require.NoError(t, err)
+		c.Signer = sig
 		c.IDJAG = &grants.IDJAGConfig{Policies: map[string]grants.IDJAGPolicy{"test": {}}}
 	})
 	defer httpServer.Close()
@@ -384,4 +392,151 @@ func TestHandleIntrospectTypedAccessToken(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
 	require.Equal(t, true, resp["active"], "body: %s", rr.Body.String())
 	require.Equal(t, "access_token", resp["token_use"])
+}
+
+// A session-bound client's refresh token must introspect as inactive once the
+// session it was issued under has ended, the same judgment the refresh grant
+// makes. A standalone client's token outlives the session by design.
+func TestHandleIntrospectRefreshTokenSessionBinding(t *testing.T) {
+	ctx := t.Context()
+
+	httpServer, s := newTestServerWithSessions(t, nil)
+	defer httpServer.Close()
+
+	mockTestStorage(t, s.storage)
+
+	// The refresh token was issued under a browser session.
+	require.NoError(t, s.storage.UpdateOfflineSessions(ctx, "1", "test",
+		func(old storage.OfflineSessions) (storage.OfflineSessions, error) {
+			old.Refresh["test"].SessionID = "sid"
+			return old, nil
+		}))
+
+	// That session has since ended by timeout: the row is still stored, but both
+	// expiries are in the past.
+	past := time.Now().Add(-time.Hour)
+	require.NoError(t, s.storage.CreateAuthSession(ctx, storage.AuthSession{
+		ID: "sid", Secret: testSessionSecret("sid"),
+		UserID: "1", ConnectorID: "test",
+		CreatedAt: past, LastActivity: past,
+		AbsoluteExpiry: past, IdleExpiry: past,
+	}))
+
+	refreshToken, err := internal.Marshal(&internal.RefreshToken{RefreshId: "test", Token: "bar"})
+	require.NoError(t, err)
+
+	introspect := func() string {
+		data := url.Values{}
+		data.Set("token", refreshToken)
+
+		u, err := url.Parse(s.issuerURL.String())
+		require.NoError(t, err)
+		u.Path = path.Join(u.Path, "token", "introspect")
+
+		req, _ := http.NewRequest("POST", u.String(), bytes.NewBufferString(data.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+		rr := httptest.NewRecorder()
+		s.ServeHTTP(rr, req)
+		require.Equal(t, http.StatusOK, rr.Code)
+
+		result, err := io.ReadAll(rr.Body)
+		require.NoError(t, err)
+		return string(result)
+	}
+
+	// Standalone client: the ended session changes nothing.
+	require.Contains(t, introspect(), `"active":true`)
+
+	require.NoError(t, s.storage.UpdateClient(ctx, "test",
+		func(old storage.Client) (storage.Client, error) {
+			old.RefreshTokenLifetime = storage.RefreshTokenLifetimeSession
+			return old, nil
+		}))
+
+	// Session-bound client: the token ended with the session.
+	require.Equal(t, "{\"active\":false}\n", introspect())
+
+	// Bound client whose offline-session row is gone: grant refuses; introspection
+	// must report inactive (not 500).
+	require.NoError(t, s.storage.DeleteOfflineSessions(ctx, "1", "test"))
+	require.Equal(t, "{\"active\":false}\n", introspect())
+
+	// Bound client with a reference that carries no sid (minted outside a browser
+	// flow): there is no session to judge, so the token stays active.
+	require.NoError(t, s.storage.CreateOfflineSessions(ctx, storage.OfflineSessions{
+		UserID: "1",
+		ConnID: "test",
+		Refresh: map[string]*storage.RefreshTokenRef{
+			"test": {ID: "test", ClientID: "test"},
+		},
+	}))
+	require.Contains(t, introspect(), `"active":true`)
+}
+
+// TestHandleIntrospectEdDSA drives the full introspection endpoint with an
+// EdDSA-signed access token. It is a regression test for guessTokenType: without
+// SupportedSigningAlgs on its verifier config, go-oidc defaults to RS256 only and
+// rejects the EdDSA token, so the access token is mis-classified as a refresh
+// token and introspection returns active: false.
+func TestHandleIntrospectEdDSA(t *testing.T) {
+	t0 := time.Now()
+
+	ctx := t.Context()
+
+	now := func() time.Time { return t0 }
+
+	logger := newLogger(t)
+
+	refreshTokenPolicy := tokens.NewRefreshStrategy(true, 24*time.Hour, 0, 0, now)
+
+	localConfig := signer.LocalConfig{
+		KeysRotationPeriod: time.Hour.String(),
+		Algorithm:          jose.EdDSA,
+	}
+	eddsaSigner, err := localConfig.Open(ctx, memory.New(logger), time.Hour, now, logger)
+	require.NoError(t, err)
+
+	httpServer, s := newTestServer(t, func(c *Config) {
+		c.Issuer += "/non-root-path"
+		c.RefreshTokenPolicy = refreshTokenPolicy
+		c.Now = now
+		c.Signer = eddsaSigner
+	})
+	defer httpServer.Close()
+
+	mockTestStorage(t, s.storage)
+
+	activeAccessToken, expiry, err := s.issuer.SignIDToken(ctx, tokens.Authorization{
+		Client: storage.Client{ID: "test"},
+		Claims: storage.Claims{
+			UserID:        "1",
+			Username:      "jane",
+			Email:         "jane.doe@example.com",
+			EmailVerified: true,
+			Groups:        []string{"a", "b"},
+		},
+		Scopes:      []string{"openid", "email", "profile", "groups"},
+		Nonce:       "foo",
+		ConnectorID: "test",
+	}, "", "")
+	require.NoError(t, err)
+
+	// The full /token/introspect endpoint must report the EdDSA access token as
+	// active, which only happens if guessTokenType classified it as an access token.
+	data := url.Values{}
+	data.Set("token", activeAccessToken)
+
+	u, err := url.Parse(s.issuerURL.String())
+	require.NoError(t, err)
+	u.Path = path.Join(u.Path, "token", "introspect")
+
+	req, _ := http.NewRequest("POST", u.String(), bytes.NewBufferString(data.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	rr := httptest.NewRecorder()
+	s.ServeHTTP(rr, req)
+
+	require.Equal(t, 200, rr.Code)
+	require.JSONEq(t, toJSON(getIntrospectionValue(s.issuerURL.URL, t0, expiry, "access_token")), rr.Body.String())
 }

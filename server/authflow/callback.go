@@ -29,20 +29,20 @@ func (h *Handler) handleConnectorCallback(w http.ResponseWriter, r *http.Request
 			h.renderError(r, w, http.StatusBadRequest, "User session error.")
 			return
 		}
-	default:
-		h.renderError(r, w, http.StatusBadRequest, "Method not supported")
-		return
 	}
 
 	authReq, err := h.Storage.GetAuthRequest(ctx, authID)
 	if err != nil {
 		if err == storage.ErrNotFound {
-			h.Logger.ErrorContext(r.Context(), "invalid 'state' parameter provided", "err", err)
-			h.renderError(r, w, http.StatusBadRequest, "Requested resource does not exist.")
+			h.renderLoginExpired(r, w)
 			return
 		}
 		h.Logger.ErrorContext(r.Context(), "failed to get auth request", "err", err)
 		h.renderError(r, w, http.StatusInternalServerError, "Database error.")
+		return
+	}
+	if h.Now().After(authReq.Expiry) {
+		h.renderLoginExpired(r, w)
 		return
 	}
 
@@ -87,10 +87,25 @@ func (h *Handler) handleConnectorCallback(w http.ResponseWriter, r *http.Request
 
 	if err != nil {
 		h.Logger.ErrorContext(r.Context(), "failed to authenticate", "err", err)
-		var groupsErr *connector.UserNotInRequiredGroupsError
-		if errors.As(err, &groupsErr) {
+		var (
+			groupsErr          *connector.UserNotInRequiredGroupsError
+			accessDeniedErr    *connector.AccessDeniedError
+			noVerifiedEmailErr *connector.NoVerifiedEmailError
+			invalidGrantErr    *connector.InvalidGrantError
+			unavailableErr     *connector.UpstreamUnavailableError
+		)
+		switch {
+		case errors.As(err, &groupsErr):
 			h.renderError(r, w, http.StatusForbidden, ErrMsgNotInRequiredGroups)
-		} else {
+		case errors.As(err, &accessDeniedErr):
+			h.renderError(r, w, http.StatusForbidden, ErrMsgAccessDenied)
+		case errors.As(err, &noVerifiedEmailErr):
+			h.renderError(r, w, http.StatusForbidden, ErrMsgNoVerifiedEmail)
+		case errors.As(err, &invalidGrantErr):
+			h.renderError(r, w, http.StatusBadRequest, ErrMsgInvalidGrant)
+		case errors.As(err, &unavailableErr):
+			h.renderError(r, w, http.StatusBadGateway, ErrMsgUpstreamUnavailable)
+		default:
 			h.renderError(r, w, http.StatusInternalServerError, ErrMsgAuthenticationFailed)
 		}
 		return

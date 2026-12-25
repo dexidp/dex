@@ -28,7 +28,7 @@ type refresh struct {
 	sessions        *session.Manager
 	storage         storage.Storage
 	issuer          *tokens.Issuer
-	policy          *tokens.RefreshStrategy
+	expiry          *tokens.ExpiryPolicy
 	sessionsEnabled bool
 	now             func() time.Time
 	logger          *slog.Logger
@@ -59,7 +59,7 @@ func (g *refresh) ConnectorID(ctx context.Context, req *Request, client storage.
 		return "", oerr
 	}
 
-	refreshToken, err := tokens.LookupRefreshToken(ctx, g.storage, g.policy, g.logger, &client.ID, token)
+	refreshToken, err := tokens.LookupRefreshToken(ctx, g.storage, g.expiry, g.logger, &client.ID, token)
 	if err != nil {
 		return "", refreshLookupError(err)
 	}
@@ -107,7 +107,7 @@ func (g *refresh) Authorize(ctx context.Context, req *Request, client storage.Cl
 				return nil, &oauth2.Error{Type: oauth2.InvalidGrant, Description: "No user identity is stored for this refresh token.", Status: http.StatusBadRequest}
 			}
 			g.logger.ErrorContext(ctx, "failed to get user identity", "err", err)
-			return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Status: http.StatusInternalServerError}
+			return nil, &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
 		}
 		userIdent = &ui
 		if !ui.BlockedUntil.IsZero() && g.now().Before(ui.BlockedUntil) {
@@ -125,24 +125,25 @@ func (g *refresh) Authorize(ctx context.Context, req *Request, client storage.Cl
 	// When sessions are enabled, downstream refresh is disconnected from the
 	// upstream provider: use the claims cached in UserIdentity at the last login
 	// instead of contacting the connector (which may fail if the upstream token
-	// has expired). Otherwise re-read the identity from the connector, with the
-	// connector data resolved before Rotate starts.
-	var connectorData []byte
-	var connectorDataErr error
-	if userIdent == nil {
-		connectorData, connectorDataErr = g.refreshConnectorData(ctx, refreshToken)
-	}
+	// has expired). Otherwise read connector data after reserving the rotation.
+	// An earlier canceled request may have saved a new provider token while
+	// leaving the client's token unchanged.
 	freshIdentity := func(ctx context.Context) (connector.Identity, error) {
 		if userIdent != nil {
 			return tokens.IdentityFromClaims(userIdent.Claims), nil
 		}
-		if connectorDataErr != nil {
-			return connector.Identity{}, connectorDataErr
+		current, err := g.storage.GetRefresh(ctx, refreshToken.ID)
+		if err != nil {
+			return connector.Identity{}, err
 		}
-		return g.refreshWithConnector(ctx, conn, connectorData, scopes, tokens.IdentityFromClaims(refreshToken.Claims))
+		connectorData, err := g.refreshConnectorData(ctx, &current)
+		if err != nil {
+			return connector.Identity{}, err
+		}
+		return g.refreshWithConnector(ctx, conn, connectorData, scopes, tokens.IdentityFromClaims(current.Claims))
 	}
 
-	rawNewToken, ident, err := g.issuer.Refresh.Rotate(ctx, refreshToken, req.refreshID, g.policy, freshIdentity)
+	rawNewToken, ident, err := g.issuer.Refresh.Rotate(ctx, refreshToken, req.refreshID, g.expiry.RefreshStrategy(refreshToken.ConnectorID), freshIdentity)
 	if err != nil {
 		if upstreamRejected(err) {
 			g.logger.InfoContext(ctx, "failed to rotate refresh token", "err", err)
@@ -165,12 +166,12 @@ func (g *refresh) Authorize(ctx context.Context, req *Request, client storage.Cl
 	accessToken, _, err := g.issuer.SignAccessToken(ctx, auth)
 	if err != nil {
 		g.logger.ErrorContext(ctx, "failed to create new access token", "err", err)
-		return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Status: http.StatusInternalServerError}
+		return nil, &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
 	}
 	idToken, expiry, err := g.issuer.SignIDToken(ctx, auth, accessToken, "")
 	if err != nil {
 		g.logger.ErrorContext(ctx, "failed to create ID token", "err", err)
-		return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Status: http.StatusInternalServerError}
+		return nil, &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
 	}
 
 	ts := tokens.TokenSet{AccessToken: accessToken, IDToken: idToken, RefreshToken: rawNewToken, Expiry: expiry}
@@ -207,18 +208,20 @@ func (g *refresh) sessionID(ctx context.Context, refreshToken *storage.RefreshTo
 		return "", nil
 	}
 
-	ref, ok := offlineSessions.Refresh[refreshToken.ClientID]
-	if !ok || ref.SessionID == "" {
+	// Shared with introspection so the two cannot disagree about which session a
+	// token names (see tokens.RefreshReferenceSessionID).
+	sid := tokens.RefreshReferenceSessionID(offlineSessions, refreshToken.ClientID)
+	if sid == "" {
 		// Issued outside a browser flow — the password grant, or before sessions were
 		// turned on. There is no session to be bound to, so there is none to end.
 		return "", nil
 	}
 
 	if !bound {
-		return ref.SessionID, nil
+		return sid, nil
 	}
 
-	if !g.sessions.Alive(ctx, ref.SessionID) {
+	if !g.sessions.Alive(ctx, sid) {
 		// Through the store, not storage.DeleteRefresh: the token and the offline
 		// session's reference to it have to go together, or the admin API lists a
 		// token that no longer exists and fails trying to revoke it.
@@ -229,7 +232,7 @@ func (g *refresh) sessionID(ctx context.Context, refreshToken *storage.RefreshTo
 			"client_id", refreshToken.ClientID, "user_id", refreshToken.Claims.UserID)
 		return "", sessionEndedError()
 	}
-	return ref.SessionID, nil
+	return sid, nil
 }
 
 // sessionEndedError reports a refused refresh as invalid_grant, the one code RFC
@@ -334,7 +337,7 @@ func refreshLookupError(err error) *oauth2.Error {
 	case errors.Is(err, tokens.ErrRefreshTokenExpired):
 		return &oauth2.Error{Type: oauth2.InvalidGrant, Description: "Refresh token expired.", Status: http.StatusBadRequest}
 	default:
-		return &oauth2.Error{Type: oauth2.InvalidRequest, Status: http.StatusInternalServerError}
+		return &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
 	}
 }
 
@@ -345,10 +348,13 @@ func refreshLookupError(err error) *oauth2.Error {
 // is a server error.
 // https://datatracker.ietf.org/doc/html/rfc6749#section-5.2
 func rotateError(err error) *oauth2.Error {
+	if errors.Is(err, tokens.ErrRefreshTokenInvalid) || errors.Is(err, tokens.ErrRefreshTokenExpired) {
+		return refreshLookupError(err)
+	}
 	if upstreamRejected(err) {
 		return &oauth2.Error{Type: oauth2.InvalidGrant, Description: "The upstream identity provider rejected the refresh token.", Status: http.StatusBadRequest}
 	}
-	return &oauth2.Error{Type: oauth2.InvalidRequest, Status: http.StatusInternalServerError}
+	return &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
 }
 
 // upstreamRejected reports whether the upstream answered the connector's refresh

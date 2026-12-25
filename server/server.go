@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -47,6 +46,10 @@ type Server struct {
 
 	templates *templates.Templates
 
+	// expiryPolicy resolves effective token lifetimes, including the per-connector
+	// overrides kept current by the connector cache and the gRPC API.
+	expiryPolicy *tokens.ExpiryPolicy
+
 	logger *slog.Logger
 
 	// issuer turns an Authorization into a TokenSet.
@@ -79,6 +82,10 @@ func (s *Server) Discovery() *discovery.Handler { return s.discovery }
 // care — whether a session ended by logout or by an operator's hand.
 func (s *Server) Backchannel() *backchannel.Notifier { return s.backchannel }
 
+// ExpiryPolicy is the server's token-lifetime registry. The gRPC API needs it to
+// validate and install per-connector expiry overrides on connector CRUD.
+func (s *Server) ExpiryPolicy() *tokens.ExpiryPolicy { return s.expiryPolicy }
+
 // NewServer constructs a server from the provided config.
 func NewServer(ctx context.Context, c Config) (*Server, error) {
 	return newServer(ctx, c)
@@ -92,10 +99,11 @@ func newServer(ctx context.Context, c Config) (*Server, error) {
 
 	s := &Server{
 		issuerURL: rc.issuerURL,
-		storage:   newKeyCacher(c.Storage, rc.now),
+		storage:   c.Storage,
 		templates: rc.templates,
 		logger:    c.Logger,
 	}
+	s.expiryPolicy = tokens.NewExpiryPolicy(rc.idTokensValidFor, c.RefreshTokenPolicy, s.logger)
 	s.sessions = &session.Manager{
 		Storage:   s.storage,
 		Config:    c.SessionConfig,
@@ -103,7 +111,7 @@ func newServer(ctx context.Context, c Config) (*Server, error) {
 		Logger:    s.logger,
 		IssuerURL: s.issuerURL,
 	}
-	s.issuer = tokens.NewIssuer(s.storage, c.Signer, s.issuerURL.URL, rc.idTokensValidFor, rc.now, s.logger)
+	s.issuer = tokens.NewIssuer(s.storage, c.Signer, s.issuerURL.URL, s.expiryPolicy, rc.now, s.logger)
 	if c.IDJAG != nil {
 		// Only a client with an ID-JAG policy can exchange a token for an
 		// ID-JAG, so only its access tokens need a type that the exchange
@@ -113,7 +121,13 @@ func newServer(ctx context.Context, c Config) (*Server, error) {
 			s.issuer.TypedAccessTokenClients[clientID] = true
 		}
 	}
-	s.connectors = connectors.NewCache(s.storage, connectors.Resolver(s.storage, s.logger, ConnectorsConfig))
+	s.connectors = connectors.NewCache(ctx, s.storage, connectors.Resolver(s.storage, s.logger, ConnectorsConfig))
+	s.connectors.OnLoad = func(conn storage.Connector) error {
+		if err := s.expiryPolicy.Upsert(conn.ID, conn.Expiry); err != nil {
+			return fmt.Errorf("invalid connector expiry: %v", err)
+		}
+		return nil
+	}
 	s.backchannel = &backchannel.Notifier{
 		Storage:   s.storage,
 		Signer:    c.Signer,
@@ -140,15 +154,6 @@ func newServer(ctx context.Context, c Config) (*Server, error) {
 		return nil, err
 	}
 
-	if c.PrometheusRegistry != nil {
-		if err := c.PrometheusRegistry.Register(s.connectors); err != nil {
-			return nil, fmt.Errorf("server: failed to register connector metrics: %v", err)
-		}
-	}
-	if c.ContinueOnConnectorFailure {
-		go s.connectors.RetryFailed(ctx, value(c.ConnectorRetryInterval, 30*time.Second), s.logger)
-	}
-
 	if featureflags.SessionsEnabled.Enabled() {
 		s.logger.InfoContext(ctx, "sessions feature flag is enabled")
 	}
@@ -164,11 +169,14 @@ func newServer(ctx context.Context, c Config) (*Server, error) {
 		RealIP:       router.ParseRealIP(c.RealIPHeader, c.TrustedRealIPCIDRs),
 		CORSOrigins:  c.AllowedOrigins,
 		CORSHeaders:  c.AllowedHeaders,
+		MethodNotAllowed: func(w http.ResponseWriter, r *http.Request) {
+			s.renderError(r, w, http.StatusMethodNotAllowed, authflow.ErrMsgMethodNotAllowed)
+		},
 	}), c, rc)
 	s.mux = r
 
 	c.Signer.Start(ctx)
-	s.startGarbageCollection(ctx, value(c.GCFrequency, 5*time.Minute), rc.now)
+	s.startGarbageCollection(ctx, value(c.GCFrequency, 5*time.Minute), value(c.GCBusyFrequency, 30*time.Second), rc.now)
 
 	return s, nil
 }
@@ -198,6 +206,7 @@ func (s *Server) openConnectors(ctx context.Context, c Config) error {
 
 	var failedCount int
 	for _, conn := range storageConnectors {
+		s.logger.Info("opening connector", "connector_id", conn.ID, "connector_type", conn.Type)
 		if _, err := s.connectors.Open(conn); err != nil {
 			failedCount++
 			if c.ContinueOnConnectorFailure {
@@ -283,7 +292,7 @@ func (s *Server) mount(routes router.Mux, c Config, rc resolvedConfig) {
 			Now:                 rc.now,
 			Logger:              s.logger,
 			PasswordConnector:   c.PasswordConnector,
-			RefreshPolicy:       c.RefreshTokenPolicy,
+			ExpiryPolicy:        s.expiryPolicy,
 			Sessions:            sessions,
 			SessionsEnabled:     c.SessionConfig != nil,
 			SupportedGrantTypes: rc.grantTypes,
@@ -296,12 +305,12 @@ func (s *Server) mount(routes router.Mux, c Config, rc resolvedConfig) {
 			Logger: s.logger,
 		},
 		&introspection.Handler{
-			Issuer:        s.issuerURL.String(),
-			Signer:        c.Signer,
-			Storage:       s.storage,
-			Logger:        s.logger,
-			RefreshPolicy: c.RefreshTokenPolicy,
-			Sessions:      sessions,
+			Issuer:       s.issuerURL.String(),
+			Signer:       c.Signer,
+			Storage:      s.storage,
+			Logger:       s.logger,
+			ExpiryPolicy: s.expiryPolicy,
+			Sessions:     sessions,
 		},
 		&device.Handler{
 			IssuerURL:        s.issuerURL,
@@ -387,58 +396,6 @@ func (s *Server) mount(routes router.Mux, c Config, rc resolvedConfig) {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
-}
-
-// newKeyCacher returns a storage which caches keys so long as the next
-func newKeyCacher(s storage.Storage, now func() time.Time) storage.Storage {
-	if now == nil {
-		now = time.Now
-	}
-	return &keyCacher{Storage: s, now: now}
-}
-
-type keyCacher struct {
-	storage.Storage
-
-	now  func() time.Time
-	keys atomic.Value // Always holds nil or type *storage.Keys.
-}
-
-func (k *keyCacher) GetKeys(ctx context.Context) (storage.Keys, error) {
-	keys, ok := k.keys.Load().(*storage.Keys)
-	if ok && keys != nil && k.now().Before(keys.NextRotation) {
-		return *keys, nil
-	}
-
-	storageKeys, err := k.Storage.GetKeys(ctx)
-	if err != nil {
-		return storageKeys, err
-	}
-
-	if k.now().Before(storageKeys.NextRotation) {
-		k.keys.Store(&storageKeys)
-	}
-	return storageKeys, nil
-}
-
-func (s *Server) startGarbageCollection(ctx context.Context, frequency time.Duration, now func() time.Time) {
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(frequency):
-				if r, err := s.storage.GarbageCollect(ctx, now()); err != nil {
-					s.logger.ErrorContext(ctx, "garbage collection failed", "err", err)
-				} else if !r.IsEmpty() {
-					s.logger.InfoContext(ctx, "garbage collection run, delete auth",
-						"requests", r.AuthRequests, "auth_codes", r.AuthCodes,
-						"device_requests", r.DeviceRequests, "device_tokens", r.DeviceTokens,
-						"auth_sessions", r.AuthSessions)
-				}
-			}
-		}
-	}()
 }
 
 // renderError renders a user-facing error page for the non-flow endpoints the

@@ -39,8 +39,13 @@ func (g *tokenExchange) ScopePolicy() ScopePolicy {
 	return ScopePolicy{}
 }
 
-// ConnectorID reads the required connector_id parameter (an RFC 8693 extension).
+// ConnectorID reads the connector_id parameter (a Dex extension). An
+// ID-JAG request may omit it: its subject token is an ID token this server
+// issued, which names the connector the user logged in through.
 func (g *tokenExchange) ConnectorID(ctx context.Context, req *Request, client storage.Client) (string, *oauth2.Error) {
+	if req.ConnectorID == "" && g.idJAG != nil && req.RequestedTokenType == oauth2.TokenTypeIDJAG {
+		return g.idJAG.subjectConnectorID(ctx, req, client), nil
+	}
 	return req.ConnectorID, nil
 }
 
@@ -77,7 +82,7 @@ func (g *tokenExchange) Authorize(ctx context.Context, req *Request, client stor
 	}
 	if err != nil {
 		g.logger.ErrorContext(ctx, "failed to verify subject token", "err", err)
-		return nil, &oauth2.Error{Type: oauth2.AccessDenied, Status: http.StatusUnauthorized}
+		return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Invalid subject_token.", Status: http.StatusBadRequest}
 	}
 
 	email := identity.Email

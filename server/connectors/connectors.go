@@ -4,18 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
-	"maps"
-	"slices"
 	"sync"
-	"time"
-
-	"github.com/prometheus/client_golang/prometheus"
-	"golang.org/x/sync/singleflight"
 
 	"github.com/dexidp/dex/connector"
 	"github.com/dexidp/dex/storage"
 )
+
+// ErrConnectorUnavailable reports that a stored connector could not be opened.
+var ErrConnectorUnavailable = errors.New("connector unavailable")
 
 // Connector is a connector with resource version metadata.
 type Connector struct {
@@ -24,10 +20,6 @@ type Connector struct {
 	Connector       connector.Connector
 	GrantTypes      []string
 }
-
-// ErrConnectorUnavailable reports that a stored connector failed to open, for
-// example because its upstream provider is down.
-var ErrConnectorUnavailable = errors.New("connector unavailable")
 
 // ResolveFunc builds the underlying connector implementation for a stored
 // connector. The server injects it so that connector construction (the local
@@ -38,71 +30,84 @@ type ResolveFunc func(storage.Connector) (connector.Connector, error)
 // memory, refreshing an entry when its stored resource version changes. It is
 // the sole owner of the connector map and its mutex.
 type Cache struct {
-	mu    sync.Mutex
-	conns map[string]Connector
-	// failed holds the connectors whose last opening attempt failed, by ID.
-	failed  map[string]failure
+	mu      sync.Mutex
+	conns   map[string]Connector
 	storage storage.Storage
 	resolve ResolveFunc
-	opening singleflight.Group
-}
+	ctx     context.Context
 
-// failure describes a failed attempt to open a stored connector.
-type failure struct {
-	connectorType   string
-	resourceVersion string
+	// OnLoad, when set, runs on every connector read from storage before it is
+	// used, whether or not it is reopened. An error fails the read. The server
+	// uses it to keep per-connector expiry overrides current. Set it before the
+	// cache is used.
+	OnLoad func(storage.Connector) error
+
+	// openLocks serializes Open calls per connector ID so concurrent misses for
+	// the same ID resolve and start a single lifecycle-managed instance rather
+	// than leaking one. Entries are created on first use and never removed; the
+	// number of connector IDs is small and bounded.
+	openLocks map[string]*sync.Mutex
 }
 
 // NewCache returns an empty cache backed by the given storage and resolver.
-func NewCache(storage storage.Storage, resolve ResolveFunc) *Cache {
+// ctx bounds the lifetime of any connector background work started via Open.
+func NewCache(ctx context.Context, storage storage.Storage, resolve ResolveFunc) *Cache {
 	return &Cache{
-		conns:   make(map[string]Connector),
-		failed:  make(map[string]failure),
-		storage: storage,
-		resolve: resolve,
+		conns:     make(map[string]Connector),
+		storage:   storage,
+		resolve:   resolve,
+		ctx:       ctx,
+		openLocks: make(map[string]*sync.Mutex),
 	}
 }
 
-var connectorOpenDesc = prometheus.NewDesc(
-	"dex_connector_open",
-	"Result of the last attempt to open the connector on this instance: 1 if it opened, 0 if it failed.",
-	[]string{"connector_id", "connector_type"},
-	nil,
-)
-
-// Describe implements prometheus.Collector.
-func (c *Cache) Describe(ch chan<- *prometheus.Desc) {
-	ch <- connectorOpenDesc
-}
-
-// Collect implements prometheus.Collector. It reports the connectors this
-// instance has tried to open, from memory; a connector it has not tried to open
-// yet has no series.
-func (c *Cache) Collect(ch chan<- prometheus.Metric) {
+// openLock returns the per-ID mutex that serializes Open calls for connID.
+func (c *Cache) openLock(connID string) *sync.Mutex {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for id, f := range c.failed {
-		ch <- prometheus.MustNewConstMetric(connectorOpenDesc, prometheus.GaugeValue, 0, id, f.connectorType)
+	l, ok := c.openLocks[connID]
+	if !ok {
+		l = &sync.Mutex{}
+		c.openLocks[connID] = l
 	}
-	for id, conn := range c.conns {
-		if _, ok := c.failed[id]; ok {
-			continue
-		}
-		ch <- prometheus.MustNewConstMetric(connectorOpenDesc, prometheus.GaugeValue, 1, id, conn.Type)
-	}
+	return l
 }
 
 // Open builds the connector for the given stored connector and records it in the
-// cache, replacing any existing entry for the same ID. A failure is recorded
-// too, so that RetryFailed opens the connector again.
+// cache, replacing any existing entry for the same ID.
 func (c *Cache) Open(conn storage.Connector) (Connector, error) {
-	impl, err := c.resolve(conn)
+	// Serialize per ID so concurrent opens, closes, and sets of the same
+	// connector see a consistent lifecycle; otherwise concurrent opens could
+	// leak a started instance or Close could miss an in-flight Open.
+	lock := c.openLock(conn.ID)
+	lock.Lock()
+	defer lock.Unlock()
 
+	if err := c.load(conn); err != nil {
+		return Connector{}, err
+	}
+
+	// Re-check under the per-ID lock: a concurrent opener may have already
+	// built and cached exactly this connector. Return it rather than starting
+	// a second lifecycle instance.
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	existing, ok := c.conns[conn.ID]
+	c.mu.Unlock()
+	if ok && existing.ResourceVersion == conn.ResourceVersion && existing.Type == conn.Type {
+		return existing, nil
+	}
+
+	impl, err := c.resolve(conn)
 	if err != nil {
-		c.failed[conn.ID] = failure{connectorType: conn.Type, resourceVersion: conn.ResourceVersion}
-		return Connector{}, fmt.Errorf("failed to open connector: %w", err)
+		return Connector{}, fmt.Errorf("%w: failed to open connector: %v", ErrConnectorUnavailable, err)
+	}
+
+	// Start the replacement before retiring the cached instance. If Start
+	// fails, the old cached/running state is left fully intact.
+	if lc, ok := impl.(connector.LifecycleConnector); ok {
+		if err := lc.Start(c.ctx); err != nil {
+			return Connector{}, fmt.Errorf("%w: failed to start connector %s: %v", ErrConnectorUnavailable, conn.ID, err)
+		}
 	}
 
 	opened := Connector{
@@ -111,8 +116,17 @@ func (c *Cache) Open(conn storage.Connector) (Connector, error) {
 		Connector:       impl,
 		GrantTypes:      conn.GrantTypes,
 	}
+
+	c.mu.Lock()
+	prev, hadPrev := c.conns[conn.ID]
 	c.conns[conn.ID] = opened
-	delete(c.failed, conn.ID)
+	c.mu.Unlock()
+
+	if hadPrev {
+		if lc, ok := prev.Connector.(connector.LifecycleConnector); ok {
+			lc.Close()
+		}
+	}
 
 	return opened, nil
 }
@@ -121,10 +135,20 @@ func (c *Cache) Open(conn storage.Connector) (Connector, error) {
 // existing entry. It is used to inject connectors that are not built from stored
 // config (for example the built-in local connector, or mocks in tests).
 func (c *Cache) Set(id string, conn Connector) {
+	lock := c.openLock(id)
+	lock.Lock()
+	defer lock.Unlock()
+
 	c.mu.Lock()
+	prev, hadPrev := c.conns[id]
 	c.conns[id] = conn
-	delete(c.failed, id)
 	c.mu.Unlock()
+
+	if hadPrev {
+		if lc, ok := prev.Connector.(connector.LifecycleConnector); ok {
+			lc.Close()
+		}
+	}
 }
 
 // Cached returns the connector currently held for id without consulting storage.
@@ -142,21 +166,29 @@ func (c *Cache) Len() int {
 	return len(c.conns)
 }
 
-// Close removes the connector from the in-memory cache.
+// Close stops any lifecycle-managed work and removes the connector from the
+// in-memory cache.
 func (c *Cache) Close(id string) {
+	lock := c.openLock(id)
+	lock.Lock()
+	defer lock.Unlock()
+
 	c.mu.Lock()
-	delete(c.conns, id)
-	delete(c.failed, id)
+	conn, ok := c.conns[id]
+	if ok {
+		delete(c.conns, id)
+	}
 	c.mu.Unlock()
+
+	if ok {
+		if lc, ok := conn.Connector.(connector.LifecycleConnector); ok {
+			lc.Close()
+		}
+	}
 }
 
 // Get returns the connector with the given id, opening (or reopening) it when it
 // is missing from the cache or its stored resource version has changed.
-//
-// A connector that fails to open is reported with ErrConnectorUnavailable.
-// Concurrent calls for the same stored version share one opening attempt. A
-// caller whose context ends stops waiting for the attempt, which goes on for
-// the others.
 func (c *Cache) Get(ctx context.Context, id string) (Connector, error) {
 	storageConnector, err := c.storage.GetConnector(ctx, id)
 	if err != nil {
@@ -167,72 +199,20 @@ func (c *Cache) Get(ctx context.Context, id string) (Connector, error) {
 	conn, ok := c.conns[id]
 	c.mu.Unlock()
 
-	if ok && storageConnector.ResourceVersion == conn.ResourceVersion {
-		return conn, nil
+	if !ok || storageConnector.ResourceVersion != conn.ResourceVersion {
+		// Not cached, or updated in storage since we last opened it.
+		return c.Open(storageConnector)
 	}
 
-	// Not cached, or updated in storage since it was last opened.
-	key := id + "\x00" + storageConnector.ResourceVersion
-	result := c.opening.DoChan(key, func() (any, error) {
-		if cached, ok := c.Cached(id); ok && cached.ResourceVersion == storageConnector.ResourceVersion {
-			return cached, nil
-		}
-		opened, err := c.Open(storageConnector)
-		if err != nil {
-			return Connector{}, fmt.Errorf("%w: %w", ErrConnectorUnavailable, err)
-		}
-		return opened, nil
-	})
-	select {
-	case <-ctx.Done():
-		return Connector{}, fmt.Errorf("%w: waiting for the connector to open: %w", ErrConnectorUnavailable, ctx.Err())
-	case res := <-result:
-		if res.Err != nil {
-			return Connector{}, res.Err
-		}
-		return res.Val.(Connector), nil
+	if err := c.load(storageConnector); err != nil {
+		return Connector{}, err
 	}
+	return conn, nil
 }
 
-// RetryFailed opens again, every interval until ctx is done, the connectors
-// whose last opening attempt failed. Without it, a connector that failed to
-// open, for example because its provider was down at startup, is opened again
-// only when a request uses it, and only on the instance that serves the
-// request.
-func (c *Cache) RetryFailed(ctx context.Context, interval time.Duration, logger *slog.Logger) {
-	// A pass can take a while, so the next one starts a full interval after it.
-	timer := time.NewTimer(interval)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-		}
-		c.retryFailed(ctx, logger)
-		timer.Reset(interval)
+func (c *Cache) load(conn storage.Connector) error {
+	if c.OnLoad == nil {
+		return nil
 	}
-}
-
-func (c *Cache) retryFailed(ctx context.Context, logger *slog.Logger) {
-	c.mu.Lock()
-	ids := slices.Sorted(maps.Keys(c.failed))
-	c.mu.Unlock()
-
-	for _, id := range ids {
-		if ctx.Err() != nil {
-			return
-		}
-		conn, err := c.Get(ctx, id)
-		switch {
-		case err == nil:
-			logger.InfoContext(ctx, "opened connector after a failed attempt", "connector_id", id, "connector_type", conn.Type)
-		case errors.Is(err, storage.ErrNotFound):
-			// Deleted from storage: there is nothing to open.
-			c.Close(id)
-		default:
-			// The first failure has been logged where it happened.
-			logger.DebugContext(ctx, "connector still fails to open", "connector_id", id, "err", err)
-		}
-	}
+	return c.OnLoad(conn)
 }

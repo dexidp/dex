@@ -21,7 +21,7 @@ func TestPasswordLoginPrefillsLoginHint(t *testing.T) {
 	ctx := t.Context()
 	logger := newLogger(t)
 	_, s := newTestHandler(t, func(c *testFlowConfig) {
-		c.Connectors = connectors.NewCache(c.Storage, func(conn storage.Connector) (connector.Connector, error) {
+		c.Connectors = connectors.NewCache(ctx, c.Storage, func(conn storage.Connector) (connector.Connector, error) {
 			if conn.Type == "mockPassword" {
 				return (&mock.PasswordConfig{Username: "kilgore", Password: "trout"}).Open(conn.ID, logger)
 			}

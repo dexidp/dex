@@ -2,7 +2,7 @@
 package conformance
 
 import (
-	"crypto/ecdsa"
+	"crypto/mldsa"
 	"reflect"
 	"sort"
 	"testing"
@@ -54,6 +54,7 @@ func RunTests(t *testing.T, newStorage func(t *testing.T) storage.Storage) {
 		{"OfflineSessionCRUD", testOfflineSessionCRUD},
 		{"ConnectorCRUD", testConnectorCRUD},
 		{"GarbageCollection", testGC},
+		{"GarbageCollectionDue", testGCDue},
 		{"TimezoneSupport", testTimezones},
 		{"DeviceRequestCRUD", testDeviceRequestCRUD},
 		{"DeviceTokenCRUD", testDeviceTokenCRUD},
@@ -91,23 +92,10 @@ func mustBeErrAlreadyExists(t *testing.T, kind string, err error) {
 	}
 }
 
-func isES256JWK(jwk *jose.JSONWebKey) bool {
-	if jwk == nil {
-		return false
-	}
-
-	switch jwk.Key.(type) {
-	case *ecdsa.PrivateKey, *ecdsa.PublicKey:
-		return jose.SignatureAlgorithm(jwk.Algorithm) == jose.ES256
-	default:
-		return false
-	}
-}
-
 func requireSigningKeyRoundTripUsable(t *testing.T, keys storage.Keys) {
 	t.Helper()
 
-	if !isES256JWK(keys.SigningKey) {
+	if keys.SigningKey == nil || keys.SigningKey.Algorithm == "" {
 		return
 	}
 	require.NotNil(t, keys.SigningKeyPub)
@@ -325,11 +313,15 @@ func testClientCRUD(t *testing.T, s storage.Storage) {
 		Name:              "dex client",
 		LogoURL:           "https://goo.gl/JIyzIC",
 		AllowedConnectors: []string{"github", "google"},
+		GrantTypes:        []string{"authorization_code", "refresh_token"},
 		// Explicitly persisted fields: at their zero values they round-trip even
 		// when a backend drops them.
 		BackchannelLogoutURI:   "https://auth.example.com/backchannel-logout",
 		PostLogoutRedirectURIs: []string{"https://auth.example.com/"},
 		RefreshTokenLifetime:   storage.RefreshTokenLifetimeSession,
+		ClientCredentialsClaims: &storage.ClientCredentialsClaims{
+			Groups: []string{"admins", "developers"},
+		},
 	}
 	err := s.DeleteClient(ctx, id1)
 	mustBeErrNotFound(t, "client", err)
@@ -382,14 +374,39 @@ func testClientCRUD(t *testing.T, s storage.Storage) {
 	// An update carries those same fields, not just the one it changes.
 	err = s.UpdateClient(ctx, id1, func(old storage.Client) (storage.Client, error) {
 		old.RefreshTokenLifetime = storage.RefreshTokenLifetimeStandalone
+		old.GrantTypes = []string{"client_credentials"}
 		old.BackchannelLogoutURI = "https://auth.example.com/logout-2"
+		old.ClientCredentialsClaims = &storage.ClientCredentialsClaims{Groups: []string{"operators"}}
 		return old, nil
 	})
 	if err != nil {
 		t.Errorf("update client: %v", err)
 	}
 	c1.RefreshTokenLifetime = storage.RefreshTokenLifetimeStandalone
+	c1.GrantTypes = []string{"client_credentials"}
 	c1.BackchannelLogoutURI = "https://auth.example.com/logout-2"
+	c1.ClientCredentialsClaims = &storage.ClientCredentialsClaims{Groups: []string{"operators"}}
+	getAndCompare(id1, c1)
+
+	// Clearing ClientCredentialsClaims reads back as nil.
+	err = s.UpdateClient(ctx, id1, func(old storage.Client) (storage.Client, error) {
+		old.ClientCredentialsClaims = nil
+		return old, nil
+	})
+	if err != nil {
+		t.Errorf("update client: %v", err)
+	}
+	c1.ClientCredentialsClaims = nil
+	getAndCompare(id1, c1)
+
+	err = s.UpdateClient(ctx, id1, func(old storage.Client) (storage.Client, error) {
+		old.GrantTypes = nil
+		return old, nil
+	})
+	if err != nil {
+		t.Errorf("clear client grant types: %v", err)
+	}
+	c1.GrantTypes = nil
 	getAndCompare(id1, c1)
 
 	// Verify SSOSharedWith nil vs empty slice roundtrip.
@@ -795,6 +812,13 @@ func testConnectorCRUD(t *testing.T, s storage.Storage) {
 		Type:   "Mock",
 		Name:   "Mock",
 		Config: config2,
+		Expiry: &storage.ConnectorExpiry{
+			IDTokens: "5m",
+			RefreshTokens: &storage.ConnectorRefreshExpiry{
+				DisableRotation:  boolPtr(true),
+				AbsoluteLifetime: "24h",
+			},
+		},
 	}
 
 	if err := s.CreateConnector(ctx, c2); err != nil {
@@ -819,6 +843,7 @@ func testConnectorCRUD(t *testing.T, s storage.Storage) {
 	if err := s.UpdateConnector(ctx, c1.ID, func(old storage.Connector) (storage.Connector, error) {
 		old.Type = "oidc"
 		old.GrantTypes = []string{"urn:ietf:params:oauth:grant-type:token-exchange"}
+		old.Expiry = &storage.ConnectorExpiry{IDTokens: "10m"}
 		return old, nil
 	}); err != nil {
 		t.Fatalf("failed to update Connector: %v", err)
@@ -826,6 +851,17 @@ func testConnectorCRUD(t *testing.T, s storage.Storage) {
 
 	c1.Type = "oidc"
 	c1.GrantTypes = []string{"urn:ietf:params:oauth:grant-type:token-exchange"}
+	c1.Expiry = &storage.ConnectorExpiry{IDTokens: "10m"}
+	getAndCompare(id1, c1)
+
+	// Roundtrip clearing the expiry override.
+	if err := s.UpdateConnector(ctx, c1.ID, func(old storage.Connector) (storage.Connector, error) {
+		old.Expiry = nil
+		return old, nil
+	}); err != nil {
+		t.Fatalf("failed to clear connector expiry: %v", err)
+	}
+	c1.Expiry = nil
 	getAndCompare(id1, c1)
 
 	connectorList := []storage.Connector{c1, c2}
@@ -866,6 +902,11 @@ func testKeysCRUD(t *testing.T, s storage.Storage) {
 	// Postgres isn't as accurate with nano seconds as we'd like
 	n := time.Now().UTC().Round(time.Second)
 
+	mldsaKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	require.NoError(t, err)
+	mldsaPriv := &jose.JSONWebKey{Key: mldsaKey, KeyID: "mldsa", Algorithm: string(jose.MLDSA65), Use: "sig"}
+	mldsaPub := &jose.JSONWebKey{Key: mldsaKey.PublicKey(), KeyID: "mldsa", Algorithm: string(jose.MLDSA65), Use: "sig"}
+
 	tests := []struct {
 		name string
 		keys storage.Keys
@@ -884,6 +925,20 @@ func testKeysCRUD(t *testing.T, s storage.Storage) {
 				SigningKey:    jsonWebKeys[5].Private,
 				SigningKeyPub: jsonWebKeys[5].Public,
 				NextRotation:  n.Add(time.Hour),
+			},
+		},
+		{
+			name: "ml-dsa signing key",
+			keys: storage.Keys{
+				SigningKey:    mldsaPriv,
+				SigningKeyPub: mldsaPub,
+				NextRotation:  n.Add(time.Hour),
+				VerificationKeys: []storage.VerificationKey{
+					{
+						PublicKey: jsonWebKeys[5].Public,
+						Expiry:    n.Add(2 * time.Hour),
+					},
+				},
 			},
 		},
 		{
@@ -923,6 +978,73 @@ func testKeysCRUD(t *testing.T, s storage.Storage) {
 
 			requireSigningKeyRoundTripUsable(t, got)
 		})
+	}
+}
+
+// testGCDue checks GCResult.Due: the expiry of the GCDueCount-th earliest auth
+// request left after a garbage collection, or zero when fewer are left.
+func testGCDue(t *testing.T, s storage.Storage) {
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	createAuthRequest := func(expiry time.Time) {
+		t.Helper()
+		a := storage.AuthRequest{
+			ID:            storage.NewID(),
+			ClientID:      "foobar",
+			ResponseTypes: []string{"code"},
+			Scopes:        []string{"openid"},
+			RedirectURI:   "https://localhost:80/callback",
+			Expiry:        expiry,
+			AuthTime:      defaultAuthTime,
+			HMACKey:       []byte("hmac_key"),
+		}
+		if err := s.CreateAuthRequest(ctx, a); err != nil {
+			t.Fatalf("failed creating auth request: %v", err)
+		}
+	}
+
+	// One live auth request short of GCDueCount, and expired ones, which do not count.
+	for i := range storage.GCDueCount - 1 {
+		createAuthRequest(now.Add(time.Duration(i+1) * time.Minute))
+	}
+	for i := range 5 {
+		createAuthRequest(now.Add(-time.Duration(i+1) * time.Minute))
+	}
+
+	result, err := s.GarbageCollect(ctx, now)
+	if err != nil {
+		t.Fatalf("garbage collection failed: %v", err)
+	}
+	if result.AuthRequests != 5 {
+		t.Errorf("expected to garbage collect 5 auth requests, got %d", result.AuthRequests)
+	}
+	if !result.Due.IsZero() {
+		t.Errorf("expected no due time with %d live auth requests, got %v", storage.GCDueCount-1, result.Due)
+	}
+
+	// The GCDueCount-th live auth request is the one that expires last.
+	last := now.Add(24 * time.Hour)
+	createAuthRequest(last)
+
+	result, err = s.GarbageCollect(ctx, now)
+	if err != nil {
+		t.Fatalf("garbage collection failed: %v", err)
+	}
+	if !result.Due.Equal(last) {
+		t.Errorf("expected due time %v, got %v", last, result.Due)
+	}
+
+	// The earliest live auth request, expired now, no longer counts.
+	result, err = s.GarbageCollect(ctx, now.Add(90*time.Second))
+	if err != nil {
+		t.Fatalf("garbage collection failed: %v", err)
+	}
+	if result.AuthRequests != 1 {
+		t.Errorf("expected to garbage collect 1 auth request, got %d", result.AuthRequests)
+	}
+	if !result.Due.IsZero() {
+		t.Errorf("expected no due time after the collection, got %v", result.Due)
 	}
 }
 
@@ -1348,6 +1470,19 @@ func testDeviceTokenCRUD(t *testing.T, s storage.Storage) {
 	if !reflect.DeepEqual(got.PKCE, codeChallenge) {
 		t.Fatalf("storage does not support PKCE, wanted challenge=%#v got %#v", codeChallenge, got.PKCE)
 	}
+
+	// Delete is the atomic single-use gate the device_code grant redeems through,
+	// so deleting the token once must succeed and a second delete of the same code
+	// must report it already gone. That ErrNotFound is what lets a concurrent loser
+	// be told the code is spent rather than handed the token a second time.
+	if err := s.DeleteDeviceToken(ctx, d1.DeviceCode); err != nil {
+		t.Fatalf("failed to delete device token: %v", err)
+	}
+	err = s.DeleteDeviceToken(ctx, d1.DeviceCode)
+	mustBeErrNotFound(t, "device token", err)
+
+	_, err = s.GetDeviceToken(ctx, d1.DeviceCode)
+	mustBeErrNotFound(t, "device token", err)
 }
 
 func testUserIdentityCRUD(t *testing.T, s storage.Storage) {

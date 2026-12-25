@@ -46,7 +46,7 @@ func testAccessToken(t *testing.T) string {
 	issURL, err := url.Parse(testIssuer)
 	require.NoError(t, err)
 
-	issuer := tokens.NewIssuer(memory.New(logger), sig, *issURL, time.Hour, time.Now, logger)
+	issuer := tokens.NewIssuer(memory.New(logger), sig, *issURL, tokens.NewExpiryPolicy(time.Hour, nil, logger), time.Now, logger)
 	token, _, err := issuer.SignIDToken(ctx, tokens.Authorization{
 		Client:      storage.Client{ID: "test"},
 		Claims:      storage.Claims{UserID: "1", Username: "jane"},
@@ -102,14 +102,7 @@ func TestGetTokenFromRequestSuccess(t *testing.T) {
 func TestGetTokenFromRequestFailure(t *testing.T) {
 	h := testHandler(t)
 
-	_, _, err := h.getTokenFromRequest(httptest.NewRequest(http.MethodGet, "https://test.tech/token/introspect", nil))
-	require.ErrorIs(t, err, &introspectionError{
-		typ:  oauth2.InvalidRequest,
-		desc: "HTTP method is \"GET\", expected \"POST\".",
-		code: http.StatusBadRequest,
-	})
-
-	_, _, err = h.getTokenFromRequest(httptest.NewRequest(http.MethodPost, "https://test.tech/token/introspect", nil))
+	_, _, err := h.getTokenFromRequest(httptest.NewRequest(http.MethodPost, "https://test.tech/token/introspect", nil))
 	require.ErrorIs(t, err, &introspectionError{
 		typ:  oauth2.InvalidRequest,
 		desc: "The POST body can not be empty.",

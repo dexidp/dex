@@ -26,7 +26,6 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/kylelemons/godebug/pretty"
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/bcrypt"
 	xoauth2 "golang.org/x/oauth2"
@@ -35,6 +34,7 @@ import (
 	"github.com/dexidp/dex/connector/mock"
 	"github.com/dexidp/dex/server/connectors"
 	"github.com/dexidp/dex/server/device"
+	"github.com/dexidp/dex/server/mfa"
 	"github.com/dexidp/dex/server/oauth2"
 	"github.com/dexidp/dex/server/signer"
 	"github.com/dexidp/dex/server/tokens"
@@ -1267,78 +1267,6 @@ func TestPasswordDBUsernamePrompt(t *testing.T) {
 	}
 }
 
-type storageWithKeysTrigger struct {
-	storage.Storage
-	f func()
-}
-
-func (s storageWithKeysTrigger) GetKeys(ctx context.Context) (storage.Keys, error) {
-	s.f()
-	return s.Storage.GetKeys(ctx)
-}
-
-func TestKeyCacher(t *testing.T) {
-	tNow := time.Now()
-	now := func() time.Time { return tNow }
-	ctx := t.Context()
-	logger := newLogger(t)
-	s := memory.New(logger)
-
-	tests := []struct {
-		before            func()
-		wantCallToStorage bool
-	}{
-		{
-			before:            func() {},
-			wantCallToStorage: true,
-		},
-		{
-			before: func() {
-				s.UpdateKeys(ctx, func(old storage.Keys) (storage.Keys, error) {
-					old.NextRotation = tNow.Add(time.Minute)
-					return old, nil
-				})
-			},
-			wantCallToStorage: true,
-		},
-		{
-			before:            func() {},
-			wantCallToStorage: false,
-		},
-		{
-			before: func() {
-				tNow = tNow.Add(time.Hour)
-			},
-			wantCallToStorage: true,
-		},
-		{
-			before: func() {
-				tNow = tNow.Add(time.Hour)
-				s.UpdateKeys(ctx, func(old storage.Keys) (storage.Keys, error) {
-					old.NextRotation = tNow.Add(time.Minute)
-					return old, nil
-				})
-			},
-			wantCallToStorage: true,
-		},
-		{
-			before:            func() {},
-			wantCallToStorage: false,
-		},
-	}
-
-	gotCall := false
-	s = newKeyCacher(storageWithKeysTrigger{s, func() { gotCall = true }}, now)
-	for i, tc := range tests {
-		gotCall = false
-		tc.before()
-		s.GetKeys(t.Context())
-		if gotCall != tc.wantCallToStorage {
-			t.Errorf("case %d: expected call to storage=%t got call to storage=%t", i, tc.wantCallToStorage, gotCall)
-		}
-	}
-}
-
 func checkErrorResponse(err error, t *testing.T, tc test) {
 	if err == nil {
 		t.Errorf("%s: DANGEROUS! got a token when we should not get one!", tc.name)
@@ -1729,44 +1657,43 @@ func TestHeaders(t *testing.T) {
 	require.Equal(t, "max-age=31536000; includeSubDomains", resp.Header.Get("Strict-Transport-Security"))
 }
 
-// TestServerRetriesFailedConnectors checks that, with continue_on_connector_failure,
-// a connector that failed to open at startup is opened again in the background,
-// without a request, and that dex_connector_open follows it.
-func TestServerRetriesFailedConnectors(t *testing.T) {
-	conn := mockConnector("upstream")
-	conn.Type = "unknown"
-	conn.ResourceVersion = "1"
-	registry := prometheus.NewRegistry()
-	var store storage.Storage
-	httpServer, server := newTestServerWith(t, []storage.Connector{mockConnector("mock"), conn}, func(c *Config) {
-		c.ContinueOnConnectorFailure = true
-		c.ConnectorRetryInterval = 10 * time.Millisecond
-		c.PrometheusRegistry = registry
-		store = c.Storage
+func TestRouteMethods(t *testing.T) {
+	httpServer, s := newTestServerWithSessions(t, func(c *Config) {
+		c.MFAProviders = map[string]mfa.Provider{"totp": mfa.NewTOTPProvider("test", nil)}
 	})
-	t.Cleanup(httpServer.Close)
+	defer httpServer.Close()
 
-	const help = `
-# HELP dex_connector_open Result of the last attempt to open the connector on this instance: 1 if it opened, 0 if it failed.
-# TYPE dex_connector_open gauge
-`
-	require.NoError(t, testutil.GatherAndCompare(registry, strings.NewReader(help+`dex_connector_open{connector_id="mock",connector_type="mockCallback"} 1
-dex_connector_open{connector_id="upstream",connector_type="unknown"} 0
-`), "dex_connector_open"))
-
-	// The connector becomes openable, as when its provider comes back.
-	require.NoError(t, store.UpdateConnector(t.Context(), conn.ID, func(c storage.Connector) (storage.Connector, error) {
-		c.ResourceVersion = "2"
-		c.Type = "mockCallback"
-		return c, nil
-	}))
-	require.Eventually(t, func() bool {
-		_, ok := server.connectors.Cached("upstream")
-		return ok
-	}, 5*time.Second, 10*time.Millisecond, "the connector must open without a request")
-	require.NoError(t, testutil.GatherAndCompare(registry, strings.NewReader(help+`dex_connector_open{connector_id="mock",connector_type="mockCallback"} 1
-dex_connector_open{connector_id="upstream",connector_type="mockCallback"} 1
-`), "dex_connector_open"))
+	for route, allow := range map[string]string{
+		"/.well-known/openid-configuration": "GET, HEAD",
+		"/keys":                             "GET, HEAD",
+		"/userinfo":                         "GET, HEAD, POST",
+		"/token":                            "POST",
+		"/token/introspect":                 "POST",
+		"/auth":                             "GET, POST",
+		"/auth/mock":                        "GET, POST",
+		"/auth/mock/login":                  "GET, POST",
+		"/callback":                         "GET, POST",
+		"/callback/mock":                    "GET, POST",
+		"/device":                           "GET, HEAD",
+		"/device/auth/verify_code":          "POST",
+		"/device/code":                      "POST",
+		"/device/callback":                  "GET",
+		"/approval":                         "GET, HEAD, POST",
+		"/logout":                           "GET, POST",
+		"/mfa/totp":                         "GET, POST",
+		"/mfa/webauthn":                     "GET, HEAD",
+		"/mfa/webauthn/register/begin":      "POST",
+		"/mfa/webauthn/register/finish":     "POST",
+		"/mfa/webauthn/login/begin":         "POST",
+		"/mfa/webauthn/login/finish":        "POST",
+	} {
+		t.Run(route, func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			s.ServeHTTP(rr, httptest.NewRequest(http.MethodPut, route, nil))
+			require.Equal(t, http.StatusMethodNotAllowed, rr.Code)
+			require.Equal(t, allow, rr.Header().Get("Allow"))
+		})
+	}
 }
 
 func TestConnectorFailureHandling(t *testing.T) {

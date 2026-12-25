@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	gosundheit "github.com/AppsFlyer/go-sundheit"
@@ -69,7 +71,8 @@ type Config struct {
 	AuthRequestsValidFor   time.Duration // Defaults to 24 hours
 	DeviceRequestsValidFor time.Duration // Defaults to 5 minutes
 
-	// Refresh token expiration settings
+	// Refresh token expiration settings. Also the ceiling that per-connector
+	// expiry overrides may not loosen.
 	RefreshTokenPolicy *tokens.RefreshStrategy
 
 	// If set, the server will use this connector to handle password grants
@@ -79,6 +82,10 @@ type Config struct {
 	PKCE authflow.PKCEConfig
 
 	GCFrequency time.Duration // Defaults to 5 minutes
+	// GCBusyFrequency is the shortest time between two garbage collections,
+	// used when auth requests are about to expire in numbers (see
+	// storage.GCResult.Due). Defaults to 30 seconds.
+	GCBusyFrequency time.Duration
 
 	// If specified, the server will use this function for determining time.
 	Now func() time.Time
@@ -97,11 +104,6 @@ type Config struct {
 	// If enabled, the server will continue starting even if some connectors fail to initialize.
 	// This allows the server to operate with a subset of connectors if some are misconfigured.
 	ContinueOnConnectorFailure bool
-
-	// ConnectorRetryInterval is how often, with ContinueOnConnectorFailure, the
-	// connectors whose last opening attempt failed are opened again. Defaults to
-	// 30 seconds.
-	ConnectorRetryInterval time.Duration
 
 	// SessionConfig holds session settings. Nil when sessions are disabled.
 	SessionConfig *session.Config
@@ -134,7 +136,8 @@ type WebConfig struct {
 	// Note: this is experimental. Might get removed without notice!
 	WebFS fs.FS
 
-	// Defaults to "( issuer URL )/theme/logo.png"
+	// Defaults to "( issuer URL )/theme/logo.svg", or to
+	// "( issuer URL )/theme/logo.png" if the theme has no logo.svg.
 	LogoURL string
 
 	// Defaults to "dex"
@@ -187,6 +190,11 @@ func normalizeConfig(c *Config) (resolvedConfig, error) {
 	issuerURL, err := url.Parse(c.Issuer)
 	if err != nil {
 		return resolvedConfig{}, fmt.Errorf("server: can't parse issuer URL")
+	}
+	// Without a scheme Go reads "dex.example.com/dex" as a relative path and
+	// "localhost:5556/dex" as an opaque URL. Dex can't serve either correctly.
+	if issuerURL.Opaque != "" || (issuerURL.Path != "" && !strings.HasPrefix(issuerURL.Path, "/")) {
+		return resolvedConfig{}, fmt.Errorf("server: issuer %q has no scheme, expected a URL like https://dex.example.com/dex", c.Issuer)
 	}
 
 	if len(c.SupportedResponseTypes) == 0 {
@@ -241,25 +249,20 @@ func normalizeConfig(c *Config) (resolvedConfig, error) {
 // types it advertises. A response type enabling the implicit flow adds the
 // implicit grant; AllowedGrantTypes, when set, narrows the result to it.
 func supportedTypes(c *Config) (map[string]bool, []string, error) {
-	allGrants := map[string]bool{
-		oauth2.GrantTypeAuthorizationCode: true,
-		oauth2.GrantTypeRefreshToken:      true,
-		oauth2.GrantTypeDeviceCode:        true,
-		oauth2.GrantTypeTokenExchange:     true,
-		oauth2.GrantTypeClientCredentials: true,
-	}
+	allGrants := maps.Clone(oauth2.ClientGrantTypes)
+	delete(allGrants, oauth2.GrantTypeImplicit)
+	delete(allGrants, oauth2.GrantTypePassword)
 	responseTypes := make(map[string]bool)
 
 	for _, respType := range c.SupportedResponseTypes {
 		switch respType {
-		case oauth2.ResponseTypeCode, oauth2.ResponseTypeIDToken, oauth2.ResponseTypeCodeIDToken:
-			// continue
-		case oauth2.ResponseTypeToken, oauth2.ResponseTypeCodeToken, oauth2.ResponseTypeIDTokenToken, oauth2.ResponseTypeCodeIDTokenToken:
-			// response_type=token is an implicit flow, let's add it to the discovery info
-			// https://datatracker.ietf.org/doc/html/rfc6749#section-4.2.1
-			allGrants[oauth2.GrantTypeImplicit] = true
+		case oauth2.ResponseTypeCode, oauth2.ResponseTypeIDToken, oauth2.ResponseTypeCodeIDToken,
+			oauth2.ResponseTypeToken, oauth2.ResponseTypeCodeToken, oauth2.ResponseTypeIDTokenToken, oauth2.ResponseTypeCodeIDTokenToken:
 		default:
 			return nil, nil, fmt.Errorf("unsupported response_type %q", respType)
+		}
+		for _, grantType := range oauth2.AuthorizationGrantTypes(false, strings.Fields(respType)) {
+			allGrants[grantType] = true
 		}
 		responseTypes[respType] = true
 	}

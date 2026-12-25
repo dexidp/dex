@@ -27,9 +27,9 @@ import (
 // routes.
 type testMux struct{ r *mux.Router }
 
-func (m testMux) Handle(p string, h http.Handler)         { m.r.Handle(p, h) }
-func (m testMux) HandleFunc(p string, h http.HandlerFunc) { m.r.HandleFunc(p, h) }
-func (m testMux) HandleCORS(p string, h http.HandlerFunc) { m.r.HandleFunc(p, h) }
+func (m testMux) Handle(p string, h http.Handler, _ ...string)         { m.r.Handle(p, h) }
+func (m testMux) HandleFunc(p string, h http.HandlerFunc, _ ...string) { m.r.HandleFunc(p, h) }
+func (m testMux) HandleCORS(p string, h http.HandlerFunc, _ ...string) { m.r.HandleFunc(p, h) }
 func (m testMux) HandlePrefix(p string, h http.Handler) {
 	m.r.PathPrefix(p).Handler(http.StripPrefix(p, h))
 }
@@ -58,7 +58,7 @@ func newTestHandler(t *testing.T, providers map[string]Provider, defaultChain []
 	issuerURL, err := url.Parse("http://localhost")
 	require.NoError(t, err)
 
-	conns := connectors.NewCache(store, resolveTestConnector)
+	conns := connectors.NewCache(t.Context(), store, resolveTestConnector)
 	require.NoError(t, store.CreateConnector(t.Context(), storage.Connector{
 		ID: "mock", Type: "mockCallback", Name: "Mock", ResourceVersion: "1",
 	}))

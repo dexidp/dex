@@ -4,14 +4,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"strings"
+	"strconv"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
 	"github.com/dexidp/dex/connector"
@@ -23,7 +20,47 @@ import (
 // the version it was resolved from, so tests can tell reopens apart.
 type stubConn struct{ version string }
 
-func newTestCache(t *testing.T) (*Cache, storage.Storage, *int) {
+// lifecycleStub records lifecycle callbacks so tests can assert they fired.
+type lifecycleStub struct {
+	version  string
+	startErr error
+	started  int
+	closed   int
+}
+
+func (l *lifecycleStub) Start(ctx context.Context) error {
+	if l.startErr != nil {
+		return l.startErr
+	}
+	l.started++
+	return nil
+}
+
+func (l *lifecycleStub) Close() {
+	l.closed++
+}
+
+// blockingLifecycleStub blocks Start until releaseStart is closed, so a test
+// can race Close against an in-flight Open.
+type blockingLifecycleStub struct {
+	started      int
+	closed       int
+	startEntered chan struct{}
+	releaseStart chan struct{}
+}
+
+func (b *blockingLifecycleStub) Start(ctx context.Context) error {
+	b.started++
+	close(b.startEntered)
+	<-b.releaseStart
+	return nil
+}
+
+func (b *blockingLifecycleStub) Close() {
+	b.closed++
+}
+
+func newTestCache(t *testing.T, ctx context.Context) (*Cache, storage.Storage, *int) {
 	t.Helper()
 	store := memory.New(slog.New(slog.DiscardHandler))
 	calls := 0
@@ -31,12 +68,12 @@ func newTestCache(t *testing.T) (*Cache, storage.Storage, *int) {
 		calls++
 		return stubConn{version: c.ResourceVersion}, nil
 	}
-	return NewCache(store, resolve), store, &calls
+	return NewCache(ctx, store, resolve), store, &calls
 }
 
 func TestGetOpensAndCaches(t *testing.T) {
 	ctx := context.Background()
-	cache, store, calls := newTestCache(t)
+	cache, store, calls := newTestCache(t, ctx)
 
 	require.NoError(t, store.CreateConnector(ctx, storage.Connector{
 		ID: "c1", Type: "mock", ResourceVersion: "1", GrantTypes: []string{"authorization_code"},
@@ -59,7 +96,7 @@ func TestGetOpensAndCaches(t *testing.T) {
 
 func TestGetReopensOnVersionChange(t *testing.T) {
 	ctx := context.Background()
-	cache, store, calls := newTestCache(t)
+	cache, store, calls := newTestCache(t, ctx)
 
 	require.NoError(t, store.CreateConnector(ctx, storage.Connector{ID: "c1", Type: "mock", ResourceVersion: "1"}))
 	_, err := cache.Get(ctx, "c1")
@@ -81,22 +118,22 @@ func TestGetReopensOnVersionChange(t *testing.T) {
 
 func TestGetNotFound(t *testing.T) {
 	ctx := context.Background()
-	cache, _, calls := newTestCache(t)
+	cache, _, calls := newTestCache(t, ctx)
 
 	_, err := cache.Get(ctx, "missing")
 	require.ErrorIs(t, err, storage.ErrNotFound)
-	require.NotErrorIs(t, err, ErrConnectorUnavailable)
 	require.Equal(t, 0, *calls)
 }
 
 func TestOpenResolveErrorNotCached(t *testing.T) {
+	ctx := context.Background()
 	store := memory.New(slog.New(slog.DiscardHandler))
-	cache := NewCache(store, func(storage.Connector) (connector.Connector, error) {
+	cache := NewCache(ctx, store, func(storage.Connector) (connector.Connector, error) {
 		return nil, errors.New("boom")
 	})
 
 	_, err := cache.Open(storage.Connector{ID: "c1"})
-	require.Error(t, err)
+	require.ErrorIs(t, err, ErrConnectorUnavailable)
 
 	_, ok := cache.Cached("c1")
 	require.False(t, ok)
@@ -104,7 +141,8 @@ func TestOpenResolveErrorNotCached(t *testing.T) {
 }
 
 func TestSetCachedCloseLen(t *testing.T) {
-	cache, _, _ := newTestCache(t)
+	ctx := context.Background()
+	cache, _, _ := newTestCache(t, ctx)
 
 	require.Equal(t, 0, cache.Len())
 	_, ok := cache.Cached("c1")
@@ -146,188 +184,248 @@ func TestPasswordDBRefreshUserRevoked(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// flakyResolver fails to open a connector until it is told to succeed.
-type flakyResolver struct {
-	works atomic.Bool
-	calls atomic.Int64
-}
-
-func (r *flakyResolver) resolve(c storage.Connector) (connector.Connector, error) {
-	r.calls.Add(1)
-	if !r.works.Load() {
-		return nil, errors.New("provider is down")
-	}
-	return stubConn{version: c.ResourceVersion}, nil
-}
-
-func TestGetReportsUnavailableConnector(t *testing.T) {
-	ctx := t.Context()
+func TestLifecycleStartAndClose(t *testing.T) {
+	ctx := context.Background()
 	store := memory.New(slog.New(slog.DiscardHandler))
-	r := &flakyResolver{}
-	cache := NewCache(store, r.resolve)
-	require.NoError(t, store.CreateConnector(ctx, storage.Connector{ID: "c1", Type: "oidc", ResourceVersion: "1"}))
 
-	_, err := cache.Get(ctx, "c1")
-	require.ErrorIs(t, err, ErrConnectorUnavailable)
-	require.NotErrorIs(t, err, storage.ErrNotFound)
-
-	r.works.Store(true)
-	got, err := cache.Get(ctx, "c1")
-	require.NoError(t, err)
-	require.Equal(t, stubConn{version: "1"}, got.Connector)
-}
-
-func TestGetSharesOpeningAttempt(t *testing.T) {
-	ctx := t.Context()
-	store := memory.New(slog.New(slog.DiscardHandler))
-	release := make(chan struct{})
-	var calls atomic.Int64
-	cache := NewCache(store, func(c storage.Connector) (connector.Connector, error) {
-		calls.Add(1)
-		<-release
-		return stubConn{version: c.ResourceVersion}, nil
+	var current *lifecycleStub
+	cache := NewCache(ctx, store, func(c storage.Connector) (connector.Connector, error) {
+		current = &lifecycleStub{version: c.ResourceVersion}
+		return current, nil
 	})
-	require.NoError(t, store.CreateConnector(ctx, storage.Connector{ID: "c1", Type: "oidc", ResourceVersion: "1"}))
 
-	var wg sync.WaitGroup
-	errs := make(chan error, 10)
-	for range 10 {
-		wg.Go(func() {
-			_, err := cache.Get(ctx, "c1")
-			errs <- err
-		})
-	}
-	require.Eventually(t, func() bool { return calls.Load() == 1 }, 5*time.Second, time.Millisecond)
-	close(release)
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		require.NoError(t, err)
-	}
-	require.Equal(t, int64(1), calls.Load(), "concurrent requests must share one opening attempt")
-}
+	require.NoError(t, store.CreateConnector(ctx, storage.Connector{ID: "c1", Type: "mock", ResourceVersion: "1"}))
 
-func TestGetStopsWaitingWhenContextEnds(t *testing.T) {
-	store := memory.New(slog.New(slog.DiscardHandler))
-	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
-	cache := NewCache(store, func(c storage.Connector) (connector.Connector, error) {
-		<-release
-		return stubConn{version: c.ResourceVersion}, nil
-	})
-	require.NoError(t, store.CreateConnector(t.Context(), storage.Connector{ID: "c1", Type: "oidc", ResourceVersion: "1"}))
-
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-	defer cancel()
-	_, err := cache.Get(ctx, "c1")
-	require.ErrorIs(t, err, ErrConnectorUnavailable)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-}
-
-func TestRetryFailed(t *testing.T) {
-	ctx := t.Context()
-	logger := slog.New(slog.DiscardHandler)
-	store := memory.New(logger)
-	r := &flakyResolver{}
-	cache := NewCache(store, r.resolve)
-	for _, id := range []string{"down", "deleted"} {
-		conn := storage.Connector{ID: id, Type: "oidc", ResourceVersion: "1"}
-		require.NoError(t, store.CreateConnector(ctx, conn))
-		_, err := cache.Open(conn)
-		require.Error(t, err)
-	}
-
-	// While the provider is down the failures stay recorded.
-	cache.retryFailed(ctx, logger)
-	_, ok := cache.Cached("down")
-	require.False(t, ok)
-	requireConnectorOpen(t, cache, `
-dex_connector_open{connector_id="deleted",connector_type="oidc"} 0
-dex_connector_open{connector_id="down",connector_type="oidc"} 0
-`)
-
-	r.works.Store(true)
-	require.NoError(t, store.DeleteConnector(ctx, "deleted"))
-	cache.retryFailed(ctx, logger)
-
-	_, ok = cache.Cached("down")
-	require.True(t, ok, "the connector must open once its provider is back")
-	requireConnectorOpen(t, cache, `
-dex_connector_open{connector_id="down",connector_type="oidc"} 1
-`)
-}
-
-func TestRetryFailedRunsInBackground(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	logger := slog.New(slog.DiscardHandler)
-	store := memory.New(logger)
-	r := &flakyResolver{}
-	cache := NewCache(store, r.resolve)
-	conn := storage.Connector{ID: "down", Type: "oidc", ResourceVersion: "1"}
-	require.NoError(t, store.CreateConnector(ctx, conn))
-	_, err := cache.Open(conn)
-	require.Error(t, err)
-
-	done := make(chan struct{})
-	go func() {
-		cache.RetryFailed(ctx, 10*time.Millisecond, logger)
-		close(done)
-	}()
-
-	r.works.Store(true)
-	require.Eventually(t, func() bool {
-		_, ok := cache.Cached("down")
-		return ok
-	}, 5*time.Second, 10*time.Millisecond)
-
-	cancel()
-	<-done
-}
-
-func TestCollectReportsLastAttempt(t *testing.T) {
-	ctx := t.Context()
-	store := memory.New(slog.New(slog.DiscardHandler))
-	r := &flakyResolver{}
-	cache := NewCache(store, r.resolve)
-	require.NoError(t, store.CreateConnector(ctx, storage.Connector{ID: "c1", Type: "oidc", ResourceVersion: "1"}))
-	require.NoError(t, store.CreateConnector(ctx, storage.Connector{ID: "idle", Type: "ldap", ResourceVersion: "1"}))
-
-	r.works.Store(true)
-	_, err := cache.Get(ctx, "c1")
+	// Open starts the lifecycle.
+	_, err := cache.Open(storage.Connector{ID: "c1", Type: "mock", ResourceVersion: "1"})
 	require.NoError(t, err)
-	requireConnectorOpen(t, cache, `
-dex_connector_open{connector_id="c1",connector_type="oidc"} 1
-`)
+	require.Equal(t, 1, current.started)
+	require.Equal(t, 0, current.closed)
 
-	// A new version that fails to open is reported, although the previous one
-	// is still cached.
-	r.works.Store(false)
-	require.NoError(t, store.UpdateConnector(ctx, "c1", func(c storage.Connector) (storage.Connector, error) {
-		c.ResourceVersion = "2"
-		return c, nil
-	}))
-	_, err = cache.Get(ctx, "c1")
+	// Reopening the same ID stops the previous instance and starts the new one.
+	first := current
+	_, err = cache.Open(storage.Connector{ID: "c1", Type: "mock", ResourceVersion: "2"})
+	require.NoError(t, err)
+	require.Equal(t, 1, first.closed)
+	require.NotSame(t, first, current)
+	require.Equal(t, 1, current.started)
+
+	// Cache.Close stops the lifecycle.
+	cache.Close("c1")
+	require.Equal(t, 1, current.closed)
+}
+
+func TestLifecycleFailedReplacementKeepsOld(t *testing.T) {
+	ctx := context.Background()
+	store := memory.New(slog.New(slog.DiscardHandler))
+
+	var oldStub *lifecycleStub
+	cache := NewCache(ctx, store, func(c storage.Connector) (connector.Connector, error) {
+		stub := &lifecycleStub{version: c.ResourceVersion}
+		if c.ResourceVersion == "2" {
+			stub.startErr = errors.New("start failed")
+		} else {
+			oldStub = stub
+		}
+		return stub, nil
+	})
+
+	_, err := cache.Open(storage.Connector{ID: "c1", Type: "mock", ResourceVersion: "1"})
+	require.NoError(t, err)
+	require.NotNil(t, oldStub)
+	require.Equal(t, 1, oldStub.started)
+
+	// Replacing with a connector whose Start fails must leave the old cached
+	// and running instance intact, with no stale entry for the failed one.
+	_, err = cache.Open(storage.Connector{ID: "c1", Type: "mock", ResourceVersion: "2"})
 	require.ErrorIs(t, err, ErrConnectorUnavailable)
-	requireConnectorOpen(t, cache, `
-dex_connector_open{connector_id="c1",connector_type="oidc"} 0
-`)
+	cached, ok := cache.Cached("c1")
+	require.True(t, ok)
+	require.Same(t, oldStub, cached.Connector)
+	require.Equal(t, "1", cached.ResourceVersion)
+	require.Equal(t, 1, oldStub.started)
+	require.Equal(t, 0, oldStub.closed)
 
 	cache.Close("c1")
-	requireConnectorOpen(t, cache, "")
+	require.Equal(t, 1, oldStub.closed)
 }
 
-func requireConnectorOpen(t *testing.T, cache *Cache, series string) {
-	t.Helper()
+func TestSetReplacementClosesOldLifecycle(t *testing.T) {
+	ctx := context.Background()
+	cache, _, _ := newTestCache(t, ctx)
 
-	registry := prometheus.NewRegistry()
-	require.NoError(t, registry.Register(cache))
-	expected := ""
-	if strings.TrimSpace(series) != "" {
-		expected = `
-# HELP dex_connector_open Result of the last attempt to open the connector on this instance: 1 if it opened, 0 if it failed.
-# TYPE dex_connector_open gauge
-` + strings.TrimLeft(series, "\n")
+	oldStub := &lifecycleStub{version: "1"}
+	cache.Set("c1", Connector{Type: "mock", ResourceVersion: "1", Connector: oldStub})
+	require.Equal(t, 0, oldStub.closed)
+
+	newStub := &lifecycleStub{version: "2"}
+	cache.Set("c1", Connector{Type: "mock", ResourceVersion: "2", Connector: newStub})
+	require.Equal(t, 1, oldStub.closed)
+	require.Equal(t, 0, newStub.closed)
+
+	cached, ok := cache.Cached("c1")
+	require.True(t, ok)
+	require.Same(t, newStub, cached.Connector)
+
+	cache.Close("c1")
+	require.Equal(t, 1, newStub.closed)
+}
+
+func TestLifecycleConcurrentOpenClose(t *testing.T) {
+	ctx := context.Background()
+	store := memory.New(slog.New(slog.DiscardHandler))
+
+	var (
+		mu        sync.Mutex
+		instances []*lifecycleStub
+	)
+	cache := NewCache(ctx, store, func(c storage.Connector) (connector.Connector, error) {
+		inst := &lifecycleStub{version: c.ResourceVersion}
+		mu.Lock()
+		instances = append(instances, inst)
+		mu.Unlock()
+		return inst, nil
+	})
+
+	const n = 50
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		version := strconv.Itoa(i + 1)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _ = cache.Open(storage.Connector{ID: "c1", Type: "mock", ResourceVersion: version})
+		}()
+		go func() {
+			defer wg.Done()
+			cache.Close("c1")
+		}()
 	}
-	require.NoError(t, testutil.GatherAndCompare(registry, strings.NewReader(expected), "dex_connector_open"))
+	wg.Wait()
+	cache.Close("c1")
+
+	mu.Lock()
+	created := append([]*lifecycleStub(nil), instances...)
+	mu.Unlock()
+	for _, inst := range created {
+		require.Equal(t, 1, inst.started, "each resolved instance must start once")
+		require.Equal(t, 1, inst.closed, "every started instance must be closed exactly once")
+	}
+	_, ok := cache.Cached("c1")
+	require.False(t, ok)
+}
+
+func TestCloseWaitsForInFlightOpen(t *testing.T) {
+	ctx := context.Background()
+	store := memory.New(slog.New(slog.DiscardHandler))
+	startEntered := make(chan struct{})
+	releaseStart := make(chan struct{})
+	var inst *blockingLifecycleStub
+	cache := NewCache(ctx, store, func(storage.Connector) (connector.Connector, error) {
+		inst = &blockingLifecycleStub{startEntered: startEntered, releaseStart: releaseStart}
+		return inst, nil
+	})
+
+	openDone := make(chan struct{})
+	go func() {
+		defer close(openDone)
+		_, _ = cache.Open(storage.Connector{ID: "c1", Type: "mock", ResourceVersion: "1"})
+	}()
+	<-startEntered
+
+	closeDone := make(chan struct{})
+	go func() {
+		defer close(closeDone)
+		cache.Close("c1")
+	}()
+
+	select {
+	case <-closeDone:
+		t.Fatal("Close returned while Open was still starting")
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(releaseStart)
+	<-openDone
+	<-closeDone
+
+	require.Equal(t, 1, inst.started)
+	require.Equal(t, 1, inst.closed)
+	_, ok := cache.Cached("c1")
+	require.False(t, ok)
+}
+
+func TestLifecycleNotRequired(t *testing.T) {
+	ctx := context.Background()
+	cache, _, _ := newTestCache(t, ctx)
+
+	// stubConn does not implement LifecycleConnector; Open/Close must not panic.
+	cache.Set("c1", Connector{Type: "mock", Connector: stubConn{version: "1"}})
+	cache.Close("c1")
+}
+
+// TestLifecycleConcurrentOpenSameID verifies that concurrent opens of the same
+// connector ID start a single lifecycle instance: the losing goroutine must not
+// leak a started instance that nothing will ever close.
+func TestLifecycleConcurrentOpenSameID(t *testing.T) {
+	ctx := context.Background()
+	store := memory.New(slog.New(slog.DiscardHandler))
+
+	var (
+		mu        sync.Mutex
+		instances []*lifecycleStub
+	)
+	cache := NewCache(ctx, store, func(c storage.Connector) (connector.Connector, error) {
+		inst := &lifecycleStub{version: c.ResourceVersion}
+		mu.Lock()
+		instances = append(instances, inst)
+		mu.Unlock()
+		return inst, nil
+	})
+
+	conn := storage.Connector{ID: "c1", Type: "mock", ResourceVersion: "1"}
+
+	const n = 8
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = cache.Open(conn)
+		}()
+	}
+	wg.Wait()
+
+	// Exactly one instance may have been started; every started instance that is
+	// not the cached one must have been closed.
+	cached, ok := cache.Cached("c1")
+	require.True(t, ok)
+	cachedLifecycle, ok := cached.Connector.(*lifecycleStub)
+	require.True(t, ok)
+
+	mu.Lock()
+	created := append([]*lifecycleStub(nil), instances...)
+	mu.Unlock()
+
+	var started, unclosed int
+	for _, inst := range created {
+		if inst.started == 1 {
+			started++
+		}
+		if inst.started > inst.closed {
+			unclosed++
+		}
+	}
+
+	// Serialization guarantees only the winner is live.
+	require.Equal(t, 1, started, "expected exactly one started instance")
+	require.Equal(t, 1, unclosed, "expected exactly one live (started, unclosed) instance")
+	require.Same(t, cachedLifecycle, func() *lifecycleStub {
+		for _, inst := range created {
+			if inst.started == 1 && inst.closed == 0 {
+				return inst
+			}
+		}
+		return nil
+	}())
+	require.Equal(t, 1, cachedLifecycle.started)
 }
