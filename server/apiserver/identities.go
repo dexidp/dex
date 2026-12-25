@@ -7,6 +7,7 @@ import (
 
 	"github.com/dexidp/dex/api/v2"
 	"github.com/dexidp/dex/pkg/featureflags"
+	"github.com/dexidp/dex/server/connectors"
 	"github.com/dexidp/dex/storage"
 )
 
@@ -114,16 +115,23 @@ func (d dexAPI) DeleteUserIdentity(ctx context.Context, req *api.DeleteUserIdent
 		return nil, fmt.Errorf("delete user identity: %v", err)
 	}
 
+	// Passwords belong to the local connector. An identity from any other
+	// connector may share the email without owning the password.
+	var passwordEmail string
+	if req.ConnectorId == connectors.LocalConnector {
+		passwordEmail = identity.Claims.Email
+	}
+
 	// The cascade spans several stores and dex has no transaction across them, so
 	// the one step that fails for a predictable reason is checked before anything
 	// is destroyed. A password served from the config file cannot be deleted
 	// through the API; discovering that at the password step would leave the user
 	// signed out everywhere, their tokens revoked, and their account still there,
 	// with no way to finish from here.
-	if email := identity.Claims.Email; email != "" {
-		if ro, ok := d.s.(readOnlyPasswords); ok && ro.IsStaticPassword(email) {
+	if passwordEmail != "" {
+		if ro, ok := d.s.(readOnlyPasswords); ok && ro.IsStaticPassword(passwordEmail) {
 			return nil, fmt.Errorf("purge user identity: the password for %q comes from dex's configuration file "+
-				"and cannot be deleted through the API; remove the user from the config file first. Nothing was deleted", email)
+				"and cannot be deleted through the API; remove the user from the config file first. Nothing was deleted", passwordEmail)
 		}
 	}
 
@@ -149,10 +157,9 @@ func (d dexAPI) DeleteUserIdentity(ctx context.Context, req *api.DeleteUserIdent
 		return nil, fmt.Errorf("purge offline sessions: %v", err)
 	}
 
-	// Cascade: delete the password record (keyed by email, may not exist for
-	// non-password connectors).
-	if email := identity.Claims.Email; email != "" {
-		if err := d.s.DeletePassword(ctx, email); err != nil && !errors.Is(err, storage.ErrNotFound) {
+	// Cascade: delete the password record (keyed by email).
+	if passwordEmail != "" {
+		if err := d.s.DeletePassword(ctx, passwordEmail); err != nil && !errors.Is(err, storage.ErrNotFound) {
 			d.logger.Error("api: failed to delete password during identity purge", "err", err)
 			return nil, fmt.Errorf("purge password: %v", err)
 		}

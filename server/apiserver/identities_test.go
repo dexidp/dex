@@ -1,6 +1,7 @@
 package apiserver
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -78,7 +79,7 @@ func TestPurgeRefusesBeforeTouchingAnythingWhenThePasswordIsConfigBacked(t *test
 				CreatedAt: time.Now(), LastActivity: time.Now(),
 			}))
 
-			d := NewAPI(s, logger, "test", nil, nil, nil)
+			d := NewAPI(s, logger, "test", nil, nil, nil, nil)
 			_, err := d.DeleteUserIdentity(ctx, &api.DeleteUserIdentityReq{
 				UserId: userID, ConnectorId: connID,
 			})
@@ -104,6 +105,45 @@ func TestPurgeRefusesBeforeTouchingAnythingWhenThePasswordIsConfigBacked(t *test
 			// storage layer's own words.
 			require.Contains(t, message, "configuration file")
 			require.Contains(t, message, "Nothing was deleted")
+		})
+	}
+}
+
+// Passwords belong to the local connector, so purging an identity from another
+// connector must ignore a password that only shares its email.
+func TestPurgeLeavesTheLocalPasswordOfAnotherConnectorsIdentity(t *testing.T) {
+	t.Setenv("DEX_"+strings.ToUpper(featureflags.APISessionsIdentitiesCRUD.Name), "true")
+
+	const userID, connID, email = "u1", "github", "jane@example.com"
+	password := storage.Password{Email: email, UserID: "local-user", Hash: []byte("hash")}
+
+	for _, static := range []bool{true, false} {
+		t.Run(fmt.Sprintf("static=%t", static), func(t *testing.T) {
+			ctx := t.Context()
+			logger := newLogger(t)
+
+			var s storage.Storage = memory.New(logger)
+			if static {
+				s = storage.WithStaticPasswords(s, []storage.Password{password}, logger)
+			} else {
+				require.NoError(t, s.CreatePassword(ctx, password))
+			}
+			require.NoError(t, s.CreateUserIdentity(ctx, storage.UserIdentity{
+				UserID: userID, ConnectorID: connID,
+				Claims:    storage.Claims{UserID: userID, Email: email},
+				CreatedAt: time.Now(), LastLogin: time.Now(),
+			}))
+
+			d := NewAPI(s, logger, "test", nil, nil, nil, nil)
+			_, err := d.DeleteUserIdentity(ctx, &api.DeleteUserIdentityReq{
+				UserId: userID, ConnectorId: connID,
+			})
+			require.NoError(t, err)
+
+			_, err = s.GetUserIdentity(ctx, userID, connID)
+			require.ErrorIs(t, err, storage.ErrNotFound)
+			_, err = s.GetPassword(ctx, email)
+			require.NoError(t, err, "the purge deleted the local user's password")
 		})
 	}
 }
