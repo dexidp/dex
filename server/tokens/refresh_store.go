@@ -93,14 +93,9 @@ func (rt *RefreshStore) Create(ctx context.Context, auth Authorization) (string,
 			return "", fmt.Errorf("create offline session: %w", err)
 		}
 	default:
-		// Replace any existing refresh token for this client.
-		if oldRef, ok := session.Refresh[tokenRef.ClientID]; ok {
-			if err := rt.storage.DeleteRefresh(ctx, oldRef.ID); err != nil && err != storage.ErrNotFound {
-				rollback()
-				return "", fmt.Errorf("delete previous refresh token: %w", err)
-			}
-		}
+		var replaced *storage.RefreshTokenRef
 		if err := rt.storage.UpdateOfflineSessions(ctx, session.UserID, session.ConnID, func(old storage.OfflineSessions) (storage.OfflineSessions, error) {
+			replaced = old.Refresh[tokenRef.ClientID]
 			old.Refresh[tokenRef.ClientID] = &tokenRef
 			if len(auth.ConnectorData) > 0 {
 				old.ConnectorData = auth.ConnectorData
@@ -109,6 +104,12 @@ func (rt *RefreshStore) Create(ctx context.Context, auth Authorization) (string,
 		}); err != nil {
 			rollback()
 			return "", fmt.Errorf("update offline session: %w", err)
+		}
+
+		if replaced != nil {
+			if err := rt.storage.DeleteRefresh(ctx, replaced.ID); err != nil && !errors.Is(err, storage.ErrNotFound) {
+				rt.logger.ErrorContext(ctx, "failed to delete the replaced refresh token", "err", err)
+			}
 		}
 	}
 
