@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"net"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -205,6 +207,9 @@ type Client struct {
 	// participate: it simply will not be told, and its own session outlives dex's.
 	BackchannelLogoutURI string `json:"backchannelLogoutURI"`
 
+	// InitiateLoginURI is where the client starts a login that a SAML provider asked for (OIDC Core 1.0 Section 4).
+	InitiateLoginURI string `json:"initiateLoginURI"`
+
 	// RefreshTokenLifetime says whether this client's refresh tokens outlive the
 	// session that issued them. See the constants below; empty means Standalone.
 	RefreshTokenLifetime string `json:"refreshTokenLifetime"`
@@ -273,6 +278,26 @@ func ValidateRefreshTokenLifetime(lifetime string) error {
 		return fmt.Errorf("invalid refresh token lifetime %q: want %q or %q",
 			lifetime, RefreshTokenLifetimeStandalone, RefreshTokenLifetimeSession)
 	}
+}
+
+// ValidateInitiateLoginURI requires https, as OIDC Dynamic Client Registration 1.0 does, except on a loopback host.
+func ValidateInitiateLoginURI(uri string) error {
+	if uri == "" {
+		return nil
+	}
+	u, err := url.Parse(uri)
+	if err == nil {
+		_, err = url.ParseQuery(u.RawQuery)
+	}
+	if err != nil {
+		return fmt.Errorf("invalid initiate login URI: %w", err)
+	}
+	host := u.Hostname()
+	loopback := host == "localhost" || net.ParseIP(host).IsLoopback()
+	if host == "" || u.User != nil || strings.Contains(uri, "#") || (u.Scheme != "https" && (u.Scheme != "http" || !loopback)) {
+		return fmt.Errorf("invalid initiate login URI %q: want an absolute https URI without user info and fragment, or http for a loopback host", uri)
+	}
+	return nil
 }
 
 // RefreshBoundToSession reports whether this client's refresh tokens end with the
