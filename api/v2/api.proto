@@ -26,6 +26,7 @@ message Client {
   // Whether this client's refresh tokens outlive the browser session that
   // issued them: "standalone" (the default) or "session".
   string refresh_token_lifetime = 12;
+  repeated string grant_types = 13;
 }
 
 // ClientInfo represents an OAuth2 client without sensitive information.
@@ -41,6 +42,7 @@ message ClientInfo {
   string backchannel_logout_uri = 9;
   repeated string post_logout_redirect_uris = 10;
   string refresh_token_lifetime = 11;
+  repeated string grant_types = 12;
 }
 
 // GetClientReq is a request to retrieve client details.
@@ -76,6 +78,12 @@ message DeleteClientResp {
   bool not_found = 1;
 }
 
+// StringList wraps a list of strings to distinguish between
+// "not specified" (no update) and "empty list" (cleared).
+message StringList {
+  repeated string values = 1;
+}
+
 // UpdateClientReq is a request to update an existing client.
 message UpdateClientReq {
     string id = 1;
@@ -94,6 +102,23 @@ message UpdateClientReq {
     // to be tellable apart from "leave it alone" to put a client back on the
     // default lifetime.
     optional string refresh_token_lifetime = 10;
+    // The new_* fields give the repeated fields above explicit presence,
+    // which proto3 repeated fields lack: an empty list is not encoded on
+    // the wire, so they cannot tell "clear the list" apart from "leave it
+    // unchanged". When a new_* field is set it is applied exactly as given
+    // (including an empty list) and the matching field above is ignored.
+    // When it is not set the field above applies as before.
+    StringList new_redirect_uris = 11;
+    StringList new_trusted_peers = 12;
+    StringList new_allowed_connectors = 13;
+    StringList new_sso_shared_with = 14;
+    StringList new_post_logout_redirect_uris = 15;
+    // Optional for the same reason as backchannel_logout_uri: an empty
+    // value has to be tellable apart from "leave it alone" to remove the
+    // client's logo URL.
+    optional string new_logo_url = 16;
+    // Absent preserves the restriction; an empty list clears it.
+    GrantTypes grant_types = 17;
 }
 
 // UpdateClientResp returns the response from updating a client.
@@ -164,6 +189,18 @@ message ListPasswordResp {
   repeated Password passwords = 1;
 }
 
+// GetPasswordReq is a request to retrieve a password by email.
+message GetPasswordReq {
+  // The email used to look up the password.
+  string email = 1;
+}
+
+// GetPasswordResp returns the password.
+message GetPasswordResp {
+  Password password = 1;
+  bool not_found = 2;
+}
+
 // Connector is a strategy used by Dex for authenticating a user against another identity provider
 message Connector {
   string id = 1;
@@ -171,6 +208,34 @@ message Connector {
   string name = 3;
   bytes config = 4;
   repeated string grant_types = 5;
+  // Per-connector expiry overrides. Each field must be at least as strict
+  // as the corresponding global value or the write will be rejected.
+  ConnectorExpiry expiry = 6;
+}
+
+// ConnectorExpiry holds per-connector overrides for token lifetimes.
+// Duration strings use the same format as the top-level expiry config
+// ("5m", "24h"). Empty strings mean "inherit the global value".
+message ConnectorExpiry {
+  string id_tokens = 1;
+  ConnectorRefreshExpiry refresh_tokens = 2;
+}
+
+// ConnectorRefreshExpiry holds per-connector refresh-token policy overrides.
+message ConnectorRefreshExpiry {
+  // Absent means "inherit"; present (true/false) overrides the global value.
+  optional bool disable_rotation = 1;
+  string reuse_interval = 2;
+  string absolute_lifetime = 3;
+  string valid_if_not_used_for = 4;
+}
+
+// ConnectorExpiryUpdate distinguishes "leave the override alone" from
+// "change it". If not set, the existing override is left in place; if set
+// without a value, the override is cleared; if set with a value, that
+// override is installed.
+message ConnectorExpiryUpdate {
+  ConnectorExpiry value = 1;
 }
 
 // CreateConnectorReq is a request to make a connector.
@@ -200,6 +265,9 @@ message UpdateConnectorReq {
   // An empty grant_types list means unrestricted (all grant types allowed).
   // If not set (null), grant types are not modified.
   GrantTypes new_grant_types = 5;
+  // If set, updates the connector's expiry overrides. If unset, the
+  // existing expiry is left untouched.
+  ConnectorExpiryUpdate new_expiry = 6;
 }
 
 // UpdateConnectorResp returns the response from modifying an existing connector.
@@ -554,6 +622,8 @@ service Dex {
   rpc DeletePassword(DeletePasswordReq) returns (DeletePasswordResp) {};
   // ListPassword lists all password entries.
   rpc ListPasswords(ListPasswordReq) returns (ListPasswordResp) {};
+  // GetPassword returns a password entry by email.
+  rpc GetPassword(GetPasswordReq) returns (GetPasswordResp) {};
   // CreateConnector creates a connector.
   rpc CreateConnector(CreateConnectorReq) returns (CreateConnectorResp) {};
   // UpdateConnector modifies existing connector.

@@ -10,6 +10,7 @@ import (
 
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
+	"github.com/dexidp/dex/storage"
 	"github.com/dexidp/dex/storage/ent/db/refreshtoken"
 )
 
@@ -119,6 +120,12 @@ func (_c *RefreshTokenCreate) SetNillableObsoleteToken(v *string) *RefreshTokenC
 	if v != nil {
 		_c.SetObsoleteToken(*v)
 	}
+	return _c
+}
+
+// SetRotation sets the "rotation" field.
+func (_c *RefreshTokenCreate) SetRotation(v *storage.RefreshRotation) *RefreshTokenCreate {
+	_c.mutation.SetRotation(v)
 	return _c
 }
 
@@ -357,6 +364,10 @@ func (_c *RefreshTokenCreate) createSpec() (*RefreshToken, *sqlgraph.CreateSpec)
 	if value, ok := _c.mutation.ObsoleteToken(); ok {
 		_spec.SetField(refreshtoken.FieldObsoleteToken, field.TypeString, value)
 		_node.ObsoleteToken = value
+	}
+	if value, ok := _c.mutation.Rotation(); ok {
+		_spec.SetField(refreshtoken.FieldRotation, field.TypeJSON, value)
+		_node.Rotation = value
 	}
 	if value, ok := _c.mutation.CreatedAt(); ok {
 		_spec.SetField(refreshtoken.FieldCreatedAt, field.TypeTime, value)

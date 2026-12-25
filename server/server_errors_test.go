@@ -205,7 +205,7 @@ func TestDeviceCallbackMethodError(t *testing.T) {
 	bodyStr := string(body)
 
 	// Should not expose the method name in error
-	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	require.Equal(t, http.StatusMethodNotAllowed, resp.StatusCode)
 	require.NotContains(t, bodyStr, "PUT")
 	require.NotContains(t, bodyStr, "method not implemented")
 }

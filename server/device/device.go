@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/dexidp/dex/server/connectors"
 	"github.com/dexidp/dex/server/grants"
@@ -56,10 +57,10 @@ type Handler struct {
 
 // Mount registers the device authorization routes.
 func (h *Handler) Mount(m router.Mux) {
-	m.HandleFunc("/device", h.handleDeviceExchange)
-	m.HandleFunc("/device/auth/verify_code", h.verifyUserCode)
-	m.HandleFunc("/device/code", h.handleDeviceCode)
-	m.HandleFunc(oauth2.DeviceCallbackURI, h.handleDeviceCallback)
+	m.HandleFunc("/device", h.handleDeviceExchange, http.MethodGet, http.MethodHead)
+	m.HandleFunc("/device/auth/verify_code", h.verifyUserCode, http.MethodPost)
+	m.HandleFunc("/device/code", h.handleDeviceCode, http.MethodPost)
+	m.HandleFunc(oauth2.DeviceCallbackURI, h.handleDeviceCallback, http.MethodGet)
 }
 
 // deviceFlowError is a failed step in the flow. A non-empty OAuth2 code makes the
@@ -100,11 +101,6 @@ func (h *Handler) getDeviceVerificationURI() string {
 
 // handleDeviceExchange serves the /device user-code entry page.
 func (h *Handler) handleDeviceExchange(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.renderError(r, w, http.StatusBadRequest, "Requested resource does not exist.")
-		return
-	}
-
 	// If "user_code" is set, pre-populate the user code field. If "invalid" is
 	// set, show a message that the code was invalid or expired.
 	userCode := r.URL.Query().Get("user_code")
@@ -220,12 +216,6 @@ func (h *Handler) createDeviceAuthorization(ctx context.Context, req deviceCodeR
 }
 
 func (h *Handler) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		h.renderError(r, w, http.StatusBadRequest, "Invalid device code request type")
-		h.writeError(w, oauth2.InvalidRequest, "", http.StatusBadRequest)
-		return
-	}
-
 	req, ferr := h.parseDeviceCodeRequest(r)
 	if ferr != nil {
 		h.writeFlowError(r, w, ferr)
@@ -233,8 +223,14 @@ func (h *Handler) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Issue a code only to a client that can complete the flow.
-	if _, oerr := grants.AuthenticateClient(r.Context(), h.Storage, h.Logger, req.clientID, req.clientSecret); oerr != nil {
+	client, oerr := grants.AuthenticateClient(r.Context(), h.Storage, h.Logger, req.clientID, req.clientSecret)
+	if oerr != nil {
+		grants.SetClientChallenge(w, r, oerr)
 		h.writeFlowError(r, w, oauth2FlowError(oerr))
+		return
+	}
+	if !client.AllowsGrantType(oauth2.GrantTypeDeviceCode) {
+		h.writeFlowError(r, w, &deviceFlowError{status: http.StatusBadRequest, code: oauth2.UnauthorizedClient, message: "Grant type is not allowed for this client."})
 		return
 	}
 
@@ -255,11 +251,24 @@ func writeDeviceCodeResponse(w http.ResponseWriter, resp *DeviceCodeResponse) {
 	json.NewEncoder(w).Encode(resp)
 }
 
-func (h *Handler) verifyUserCode(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		h.renderError(r, w, http.StatusBadRequest, "Requested resource does not exist.")
-		return
+// normalizeUserCode turns what the user typed into the stored "XXXX-XXXX" form.
+// User codes are case-insensitive, and RFC 8628 §6.1 asks the server to ignore
+// the separator and whitespace, so "bcdf ghjk" and "BCDFGHJK" both match
+// "BCDF-GHJK".
+func normalizeUserCode(userCode string) string {
+	code := []rune(strings.Map(func(r rune) rune {
+		if r == '-' || unicode.IsSpace(r) {
+			return -1
+		}
+		return unicode.ToUpper(r)
+	}, userCode))
+	if len(code) != 8 {
+		return strings.ToUpper(userCode)
 	}
+	return string(code[:4]) + "-" + string(code[4:])
+}
+
+func (h *Handler) verifyUserCode(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	if err := r.ParseForm(); err != nil {
@@ -273,7 +282,7 @@ func (h *Handler) verifyUserCode(w http.ResponseWriter, r *http.Request) {
 		h.renderError(r, w, http.StatusBadRequest, "No user code received")
 		return
 	}
-	userCode = strings.ToUpper(userCode)
+	userCode = normalizeUserCode(userCode)
 
 	// Find the user code among the outstanding requests.
 	deviceRequest, err := h.Storage.GetDeviceRequest(ctx, userCode)
@@ -309,12 +318,6 @@ func (h *Handler) verifyUserCode(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleDeviceCallback(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.Logger.ErrorContext(r.Context(), "unsupported method in device callback", "method", r.Method)
-		h.renderError(r, w, http.StatusBadRequest, "Method not allowed.")
-		return
-	}
-
 	clientName, ferr := h.completeDeviceAuthorization(w, r)
 	if ferr != nil {
 		h.writeFlowError(r, w, ferr)
@@ -334,19 +337,21 @@ func (h *Handler) handleDeviceCallback(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) completeDeviceAuthorization(w http.ResponseWriter, r *http.Request) (string, *deviceFlowError) {
 	ctx := r.Context()
 
-	userCode := r.FormValue("state")
-	code := r.FormValue("code")
-	if userCode == "" || code == "" {
-		return "", &deviceFlowError{status: http.StatusBadRequest, message: "Request was missing parameters"}
-	}
-
-	// Authorization redirect callback from the OAuth2 auth flow.
+	// Authorization redirect callback from the OAuth2 auth flow. An error
+	// response carries no "code" (RFC 6749 section 4.1.2.1), so it is handled
+	// before the parameters of a successful response are required.
 	if errMsg := r.FormValue("error"); errMsg != "" {
 		// Log the error details but don't expose them to the user.
 		h.Logger.ErrorContext(ctx, "OAuth2 authorization error",
 			"error", errMsg,
 			"error_description", r.FormValue("error_description"))
 		return "", &deviceFlowError{status: http.StatusBadRequest, message: "Authorization failed. Please try again."}
+	}
+
+	userCode := r.FormValue("state")
+	code := r.FormValue("code")
+	if userCode == "" || code == "" {
+		return "", &deviceFlowError{status: http.StatusBadRequest, message: "Request was missing parameters"}
 	}
 
 	authCode, err := h.Storage.GetAuthCode(ctx, code)
@@ -389,6 +394,9 @@ func (h *Handler) completeDeviceAuthorization(w http.ResponseWriter, r *http.Req
 	client, oerr := grants.AuthenticateClient(ctx, h.Storage, h.Logger, deviceReq.ClientID, deviceReq.ClientSecret)
 	if oerr != nil {
 		return "", oauth2FlowError(oerr)
+	}
+	if !client.AllowsGrantType(oauth2.GrantTypeDeviceCode) {
+		return "", &deviceFlowError{status: http.StatusBadRequest, code: oauth2.UnauthorizedClient, message: "Grant type is not allowed for this client."}
 	}
 
 	// ExchangeAuthCode consumes the code (its atomic single-use gate) and returns

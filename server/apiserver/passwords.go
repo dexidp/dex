@@ -153,6 +153,30 @@ func (d dexAPI) ListPasswords(ctx context.Context, req *api.ListPasswordReq) (*a
 	}, nil
 }
 
+func (d dexAPI) GetPassword(ctx context.Context, req *api.GetPasswordReq) (*api.GetPasswordResp, error) {
+	if req.Email == "" {
+		return nil, errors.New("no email supplied")
+	}
+
+	password, err := d.s.GetPassword(ctx, req.Email)
+	if err != nil {
+		if err == storage.ErrNotFound {
+			return &api.GetPasswordResp{NotFound: true}, nil
+		}
+		d.logger.Error("failed to get password", "err", err)
+		return nil, fmt.Errorf("get password: %v", err)
+	}
+
+	return &api.GetPasswordResp{
+		Password: &api.Password{
+			Email:    password.Email,
+			Username: password.Username,
+			UserId:   password.UserID,
+			Groups:   password.Groups,
+		},
+	}, nil
+}
+
 func (d dexAPI) VerifyPassword(ctx context.Context, req *api.VerifyPasswordReq) (*api.VerifyPasswordResp, error) {
 	if req.Email == "" {
 		return nil, errors.New("no email supplied")
