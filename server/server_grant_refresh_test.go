@@ -383,6 +383,40 @@ func (failingUpdateStorage) UpdateRefreshToken(context.Context, string, func(sto
 	return errors.New("storage unavailable")
 }
 
+// A retry too late to join an ongoing refresh still presents a valid token.
+// Returning invalid_grant would tell the client to sign in again.
+func TestRefreshInProgressOutsideReuseWindow(t *testing.T) {
+	for _, window := range []time.Duration{0, 3 * time.Second} {
+		t.Run(window.String(), func(t *testing.T) {
+			now := time.Now()
+			clock := func() time.Time { return now }
+			httpServer, s := newTestServer(t, func(c *Config) {
+				c.Now = clock
+				c.RefreshTokenPolicy = tokens.NewRefreshStrategy(true, 0, 0, window, clock)
+			})
+			defer httpServer.Close()
+			mockRefreshTokenTestStorage(t, s.storage, false)
+
+			// The first request is still waiting for the provider.
+			require.NoError(t, s.storage.UpdateRefreshToken(t.Context(), "test", func(r storage.RefreshToken) (storage.RefreshToken, error) {
+				r.Rotation = &storage.RefreshRotation{ID: "first", StartedAt: now.Add(-4 * time.Second)}
+				return r, nil
+			}))
+			before, err := s.storage.GetRefresh(t.Context(), "test")
+			require.NoError(t, err)
+			raw, err := internal.Marshal(&internal.RefreshToken{RefreshId: before.ID, Token: before.Token})
+			require.NoError(t, err)
+
+			rr := doRefreshGrant(t, s, raw, time.Second)
+			require.Equal(t, http.StatusInternalServerError, rr.Code)
+			require.JSONEq(t, `{"error":"server_error"}`, rr.Body.String())
+			after, err := s.storage.GetRefresh(t.Context(), "test")
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+		})
+	}
+}
+
 // TestRefreshUpstreamRejection verifies that an upstream refusing the refresh
 // with invalid_grant is passed on to the client as invalid_grant and logged at
 // info, while any other failure stays a server error logged at error.
