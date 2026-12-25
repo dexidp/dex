@@ -776,17 +776,17 @@ func applyConfigOverrides(options serveOptions, config *Config) {
 		config.OAuth2.GrantTypes = []string{
 			"authorization_code",
 			"implicit",
-			"password",
 			"refresh_token",
 			"urn:ietf:params:oauth:grant-type:device_code",
 			"urn:ietf:params:oauth:grant-type:token-exchange",
 		}
+		// Only listing the password grant in the config opens it to every connector, see
+		// featureflags.PasswordGrantAllConnectors.
+		if config.OAuth2.PasswordConnector != "" {
+			config.OAuth2.GrantTypes = append(config.OAuth2.GrantTypes, "password")
+		}
 		if featureflags.ClientCredentialGrantEnabledByDefault.Enabled() {
 			config.OAuth2.GrantTypes = append(config.OAuth2.GrantTypes, "client_credentials")
-		}
-		// The default list must not open the password grant to all connectors.
-		if featureflags.PasswordGrantAllConnectors.Enabled() && config.OAuth2.PasswordConnector == "" {
-			config.OAuth2.GrantTypes = slices.DeleteFunc(config.OAuth2.GrantTypes, func(grant string) bool { return grant == "password" })
 		}
 	}
 }

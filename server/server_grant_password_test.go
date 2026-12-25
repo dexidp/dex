@@ -309,122 +309,95 @@ func TestHandlePasswordAllowedConnectors(t *testing.T) {
 	}
 }
 
-func TestHandlePasswordConnectorID(t *testing.T) {
+func TestHandlePasswordAllConnectors(t *testing.T) {
+	const flag = "DEX_PASSWORD_GRANT_ALL_CONNECTORS"
+
 	tests := []struct {
 		name              string
 		flag              bool
 		passwordConnector string
+		allowedGrantTypes []string
 		connectorID       string
-		grantTypes        []string // of the "other" connector
-		username          string
-		password          string
-		wantCode          int
+		connectorGrants   []string
 		wantConnector     string
+		wantErr           string
 	}{
 		{
-			name:              "flag off, connector_id is ignored",
-			passwordConnector: "test",
+			name:              "flag disabled",
+			allowedGrantTypes: []string{"password"},
 			connectorID:       "other",
-			username:          "test",
-			password:          "test",
-			wantCode:          http.StatusOK,
-			wantConnector:     "test",
+			wantErr:           "unsupported_grant_type",
 		},
 		{
-			name:        "flag off, no password connector",
-			connectorID: "other",
-			username:    "foo",
-			password:    "bar",
-			wantCode:    http.StatusBadRequest,
-		},
-		{
-			name:              "password connector by default",
-			flag:              true,
-			passwordConnector: "test",
-			username:          "test",
-			password:          "test",
-			wantCode:          http.StatusOK,
-			wantConnector:     "test",
-		},
-		{
-			name:              "password connector by name",
-			flag:              true,
-			passwordConnector: "test",
-			connectorID:       "test",
-			username:          "test",
-			password:          "test",
-			wantCode:          http.StatusOK,
-			wantConnector:     "test",
-		},
-		{
-			name:              "password connector closes the others",
-			flag:              true,
-			passwordConnector: "test",
-			connectorID:       "other",
-			grantTypes:        []string{"password"},
-			username:          "foo",
-			password:          "bar",
-			wantCode:          http.StatusBadRequest,
-		},
-		{
-			name:          "all connectors",
-			flag:          true,
-			connectorID:   "other",
-			username:      "foo",
-			password:      "bar",
-			wantCode:      http.StatusOK,
-			wantConnector: "other",
-		},
-		{
-			name:        "all connectors, one without the password grant",
+			name:        "grant not listed",
 			flag:        true,
 			connectorID: "other",
-			grantTypes:  []string{"authorization_code"},
-			username:    "foo",
-			password:    "bar",
-			wantCode:    http.StatusBadRequest,
+			wantErr:     "unsupported_grant_type",
 		},
 		{
-			name:     "all connectors, no connector_id",
-			flag:     true,
-			username: "foo",
-			password: "bar",
-			wantCode: http.StatusBadRequest,
+			name:              "connector without grant types",
+			flag:              true,
+			allowedGrantTypes: []string{"password"},
+			connectorID:       "other",
+			wantConnector:     "other",
 		},
 		{
-			name:        "all connectors, unknown connector",
-			flag:        true,
-			connectorID: "missing",
-			username:    "foo",
-			password:    "bar",
-			wantCode:    http.StatusBadRequest,
+			name:              "connector that lists the grant",
+			flag:              true,
+			allowedGrantTypes: []string{"password"},
+			connectorID:       "other",
+			connectorGrants:   []string{"password"},
+			wantConnector:     "other",
+		},
+		{
+			name:              "connector with other grant types",
+			flag:              true,
+			allowedGrantTypes: []string{"password"},
+			connectorID:       "other",
+			connectorGrants:   []string{"authorization_code"},
+			wantErr:           "Requested connector does not support this grant type.",
+		},
+		{
+			name:              "missing connector_id",
+			flag:              true,
+			allowedGrantTypes: []string{"password"},
+			wantErr:           "Missing connector_id.",
+		},
+		{
+			name:              "configured connector stays the only one",
+			flag:              true,
+			passwordConnector: "test",
+			allowedGrantTypes: []string{"password"},
+			connectorID:       "other",
+			wantConnector:     "test",
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("DEX_PASSWORD_GRANT_ALL_CONNECTORS", strconv.FormatBool(tc.flag))
+			t.Setenv(flag, strconv.FormatBool(tc.flag))
 			httpServer, s := newTestServer(t, func(c *Config) {
 				c.PasswordConnector = tc.passwordConnector
-				c.AllowedGrantTypes = []string{"password"}
+				c.AllowedGrantTypes = tc.allowedGrantTypes
 				c.Now = time.Now
 			})
 			defer httpServer.Close()
 
+			// Both connectors accept the same credentials.
 			mockConnectorDataTestStorage(t, s.storage)
 			require.NoError(t, s.storage.CreateConnector(t.Context(), storage.Connector{
 				ID:              "other",
 				Type:            "mockPassword",
 				Name:            "Other",
 				ResourceVersion: "1",
-				Config:          []byte(`{"username": "foo", "password": "bar"}`),
-				GrantTypes:      tc.grantTypes,
+				Config:          []byte(`{"username": "test", "password": "test"}`),
+				GrantTypes:      tc.connectorGrants,
 			}))
 
 			v := url.Values{}
 			v.Set("scope", "openid federated:id")
 			v.Set("grant_type", "password")
-			v.Set("username", tc.username)
-			v.Set("password", tc.password)
+			v.Set("username", "test")
+			v.Set("password", "test")
 			if tc.connectorID != "" {
 				v.Set("connector_id", tc.connectorID)
 			}
@@ -434,11 +407,12 @@ func TestHandlePasswordConnectorID(t *testing.T) {
 
 			rr := httptest.NewRecorder()
 			s.ServeHTTP(rr, req)
-			require.Equal(t, tc.wantCode, rr.Code, rr.Body.String())
-
-			if tc.wantConnector == "" {
+			if tc.wantErr != "" {
+				require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+				require.Contains(t, rr.Body.String(), tc.wantErr)
 				return
 			}
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 
 			var resp struct {
 				IDToken string `json:"id_token"`

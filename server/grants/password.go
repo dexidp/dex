@@ -1,7 +1,6 @@
 package grants
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,7 +9,6 @@ import (
 	"time"
 
 	"github.com/dexidp/dex/connector"
-	"github.com/dexidp/dex/pkg/featureflags"
 	"github.com/dexidp/dex/server/connectors"
 	"github.com/dexidp/dex/server/oauth2"
 	"github.com/dexidp/dex/server/tokens"
@@ -55,20 +53,23 @@ func (g *password) ScopePolicy() ScopePolicy {
 }
 
 // ConnectorID is the connector the password grant is configured to use. Without
-// one the grant is open to all connectors, and the request names it in the
-// connector_id parameter (a Dex extension).
+// one, the request names it in the connector_id parameter (a Dex extension).
 func (g *password) ConnectorID(ctx context.Context, req *Request, client storage.Client) (string, *oauth2.Error) {
-	if g.connectorID == "" && req.ConnectorID == "" {
-		return "", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Missing required parameter connector_id.", Status: http.StatusBadRequest}
+	if g.connectorID != "" {
+		return g.connectorID, nil
 	}
-	if featureflags.PasswordGrantAllConnectors.Enabled() && g.connectorID != "" && req.ConnectorID != "" && req.ConnectorID != g.connectorID {
-		return "", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Requested connector does not support this grant type.", Status: http.StatusBadRequest}
+	if req.ConnectorID == "" {
+		return "", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Missing connector_id.", Status: http.StatusBadRequest}
 	}
-	return cmp.Or(g.connectorID, req.ConnectorID), nil
+	return req.ConnectorID, nil
 }
 
 func (g *password) Authorize(ctx context.Context, req *Request, client storage.Client, conn connectors.Connector) (Responder, error) {
-	connectorID := cmp.Or(g.connectorID, req.ConnectorID)
+	connectorID, oerr := g.ConnectorID(ctx, req, client)
+	if oerr != nil {
+		return nil, oerr
+	}
+
 	passwordConnector, ok := conn.Connector.(connector.PasswordConnector)
 	if !ok {
 		return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Requested password connector does not correct type.", Status: http.StatusBadRequest}

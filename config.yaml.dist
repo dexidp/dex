@@ -133,10 +133,12 @@ web:
 #   # from application to upstream provider such as the Google login page
 #   alwaysShowLoginScreen: false
 #
-#   # Uncomment to use a specific connector for password grants
+#   # Uncomment to use a specific connector for password grants.
+#   # To allow this grant for every connector that checks passwords, list "password" in
+#   # grantTypes, don't set passwordConnector and enable the
+#   # DEX_PASSWORD_GRANT_ALL_CONNECTORS=true feature flag. Clients then must send connector_id.
+#   # The password grant skips MFA.
 #   passwordConnector: local
-#   # To open password grants to all connectors instead, leave passwordConnector out, list "password" in
-#   # grantTypes and set DEX_PASSWORD_GRANT_ALL_CONNECTORS=true. Requests must then send connector_id.
 #
 #   # PKCE (Proof Key for Code Exchange) configuration
 #   pkce:
