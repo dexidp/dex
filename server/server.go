@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -100,7 +99,7 @@ func newServer(ctx context.Context, c Config) (*Server, error) {
 
 	s := &Server{
 		issuerURL: rc.issuerURL,
-		storage:   newKeyCacher(c.Storage, rc.now),
+		storage:   c.Storage,
 		templates: rc.templates,
 		logger:    c.Logger,
 	}
@@ -394,38 +393,6 @@ func (s *Server) mount(routes router.Mux, c Config, rc resolvedConfig) {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
-}
-
-// newKeyCacher returns a storage which caches keys so long as the next
-func newKeyCacher(s storage.Storage, now func() time.Time) storage.Storage {
-	if now == nil {
-		now = time.Now
-	}
-	return &keyCacher{Storage: s, now: now}
-}
-
-type keyCacher struct {
-	storage.Storage
-
-	now  func() time.Time
-	keys atomic.Value // Always holds nil or type *storage.Keys.
-}
-
-func (k *keyCacher) GetKeys(ctx context.Context) (storage.Keys, error) {
-	keys, ok := k.keys.Load().(*storage.Keys)
-	if ok && keys != nil && k.now().Before(keys.NextRotation) {
-		return *keys, nil
-	}
-
-	storageKeys, err := k.Storage.GetKeys(ctx)
-	if err != nil {
-		return storageKeys, err
-	}
-
-	if k.now().Before(storageKeys.NextRotation) {
-		k.keys.Store(&storageKeys)
-	}
-	return storageKeys, nil
 }
 
 // renderError renders a user-facing error page for the non-flow endpoints the
