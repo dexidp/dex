@@ -561,6 +561,9 @@ func (c *oidcConnector) Refresh(ctx context.Context, s connector.Scopes, identit
 		RefreshToken: string(cd.RefreshToken),
 		Expiry:       time.Now().Add(-time.Hour),
 	}
+	if err := connector.CheckRefreshable(t); err != nil {
+		return identity, fmt.Errorf("oidc: %w", err)
+	}
 	token, err := c.oauth2Config.TokenSource(ctx, t).Token()
 	if err != nil {
 		return identity, fmt.Errorf("oidc: failed to get refresh token: %w", err)

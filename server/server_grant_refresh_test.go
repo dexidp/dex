@@ -453,6 +453,12 @@ func TestRefreshUpstreamRejection(t *testing.T) {
 			wantError:  "invalid_grant",
 		},
 		{
+			name:       "upstream issued no refresh token",
+			err:        fmt.Errorf("oidc: %w", connector.ErrNoRefreshToken),
+			wantStatus: http.StatusBadRequest,
+			wantError:  "invalid_grant",
+		},
+		{
 			name:       "upstream rejects the client",
 			err:        fmt.Errorf("oidc: failed to get refresh token: %w", &xoauth2.RetrieveError{ErrorCode: "invalid_client"}),
 			wantStatus: http.StatusInternalServerError,

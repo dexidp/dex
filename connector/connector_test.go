@@ -14,6 +14,26 @@ import (
 	"golang.org/x/oauth2"
 )
 
+func TestCheckRefreshable(t *testing.T) {
+	past, future := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	tests := []struct {
+		name  string
+		token oauth2.Token
+		want  error
+	}{
+		{"valid access token", oauth2.Token{AccessToken: "a", Expiry: future}, nil},
+		{"access token that never expires", oauth2.Token{AccessToken: "a"}, nil},
+		{"expired with a refresh token", oauth2.Token{AccessToken: "a", RefreshToken: "r", Expiry: past}, nil},
+		{"expired without a refresh token", oauth2.Token{AccessToken: "a", Expiry: past}, ErrNoRefreshToken},
+		{"empty", oauth2.Token{}, ErrNoRefreshToken},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.ErrorIs(t, CheckRefreshable(&tc.token), tc.want)
+		})
+	}
+}
+
 func TestCallbackError(t *testing.T) {
 	tests := []struct {
 		name string

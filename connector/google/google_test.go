@@ -586,6 +586,15 @@ func TestRefreshUpstreamRejection(t *testing.T) {
 	require.Equal(t, "invalid_grant", retrieveErr.ErrorCode)
 }
 
+// TestRefreshWithoutRefreshToken verifies that a refresh is refused with
+// connector.ErrNoRefreshToken when Google issued no refresh token at login.
+func TestRefreshWithoutRefreshToken(t *testing.T) {
+	conn := &googleConnector{oauth2Config: &oauth2.Config{}, logger: slog.New(slog.DiscardHandler)}
+
+	_, err := conn.Refresh(t.Context(), connector.Scopes{OfflineAccess: true}, connector.Identity{})
+	require.ErrorIs(t, err, connector.ErrNoRefreshToken)
+}
+
 func TestCreateIdentityNotInRequiredGroups(t *testing.T) {
 	ts := testSetup()
 	defer ts.Close()
