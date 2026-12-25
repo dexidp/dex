@@ -34,7 +34,7 @@ func (h *Handler) renderError(r *http.Request, w http.ResponseWriter, status int
 
 // Mount registers the consent endpoint.
 func (h *Handler) Mount(mux router.Mux) {
-	mux.HandleFunc("/approval", h.handleApproval, http.MethodGet, http.MethodPost)
+	mux.HandleFunc("/approval", h.handleApproval, http.MethodGet, http.MethodHead, http.MethodPost)
 }
 
 // buildApprovedURL builds the HMAC-protected URL that returns to the authorize

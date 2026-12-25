@@ -272,7 +272,7 @@ func (h *Handler) Mount(mux router.Mux) {
 	}
 	mux.HandleFunc("/mfa", h.handleMFA)
 	mux.HandleFunc("/mfa/totp", h.handleTOTP, http.MethodGet, http.MethodPost)
-	mux.HandleFunc("/mfa/webauthn", h.handleWebAuthn, http.MethodGet)
+	mux.HandleFunc("/mfa/webauthn", h.handleWebAuthn, http.MethodGet, http.MethodHead)
 	mux.HandleFunc("/mfa/webauthn/register/begin", h.handleWebAuthnRegisterBegin, http.MethodPost)
 	mux.HandleFunc("/mfa/webauthn/register/finish", h.handleWebAuthnRegisterFinish, http.MethodPost)
 	mux.HandleFunc("/mfa/webauthn/login/begin", h.handleWebAuthnLoginBegin, http.MethodPost)

@@ -16,6 +16,9 @@ import (
 // (path prefixing, per-route headers, CORS); handlers only name their routes and
 // the methods they accept. Other methods are answered with 405; a route mounted
 // without methods accepts all of them.
+//
+// A route that lists HEAD serves it with its GET handler, and net/http drops the
+// body. List HEAD only where GET changes nothing.
 type Mux interface {
 	// Handle mounts h at pattern.
 	Handle(pattern string, h http.Handler, methods ...string)
@@ -93,6 +96,11 @@ func (m mountMux) restrict(h http.Handler, methods []string) http.Handler {
 			w.Header().Set("Allow", allow)
 			m.c.MethodNotAllowed(w, r)
 			return
+		}
+		if r.Method == http.MethodHead {
+			get := *r
+			get.Method = http.MethodGet
+			r = &get
 		}
 		h.ServeHTTP(w, r)
 	})
