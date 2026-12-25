@@ -37,6 +37,8 @@ const (
 	FieldBackchannelLogoutURI = "backchannel_logout_uri"
 	// FieldRefreshTokenLifetime holds the string denoting the refresh_token_lifetime field in the database.
 	FieldRefreshTokenLifetime = "refresh_token_lifetime"
+	// FieldInitiateLoginURI holds the string denoting the initiate_login_uri field in the database.
+	FieldInitiateLoginURI = "initiate_login_uri"
 	// FieldClientCredentialsClaims holds the string denoting the client_credentials_claims field in the database.
 	FieldClientCredentialsClaims = "client_credentials_claims"
 	// Table holds the table name of the oauth2client in the database.
@@ -59,6 +61,7 @@ var Columns = []string{
 	FieldSSOSharedWith,
 	FieldBackchannelLogoutURI,
 	FieldRefreshTokenLifetime,
+	FieldInitiateLoginURI,
 	FieldClientCredentialsClaims,
 }
 
@@ -77,6 +80,8 @@ var (
 	DefaultBackchannelLogoutURI string
 	// DefaultRefreshTokenLifetime holds the default value on creation for the "refresh_token_lifetime" field.
 	DefaultRefreshTokenLifetime string
+	// DefaultInitiateLoginURI holds the default value on creation for the "initiate_login_uri" field.
+	DefaultInitiateLoginURI string
 	// IDValidator is a validator for the "id" field. It is called by the builders before save.
 	IDValidator func(string) error
 )
@@ -117,4 +122,9 @@ func ByBackchannelLogoutURI(opts ...sql.OrderTermOption) OrderOption {
 // ByRefreshTokenLifetime orders the results by the refresh_token_lifetime field.
 func ByRefreshTokenLifetime(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldRefreshTokenLifetime, opts...).ToFunc()
+}
+
+// ByInitiateLoginURI orders the results by the initiate_login_uri field.
+func ByInitiateLoginURI(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldInitiateLoginURI, opts...).ToFunc()
 }
