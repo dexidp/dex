@@ -50,6 +50,9 @@ func (d dexAPI) CreatePassword(ctx context.Context, req *api.CreatePasswordReq) 
 		if err == storage.ErrAlreadyExists {
 			return &api.CreatePasswordResp{AlreadyExists: true}, nil
 		}
+		if errors.Is(err, storage.ErrUserIDInUse) {
+			return nil, fmt.Errorf("user ID %q is already in use", req.Password.UserId)
+		}
 		d.logger.Error("failed to create password", "err", err)
 		return nil, fmt.Errorf("create password: %v", err)
 	}

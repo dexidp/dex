@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand"
 	"net/http"
 	"strings"
@@ -278,7 +279,125 @@ func (cli *client) CreateAuthCode(ctx context.Context, c storage.AuthCode) error
 }
 
 func (cli *client) CreatePassword(ctx context.Context, p storage.Password) error {
-	return cli.post(resourcePassword, cli.fromStoragePassword(p))
+	password := cli.fromStoragePassword(p)
+
+	// Claim the user ID with a placeholder. It has no hash and is hidden from
+	// reads, so nobody can log in with it if it's left behind.
+	placeholder := Password{TypeMeta: password.TypeMeta, ObjectMeta: password.ObjectMeta, Email: password.Email}
+	setUserIDClaim(&placeholder, p.UserID)
+
+	var claimed Password
+	err := cli.postInto(resourcePassword, placeholder, &claimed)
+	if errors.Is(err, storage.ErrAlreadyExists) {
+		var existing Password
+		if err := cli.get(resourcePassword, placeholder.ObjectMeta.Name, &existing); err != nil {
+			return err
+		}
+		if existing.Email != placeholder.Email || !isPasswordPlaceholder(existing) {
+			return storage.ErrAlreadyExists
+		}
+		// An earlier create stopped halfway. Take over its placeholder.
+		placeholder.ObjectMeta = existing.ObjectMeta
+		setUserIDClaim(&placeholder, p.UserID)
+		err = cli.putInto(resourcePassword, placeholder.ObjectMeta.Name, placeholder, &claimed)
+	}
+	if err != nil {
+		return err
+	}
+
+	return cli.confirmUserIDClaim(ctx, claimed, password)
+}
+
+// Kubernetes has no transactions across objects, so a password takes a user ID
+// in three steps:
+//
+//  1. Write the claim annotations to its own object, leaving the rest as it was.
+//  2. List the passwords and stop if another one uses or claims the user ID.
+//  3. Write the user ID and drop the claim, based on the resourceVersion from 1.
+//
+// Of two passwords claiming the same user ID, the later one always sees the
+// earlier one, so at most one gets to step 3. Until then the object keeps its
+// old user ID, so there is nothing to roll back when a step fails.
+//
+// A claim that was left behind can be dropped by anyone once it expires. That
+// changes the resourceVersion, so if its owner was only slow, step 3 conflicts.
+const (
+	userIDClaimAnnotation        = "dexidp.com/claimed-user-id"
+	userIDClaimExpiresAnnotation = "dexidp.com/claimed-user-id-expires"
+)
+
+var userIDClaimTimeout = 30 * time.Second
+
+func setUserIDClaim(p *Password, userID string) {
+	annotations := make(map[string]string, len(p.Annotations)+2)
+	maps.Copy(annotations, p.Annotations)
+	annotations[userIDClaimAnnotation] = userID
+	annotations[userIDClaimExpiresAnnotation] = time.Now().Add(userIDClaimTimeout).Format(time.RFC3339)
+	p.Annotations = annotations
+}
+
+func dropUserIDClaim(p *Password) {
+	annotations := maps.Clone(p.Annotations)
+	delete(annotations, userIDClaimAnnotation)
+	delete(annotations, userIDClaimExpiresAnnotation)
+	p.Annotations = annotations
+}
+
+// isPasswordPlaceholder reports whether p only holds a claim made by CreatePassword.
+func isPasswordPlaceholder(p Password) bool {
+	_, claims := p.Annotations[userIDClaimAnnotation]
+	return claims && len(p.Hash) == 0 && p.UserID == ""
+}
+
+// confirmUserIDClaim replaces claimed, which holds a claim on the user ID of
+// password, with password. If the user ID is taken, it releases the claim.
+func (cli *client) confirmUserIDClaim(ctx context.Context, claimed, password Password) error {
+	if err := cli.checkUserIDFree(password.UserID, password.Email); err != nil {
+		if rerr := cli.releaseUserIDClaim(claimed); rerr != nil {
+			cli.logger.WarnContext(ctx, "failed to release user ID claim, it will expire", "err", rerr)
+		}
+		return err
+	}
+	password.ObjectMeta = claimed.ObjectMeta
+	dropUserIDClaim(&password)
+	return cli.put(resourcePassword, password.ObjectMeta.Name, password)
+}
+
+// checkUserIDFree returns storage.ErrUserIDInUse if a password other than the
+// one with the given (lower case) email uses or claims userID.
+func (cli *client) checkUserIDFree(userID, email string) error {
+	var passwordList PasswordList
+	if err := cli.list(resourcePassword, &passwordList); err != nil {
+		return fmt.Errorf("failed to list passwords: %v", err)
+	}
+	for _, p := range passwordList.Passwords {
+		if p.Email == email {
+			continue
+		}
+		if p.UserID == userID && !isPasswordPlaceholder(p) {
+			return storage.ErrUserIDInUse
+		}
+		if claim, ok := p.Annotations[userIDClaimAnnotation]; !ok || claim != userID {
+			continue
+		}
+		expires, err := time.Parse(time.RFC3339, p.Annotations[userIDClaimExpiresAnnotation])
+		if err == nil && time.Now().Before(expires) {
+			return storage.ErrUserIDInUse
+		}
+		if err := cli.releaseUserIDClaim(p); err != nil {
+			return fmt.Errorf("release expired user ID claim: %w", err)
+		}
+	}
+	return nil
+}
+
+// releaseUserIDClaim drops the claim of p, unless p changed since it was read.
+func (cli *client) releaseUserIDClaim(p Password) error {
+	if isPasswordPlaceholder(p) {
+		return cli.deleteVersion(resourcePassword, p.ObjectMeta.Name, p.ResourceVersion)
+	}
+	dropUserIDClaim(&p)
+	return cli.put(resourcePassword, p.ObjectMeta.Name, p)
 }
 
 func (cli *client) CreateRefresh(ctx context.Context, r storage.RefreshToken) error {
@@ -347,6 +466,9 @@ func (cli *client) getPassword(email string) (Password, error) {
 	}
 	if email != p.Email {
 		return Password{}, fmt.Errorf("get email: email %q mapped to password with email %q", email, p.Email)
+	}
+	if isPasswordPlaceholder(p) {
+		return Password{}, storage.ErrNotFound
 	}
 	return p, nil
 }
@@ -424,6 +546,9 @@ func (cli *client) ListPasswords(ctx context.Context) (passwords []storage.Passw
 	}
 
 	for _, password := range passwordList.Passwords {
+		if isPasswordPlaceholder(password) {
+			continue
+		}
 		passwords = append(passwords, toStoragePassword(password))
 	}
 
@@ -549,7 +674,18 @@ func (cli *client) UpdatePassword(ctx context.Context, email string, updater fun
 
 	newPassword := cli.fromStoragePassword(updated)
 	newPassword.ObjectMeta = p.ObjectMeta
-	return cli.put(resourcePassword, p.ObjectMeta.Name, newPassword)
+	if updated.UserID == p.UserID {
+		// Also drops a claim left behind by an update that stopped halfway.
+		dropUserIDClaim(&newPassword)
+		return cli.put(resourcePassword, p.ObjectMeta.Name, newPassword)
+	}
+
+	setUserIDClaim(&p, updated.UserID)
+	var claimed Password
+	if err := cli.putInto(resourcePassword, p.ObjectMeta.Name, p, &claimed); err != nil {
+		return err
+	}
+	return cli.confirmUserIDClaim(ctx, claimed, newPassword)
 }
 
 func (cli *client) UpdateOfflineSessions(ctx context.Context, userID string, connID string, updater func(old storage.OfflineSessions) (storage.OfflineSessions, error)) error {

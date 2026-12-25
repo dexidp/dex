@@ -99,10 +99,10 @@ func TestStaticPasswords(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 	backing := New(logger)
 
-	p1 := storage.Password{Email: "foo@example.com", Username: "foo_secret"}
-	p2 := storage.Password{Email: "bar@example.com", Username: "bar_secret"}
-	p3 := storage.Password{Email: "spam@example.com", Username: "spam_secret"}
-	p4 := storage.Password{Email: "Spam@example.com", Username: "Spam_secret"}
+	p1 := storage.Password{Email: "foo@example.com", Username: "foo_secret", UserID: "foo"}
+	p2 := storage.Password{Email: "bar@example.com", Username: "bar_secret", UserID: "bar"}
+	p3 := storage.Password{Email: "spam@example.com", Username: "spam_secret", UserID: "spam"}
+	p4 := storage.Password{Email: "Spam@example.com", Username: "Spam_secret", UserID: "Spam"}
 
 	backing.CreatePassword(ctx, p1)
 	s := storage.WithStaticPasswords(backing, []storage.Password{p2}, logger)
@@ -152,6 +152,30 @@ func TestStaticPasswords(t *testing.T) {
 					return p, nil
 				}
 				return s.UpdatePassword(ctx, p1.Email, updater)
+			},
+		},
+		{
+			name: "create password with the user ID of a static password",
+			action: func() error {
+				err := s.CreatePassword(ctx, storage.Password{Email: "baz@example.com", Username: "baz", UserID: p2.UserID})
+				if err != storage.ErrUserIDInUse {
+					return fmt.Errorf("expected storage.ErrUserIDInUse, got %v", err)
+				}
+				return nil
+			},
+		},
+		{
+			name: "update non-static password to the user ID of a static password",
+			action: func() error {
+				updater := func(p storage.Password) (storage.Password, error) {
+					p.UserID = p2.UserID
+					return p, nil
+				}
+				err := s.UpdatePassword(ctx, p1.Email, updater)
+				if err != storage.ErrUserIDInUse {
+					return fmt.Errorf("expected storage.ErrUserIDInUse, got %v", err)
+				}
+				return nil
 			},
 		},
 		{

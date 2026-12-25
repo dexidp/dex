@@ -122,6 +122,17 @@ func (c Config) Validate() error {
 		}
 	}
 
+	// The subject of an ID token is derived from the user ID, so two static
+	// passwords with the same user ID would log in as the same user.
+	userIDs := make(map[string]bool, len(c.StaticPasswords))
+	for _, p := range c.StaticPasswords {
+		reported, seen := userIDs[p.UserID]
+		if seen && !reported {
+			checkErrors = append(checkErrors, fmt.Sprintf("static passwords: user ID %q is used by more than one password", p.UserID))
+		}
+		userIDs[p.UserID] = seen
+	}
+
 	if _, err := parseCipherSuites(c.Web.TLSCiphers); err != nil {
 		checkErrors = append(checkErrors, fmt.Sprintf("invalid TLS cipher suites: %v", err))
 	}

@@ -256,10 +256,19 @@ func (cli *client) list(resource string, v interface{}) error {
 }
 
 func (cli *client) post(resource string, v interface{}) error {
-	return cli.postResource(cli.apiVersion, cli.namespace, resource, v)
+	return cli.postInto(resource, v, nil)
+}
+
+// postInto is like post, but also decodes the created object into out.
+func (cli *client) postInto(resource string, v, out interface{}) error {
+	return cli.postResourceInto(cli.apiVersion, cli.namespace, resource, v, out)
 }
 
 func (cli *client) postResource(apiVersion, namespace, resource string, v interface{}) error {
+	return cli.postResourceInto(apiVersion, namespace, resource, v, nil)
+}
+
+func (cli *client) postResourceInto(apiVersion, namespace, resource string, v, out interface{}) error {
 	body, err := json.Marshal(v)
 	if err != nil {
 		return fmt.Errorf("marshal object: %v", err)
@@ -274,7 +283,15 @@ func (cli *client) postResource(apiVersion, namespace, resource string, v interf
 		return err
 	}
 	defer closeResp(resp)
-	return checkHTTPErr(resp, http.StatusCreated)
+	return decodeResp(resp, http.StatusCreated, out)
+}
+
+// decodeResp checks the status code and decodes the body into out, unless out is nil.
+func decodeResp(resp *http.Response, validStatusCode int, out interface{}) error {
+	if err := checkHTTPErr(resp, validStatusCode); err != nil || out == nil {
+		return err
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
 }
 
 func (cli *client) detectKubernetesVersion() error {
@@ -309,6 +326,23 @@ func (cli *client) detectKubernetesVersion() error {
 }
 
 func (cli *client) delete(resource, name string) error {
+	return cli.deleteWithOptions(resource, name, nil)
+}
+
+// deleteVersion deletes an object only if its resourceVersion is still the given one.
+func (cli *client) deleteVersion(resource, name, resourceVersion string) error {
+	options, err := json.Marshal(map[string]any{
+		"kind":          "DeleteOptions",
+		"apiVersion":    "v1",
+		"preconditions": map[string]string{"resourceVersion": resourceVersion},
+	})
+	if err != nil {
+		return fmt.Errorf("marshal delete options: %v", err)
+	}
+	return cli.deleteWithOptions(resource, name, bytes.NewReader(options))
+}
+
+func (cli *client) deleteWithOptions(resource, name string, options io.Reader) error {
 	url, err := cli.urlFor(cli.apiVersion, cli.namespace, resource, name)
 	if err != nil {
 		if errors.Is(err, errInvalidName) {
@@ -316,9 +350,12 @@ func (cli *client) delete(resource, name string) error {
 		}
 		return err
 	}
-	req, err := http.NewRequest("DELETE", url, nil)
+	req, err := http.NewRequest("DELETE", url, options)
 	if err != nil {
 		return fmt.Errorf("create delete request: %v", err)
+	}
+	if options != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := cli.client.Do(req)
 	if err != nil {
@@ -349,6 +386,11 @@ func (cli *client) deleteAll(resource string) error {
 }
 
 func (cli *client) put(resource, name string, v interface{}) error {
+	return cli.putInto(resource, name, v, nil)
+}
+
+// putInto is like put, but also decodes the updated object into out.
+func (cli *client) putInto(resource, name string, v, out interface{}) error {
 	body, err := json.Marshal(v)
 	if err != nil {
 		return fmt.Errorf("marshal object: %v", err)
@@ -372,7 +414,7 @@ func (cli *client) put(resource, name string, v interface{}) error {
 	}
 	defer closeResp(resp)
 
-	return checkHTTPErr(resp, http.StatusOK)
+	return decodeResp(resp, http.StatusOK, out)
 }
 
 // Copied from https://github.com/gtank/cryptopasta
