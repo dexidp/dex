@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -737,4 +738,36 @@ func TestRefreshStoreRotateBoundsIdentityResolution(t *testing.T) {
 	after, err := store.GetRefresh(t.Context(), "r1")
 	require.NoError(t, err)
 	require.Equal(t, "t1", after.Token, "the claim must be undone")
+}
+
+// Concurrent logins of one user with the same client must leave only the
+// refresh token that the offline session points to.
+func TestRefreshStoreCreateConcurrent(t *testing.T) {
+	ctx := t.Context()
+	rt, store := newTestStore(t)
+	auth := Authorization{
+		Client:      storage.Client{ID: "client"},
+		ConnectorID: "conn",
+		Claims:      storage.Claims{UserID: "user"},
+	}
+	_, err := rt.Create(ctx, auth)
+	require.NoError(t, err)
+
+	var wg sync.WaitGroup
+	for range 50 {
+		wg.Go(func() {
+			if _, err := rt.Create(ctx, auth); err != nil {
+				t.Errorf("create refresh token: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+
+	refreshTokens, err := store.ListRefreshTokens(ctx)
+	require.NoError(t, err)
+	require.Len(t, refreshTokens, 1)
+
+	session, err := store.GetOfflineSessions(ctx, "user", "conn")
+	require.NoError(t, err)
+	require.Equal(t, refreshTokens[0].ID, session.Refresh["client"].ID)
 }
