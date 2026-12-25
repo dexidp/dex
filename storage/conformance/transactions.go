@@ -59,7 +59,9 @@ func testClientConcurrentUpdate(t *testing.T, s storage.Storage) {
 	err1 = s.UpdateClient(ctx, c.ID, func(old storage.Client) (storage.Client, error) {
 		old.Secret = "new secret 1"
 		err2 = s.UpdateClient(ctx, c.ID, func(old storage.Client) (storage.Client, error) {
-			old.Secret = "new secret 2"
+			// A new value on every call keeps a retry from becoming a no-op
+			// on backends that skip identical writes.
+			old.Secret = storage.NewID()
 			return old, nil
 		})
 		return old, nil
@@ -105,7 +107,9 @@ func testAuthRequestConcurrentUpdate(t *testing.T, s storage.Storage) {
 	err1 = s.UpdateAuthRequest(ctx, a.ID, func(old storage.AuthRequest) (storage.AuthRequest, error) {
 		old.State = "state 1"
 		err2 = s.UpdateAuthRequest(ctx, a.ID, func(old storage.AuthRequest) (storage.AuthRequest, error) {
-			old.State = "state 2"
+			// A new value on every call keeps a retry from becoming a no-op
+			// on backends that skip identical writes.
+			old.State = storage.NewID()
 			return old, nil
 		})
 		return old, nil
@@ -143,7 +147,9 @@ func testPasswordConcurrentUpdate(t *testing.T, s storage.Storage) {
 	err1 = s.UpdatePassword(ctx, password.Email, func(old storage.Password) (storage.Password, error) {
 		old.Username = "user 1"
 		err2 = s.UpdatePassword(ctx, password.Email, func(old storage.Password) (storage.Password, error) {
-			old.Username = "user 2"
+			// A new value on every call keeps a retry from becoming a no-op
+			// on backends that skip identical writes.
+			old.Username = storage.NewID()
 			return old, nil
 		})
 		return old, nil
