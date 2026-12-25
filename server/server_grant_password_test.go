@@ -2,12 +2,14 @@ package server
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path"
+	"strings"
 	"testing"
 	"time"
 
@@ -302,6 +304,118 @@ func TestHandlePasswordAllowedConnectors(t *testing.T) {
 				require.Contains(t, rr.Body.String(), "Connector not allowed",
 					"rejection must be for the connector policy, not an unrelated reason")
 			}
+		})
+	}
+}
+
+func TestHandlePasswordConnectorID(t *testing.T) {
+	tests := []struct {
+		name          string
+		connectorID   string
+		grantTypes    []string
+		username      string
+		password      string
+		wantCode      int
+		wantConnector string
+	}{
+		{
+			name:          "configured connector by default",
+			username:      "test",
+			password:      "test",
+			wantCode:      http.StatusOK,
+			wantConnector: "test",
+		},
+		{
+			name:          "configured connector by name",
+			connectorID:   "test",
+			username:      "test",
+			password:      "test",
+			wantCode:      http.StatusOK,
+			wantConnector: "test",
+		},
+		{
+			name:          "connector that lists the password grant",
+			connectorID:   "other",
+			grantTypes:    []string{"password"},
+			username:      "foo",
+			password:      "bar",
+			wantCode:      http.StatusOK,
+			wantConnector: "other",
+		},
+		{
+			name:        "connector without grant types",
+			connectorID: "other",
+			username:    "foo",
+			password:    "bar",
+			wantCode:    http.StatusBadRequest,
+		},
+		{
+			name:        "connector with other grant types",
+			connectorID: "other",
+			grantTypes:  []string{"authorization_code"},
+			username:    "foo",
+			password:    "bar",
+			wantCode:    http.StatusBadRequest,
+		},
+		{
+			name:        "unknown connector",
+			connectorID: "missing",
+			username:    "foo",
+			password:    "bar",
+			wantCode:    http.StatusBadRequest,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			httpServer, s := newTestServer(t, func(c *Config) {
+				c.PasswordConnector = "test"
+				c.Now = time.Now
+			})
+			defer httpServer.Close()
+
+			mockConnectorDataTestStorage(t, s.storage)
+			require.NoError(t, s.storage.CreateConnector(t.Context(), storage.Connector{
+				ID:              "other",
+				Type:            "mockPassword",
+				Name:            "Other",
+				ResourceVersion: "1",
+				Config:          []byte(`{"username": "foo", "password": "bar"}`),
+				GrantTypes:      tc.grantTypes,
+			}))
+
+			v := url.Values{}
+			v.Set("scope", "openid federated:id")
+			v.Set("grant_type", "password")
+			v.Set("username", tc.username)
+			v.Set("password", tc.password)
+			if tc.connectorID != "" {
+				v.Set("connector_id", tc.connectorID)
+			}
+			req := httptest.NewRequest(http.MethodPost, s.issuerURL.String()+"/token", bytes.NewBufferString(v.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.SetBasicAuth("test", "barfoo")
+
+			rr := httptest.NewRecorder()
+			s.ServeHTTP(rr, req)
+			require.Equal(t, tc.wantCode, rr.Code, rr.Body.String())
+
+			if tc.wantConnector == "" {
+				return
+			}
+
+			var resp struct {
+				IDToken string `json:"id_token"`
+			}
+			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+			payload, err := base64.RawURLEncoding.DecodeString(strings.Split(resp.IDToken, ".")[1])
+			require.NoError(t, err)
+			var claims struct {
+				Federated struct {
+					ConnectorID string `json:"connector_id"`
+				} `json:"federated_claims"`
+			}
+			require.NoError(t, json.Unmarshal(payload, &claims))
+			require.Equal(t, tc.wantConnector, claims.Federated.ConnectorID)
 		})
 	}
 }
