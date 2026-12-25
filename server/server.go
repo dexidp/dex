@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/gorilla/mux"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
@@ -158,8 +157,7 @@ func newServer(ctx context.Context, c Config) (*Server, error) {
 		s.logger.InfoContext(ctx, "sessions feature flag is enabled")
 	}
 
-	r := mux.NewRouter().SkipClean(true).UseEncodedPath()
-	r.NotFoundHandler = http.NotFoundHandler()
+	r := http.NewServeMux()
 	s.mount(router.New(router.Config{
 		Router:       r,
 		IssuerPath:   s.issuerURL.Path,

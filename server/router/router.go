@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/gorilla/handlers"
-	"github.com/gorilla/mux"
 
 	"github.com/dexidp/dex/server/reqctx"
 )
@@ -39,8 +38,8 @@ type Handler interface {
 
 // Config configures the Mux returned by New.
 type Config struct {
-	// Router is the underlying gorilla router routes are registered on.
-	Router *mux.Router
+	// Router is the underlying mux routes are registered on.
+	Router *http.ServeMux
 	// IssuerPath is prefixed onto every registered route.
 	IssuerPath string
 	// Headers are added to every response.
@@ -107,7 +106,12 @@ func (m mountMux) restrict(h http.Handler, methods []string) http.Handler {
 }
 
 func (m mountMux) Handle(p string, h http.Handler, methods ...string) {
-	m.c.Router.Handle(path.Join(m.c.IssuerPath, p), m.wrap(p, m.restrict(h, methods)))
+	pattern := path.Join(m.c.IssuerPath, p)
+	if strings.HasSuffix(pattern, "/") {
+		// A trailing slash would match the whole subtree.
+		pattern += "{$}"
+	}
+	m.c.Router.Handle(pattern, m.wrap(p, m.restrict(h, methods)))
 }
 
 func (m mountMux) HandleFunc(p string, h http.HandlerFunc, methods ...string) {
@@ -116,7 +120,7 @@ func (m mountMux) HandleFunc(p string, h http.HandlerFunc, methods ...string) {
 
 func (m mountMux) HandlePrefix(p string, h http.Handler) {
 	prefix := path.Join(m.c.IssuerPath, p)
-	m.c.Router.PathPrefix(prefix).Handler(http.StripPrefix(prefix, h))
+	m.c.Router.Handle(prefix+"/", http.StripPrefix(prefix, h))
 }
 
 func (m mountMux) HandleCORS(p string, h http.HandlerFunc, methods ...string) {

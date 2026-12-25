@@ -10,8 +10,6 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/gorilla/mux"
-
 	"github.com/dexidp/dex/connector"
 	"github.com/dexidp/dex/server/connectors"
 	"github.com/dexidp/dex/server/tokens"
@@ -53,12 +51,7 @@ func (h *Handler) handleConnectorCallback(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	connID, err := url.PathUnescape(mux.Vars(r)["connector"])
-	if err != nil {
-		h.Logger.ErrorContext(r.Context(), "failed to parse connector", "err", err)
-		h.renderError(r, w, http.StatusBadRequest, "Requested resource does not exist.")
-		return
-	} else if connID != "" && connID != authReq.ConnectorID {
+	if connID := r.PathValue("connector"); connID != "" && connID != authReq.ConnectorID {
 		h.Logger.ErrorContext(r.Context(), "connector mismatch: callback triggered for different connector than authentication start", "authentication_start_connector_id", authReq.ConnectorID, "connector_id", connID)
 		h.renderError(r, w, http.StatusBadRequest, "Requested resource does not exist.")
 		return
@@ -149,7 +142,7 @@ func (h *Handler) handleUnsolicitedSAMLResponse(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	loginURL, err := h.initiateLoginURL(ctx, client, mux.Vars(r)["connector"])
+	loginURL, err := h.initiateLoginURL(ctx, client, r.PathValue("connector"))
 	if err != nil {
 		h.Logger.WarnContext(ctx, "cannot start the login a SAML provider asked for", "client_id", client.ID, "err", err)
 		h.renderLoginExpired(r, w)
@@ -158,7 +151,7 @@ func (h *Handler) handleUnsolicitedSAMLResponse(w http.ResponseWriter, r *http.R
 	http.Redirect(w, r, loginURL, http.StatusSeeOther)
 }
 
-func (h *Handler) initiateLoginURL(ctx context.Context, client storage.Client, escapedConnID string) (string, error) {
+func (h *Handler) initiateLoginURL(ctx context.Context, client storage.Client, connID string) (string, error) {
 	if client.InitiateLoginURI == "" {
 		return "", errors.New("client has no initiateLoginURI")
 	}
@@ -167,10 +160,6 @@ func (h *Handler) initiateLoginURL(ctx context.Context, client storage.Client, e
 		return "", err
 	}
 
-	connID, err := url.PathUnescape(escapedConnID)
-	if err != nil {
-		return "", fmt.Errorf("parse connector: %w", err)
-	}
 	// The bare /callback names no connector, and only the unread response could.
 	if connID != "" {
 		conn, err := h.Connectors.Get(ctx, connID)
