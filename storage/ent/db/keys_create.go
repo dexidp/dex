@@ -46,6 +46,20 @@ func (_c *KeysCreate) SetNextRotation(v time.Time) *KeysCreate {
 	return _c
 }
 
+// SetIDTokensValidFor sets the "id_tokens_valid_for" field.
+func (_c *KeysCreate) SetIDTokensValidFor(v time.Duration) *KeysCreate {
+	_c.mutation.SetIDTokensValidFor(v)
+	return _c
+}
+
+// SetNillableIDTokensValidFor sets the "id_tokens_valid_for" field if the given value is not nil.
+func (_c *KeysCreate) SetNillableIDTokensValidFor(v *time.Duration) *KeysCreate {
+	if v != nil {
+		_c.SetIDTokensValidFor(*v)
+	}
+	return _c
+}
+
 // SetID sets the "id" field.
 func (_c *KeysCreate) SetID(v string) *KeysCreate {
 	_c.mutation.SetID(v)
@@ -59,6 +73,7 @@ func (_c *KeysCreate) Mutation() *KeysMutation {
 
 // Save creates the Keys in the database.
 func (_c *KeysCreate) Save(ctx context.Context) (*Keys, error) {
+	_c.defaults()
 	return withHooks(ctx, _c.sqlSave, _c.mutation, _c.hooks)
 }
 
@@ -84,6 +99,14 @@ func (_c *KeysCreate) ExecX(ctx context.Context) {
 	}
 }
 
+// defaults sets the default values of the builder before save.
+func (_c *KeysCreate) defaults() {
+	if _, ok := _c.mutation.IDTokensValidFor(); !ok {
+		v := keys.DefaultIDTokensValidFor
+		_c.mutation.SetIDTokensValidFor(v)
+	}
+}
+
 // check runs all checks and user-defined validators on the builder.
 func (_c *KeysCreate) check() error {
 	if _, ok := _c.mutation.VerificationKeys(); !ok {
@@ -97,6 +120,9 @@ func (_c *KeysCreate) check() error {
 	}
 	if _, ok := _c.mutation.NextRotation(); !ok {
 		return &ValidationError{Name: "next_rotation", err: errors.New(`db: missing required field "Keys.next_rotation"`)}
+	}
+	if _, ok := _c.mutation.IDTokensValidFor(); !ok {
+		return &ValidationError{Name: "id_tokens_valid_for", err: errors.New(`db: missing required field "Keys.id_tokens_valid_for"`)}
 	}
 	if v, ok := _c.mutation.ID(); ok {
 		if err := keys.IDValidator(v); err != nil {
@@ -154,6 +180,10 @@ func (_c *KeysCreate) createSpec() (*Keys, *sqlgraph.CreateSpec) {
 		_spec.SetField(keys.FieldNextRotation, field.TypeTime, value)
 		_node.NextRotation = value
 	}
+	if value, ok := _c.mutation.IDTokensValidFor(); ok {
+		_spec.SetField(keys.FieldIDTokensValidFor, field.TypeInt64, value)
+		_node.IDTokensValidFor = value
+	}
 	return _node, _spec
 }
 
@@ -175,6 +205,7 @@ func (_c *KeysCreateBulk) Save(ctx context.Context) ([]*Keys, error) {
 	for i := range _c.builders {
 		func(i int, root context.Context) {
 			builder := _c.builders[i]
+			builder.defaults()
 			var mut Mutator = MutateFunc(func(ctx context.Context, m Mutation) (Value, error) {
 				mutation, ok := m.(*KeysMutation)
 				if !ok {

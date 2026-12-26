@@ -50,6 +50,7 @@ func (d *Database) UpdateKeys(ctx context.Context, updater func(old storage.Keys
 		_, err = tx.Keys.Create().
 			SetID(keysRowID).
 			SetNextRotation(newKeys.NextRotation).
+			SetIDTokensValidFor(newKeys.IDTokensValidFor).
 			SetSigningKey(*newKeys.SigningKey).
 			SetSigningKeyPub(*newKeys.SigningKeyPub).
 			SetVerificationKeys(newKeys.VerificationKeys).
@@ -65,6 +66,7 @@ func (d *Database) UpdateKeys(ctx context.Context, updater func(old storage.Keys
 
 	err = tx.Keys.UpdateOneID(keysRowID).
 		SetNextRotation(newKeys.NextRotation.UTC()).
+		SetIDTokensValidFor(newKeys.IDTokensValidFor).
 		SetSigningKey(*newKeys.SigningKey).
 		SetSigningKeyPub(*newKeys.SigningKeyPub).
 		SetVerificationKeys(newKeys.VerificationKeys).

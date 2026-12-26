@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+	"github.com/stretchr/testify/require"
 
 	"github.com/dexidp/dex/storage"
 	"github.com/dexidp/dex/storage/memory"
@@ -155,5 +156,73 @@ func TestKeyRotatorAlgorithmCheck(t *testing.T) {
 	}
 	if got := verificationKeyIDs(t, s); !slicesEq(got, []string{rsaKeyID}) {
 		t.Fatalf("expected the RS256 key %q to be kept for verification, got %q", rsaKeyID, got)
+	}
+}
+
+func TestKeyRotatorIDTokenLifetimeChange(t *testing.T) {
+	const rotationFrequency = 6 * time.Hour
+
+	tests := []struct {
+		name string
+		// Lifetimes configured one after another while the first key signs tokens.
+		lifetimes []time.Duration
+		// Whether the first key was stored without a lifetime, by an older version.
+		legacy bool
+		// How long the first key must be kept after its rotation.
+		wantKept time.Duration
+	}{
+		{name: "unchanged", lifetimes: []time.Duration{time.Hour}, wantKept: time.Hour},
+		{name: "lowered", lifetimes: []time.Duration{24 * time.Hour, time.Hour}, wantKept: 24 * time.Hour},
+		{name: "raised", lifetimes: []time.Duration{time.Hour, 24 * time.Hour}, wantKept: 24 * time.Hour},
+		{name: "raised and lowered", lifetimes: []time.Duration{time.Hour, 24 * time.Hour, time.Hour}, wantKept: 24 * time.Hour},
+		{name: "legacy key", lifetimes: []time.Duration{24 * time.Hour, time.Hour}, legacy: true, wantKept: time.Hour},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now()
+			l := slog.New(slog.DiscardHandler)
+			s := memory.New(l)
+
+			// A new rotator stands for a restart with a new configuration.
+			rotate := func(validFor time.Duration) {
+				t.Helper()
+				strategy, err := rotationStrategyForAlgorithm(rotationFrequency, validFor, jose.ES256)
+				require.NoError(t, err)
+				r := &keyRotator{Storage: s, strategy: strategy, now: func() time.Time { return now }, logger: l}
+				require.NoError(t, r.rotate(true))
+			}
+
+			var firstKey string
+			for i, validFor := range tc.lifetimes {
+				rotate(validFor)
+				if i == 0 {
+					firstKey = signingKeyID(t, s)
+				}
+				if tc.legacy {
+					require.NoError(t, s.UpdateKeys(t.Context(), func(keys storage.Keys) (storage.Keys, error) {
+						keys.IDTokensValidFor = 0
+						return keys, nil
+					}))
+					rotate(validFor)
+					keys, err := s.GetKeys(t.Context())
+					require.NoError(t, err)
+					require.Zero(t, keys.IDTokensValidFor, "the lifetime is only recorded by the next rotation")
+				}
+			}
+			require.Equal(t, firstKey, signingKeyID(t, s), "changing the lifetime must not rotate the key")
+
+			last := tc.lifetimes[len(tc.lifetimes)-1]
+			now = now.Add(rotationFrequency)
+			rotate(last)
+
+			keys, err := s.GetKeys(t.Context())
+			require.NoError(t, err)
+			require.NotEqual(t, firstKey, keys.SigningKey.KeyID)
+			require.Equal(t, last, keys.IDTokensValidFor)
+			require.Len(t, keys.VerificationKeys, 1)
+			require.Equal(t, firstKey, keys.VerificationKeys[0].PublicKey.KeyID)
+			require.Equal(t, now.Add(tc.wantKept), keys.VerificationKeys[0].Expiry)
+		})
 	}
 }

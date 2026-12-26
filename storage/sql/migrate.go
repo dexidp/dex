@@ -537,4 +537,9 @@ var migrations = []migration{
 			`alter table client add column initiate_login_uri text not null default '';`,
 		},
 	},
+	{
+		stmts: []string{
+			`alter table keys add column id_tokens_valid_for bigint not null default 0;`,
+		},
+	},
 }

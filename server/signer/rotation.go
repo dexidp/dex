@@ -145,6 +145,30 @@ func (k keyRotator) rotationReason(keys storage.Keys, tNow time.Time, checkAlgor
 	return "expired"
 }
 
+// raiseIDTokensValidFor records the configured ID token lifetime if it is longer
+// than the one stored with the signing key. A key without a stored lifetime is
+// left as is, the next rotation records it.
+func (k keyRotator) raiseIDTokensValidFor(keys storage.Keys) error {
+	outdated := func(keys storage.Keys) bool {
+		return keys.IDTokensValidFor != 0 && keys.IDTokensValidFor < k.strategy.idTokenValidFor
+	}
+	if !outdated(keys) {
+		return nil
+	}
+
+	err := k.Storage.UpdateKeys(context.Background(), func(keys storage.Keys) (storage.Keys, error) {
+		// Another instance may have raised the lifetime or rotated the keys.
+		if outdated(keys) {
+			keys.IDTokensValidFor = k.strategy.idTokenValidFor
+		}
+		return keys, nil
+	})
+	if err != nil {
+		return fmt.Errorf("update ID token lifetime of the signing key: %v", err)
+	}
+	return nil
+}
+
 // rotate replaces the signing key if rotationReason requires it. checkAlgorithm
 // is set only on startup: switching the configured algorithm and restarting
 // then takes effect immediately, while instances that share storage but are
@@ -157,7 +181,7 @@ func (k keyRotator) rotate(checkAlgorithm bool) error {
 
 	reason := k.rotationReason(keys, k.now(), checkAlgorithm)
 	if reason == "" {
-		return nil
+		return k.raiseIDTokensValidFor(keys)
 	}
 	k.logger.Info("rotating signing keys", "reason", reason)
 
@@ -204,8 +228,9 @@ func (k keyRotator) rotate(checkAlgorithm bool) error {
 				// After demoting the signing key, keep the token around for at least
 				// the amount of time an ID Token is valid for. This ensures the
 				// verification key won't expire until all ID Tokens it's signed
-				// expired as well.
-				Expiry: tNow.Add(k.strategy.idTokenValidFor),
+				// expired as well, including those issued before the configured
+				// lifetime was lowered.
+				Expiry: tNow.Add(max(keys.IDTokensValidFor, k.strategy.idTokenValidFor)),
 			}
 			keys.VerificationKeys = append(keys.VerificationKeys, verificationKey)
 		}
@@ -214,6 +239,7 @@ func (k keyRotator) rotate(checkAlgorithm bool) error {
 		keys.SigningKey = priv
 		keys.SigningKeyPub = pub
 		keys.NextRotation = nextRotation
+		keys.IDTokensValidFor = k.strategy.idTokenValidFor
 		return keys, nil
 	})
 	if err != nil {
