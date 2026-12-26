@@ -182,3 +182,12 @@ func expectEquals(t *testing.T, a interface{}, b interface{}) {
 		t.Errorf("Expected %+v to equal %+v", a, b)
 	}
 }
+
+func TestLoginURLEscapesConnectorID(t *testing.T) {
+	conn, err := (&Config{}).Open("a/b c", slog.New(slog.DiscardHandler))
+	expectNil(t, err)
+
+	loginURL, _, err := conn.(connector.CallbackConnector).LoginURL(connector.Scopes{}, "https://dex.example/dex/callback", "state")
+	expectNil(t, err)
+	expectEquals(t, loginURL, "https://dex.example/dex/callback/a%2Fb%20c?state=state")
+}
