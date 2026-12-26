@@ -338,29 +338,9 @@ func (c *giteaConnector) userGroups(ctx context.Context, client *http.Client) ([
 	page := 1
 	limit := 20
 	for {
-		var teams []team
-		req, err := http.NewRequest("GET", fmt.Sprintf("%s?page=%d&limit=%d", apiURL, page, limit), nil)
+		teams, err := c.userGroupsPage(ctx, client, apiURL, page, limit)
 		if err != nil {
-			return groups, fmt.Errorf("gitea: new req: %v", err)
-		}
-
-		req = req.WithContext(ctx)
-		resp, err := client.Do(req)
-		if err != nil {
-			return groups, fmt.Errorf("gitea: get URL %v", err)
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
-			body, err := io.ReadAll(resp.Body)
-			if err != nil {
-				return groups, fmt.Errorf("gitea: read body: %v", err)
-			}
-			return groups, fmt.Errorf("%s: %s", resp.Status, body)
-		}
-
-		if err := json.NewDecoder(resp.Body).Decode(&teams); err != nil {
-			return groups, fmt.Errorf("failed to decode response: %v", err)
+			return groups, err
 		}
 
 		if len(teams) == 0 {
@@ -386,6 +366,34 @@ func (c *giteaConnector) userGroups(ctx context.Context, client *http.Client) ([
 	}
 	groups = list
 	return groups, nil
+}
+
+func (c *giteaConnector) userGroupsPage(ctx context.Context, client *http.Client, apiURL string, page, limit int) ([]team, error) {
+	var teams []team
+	req, err := http.NewRequest("GET", fmt.Sprintf("%s?page=%d&limit=%d", apiURL, page, limit), nil)
+	if err != nil {
+		return nil, fmt.Errorf("gitea: new req: %v", err)
+	}
+
+	req = req.WithContext(ctx)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("gitea: get URL %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return nil, fmt.Errorf("gitea: read body: %v", err)
+		}
+		return nil, fmt.Errorf("%s: %s", resp.Status, body)
+	}
+
+	if err := json.NewDecoder(resp.Body).Decode(&teams); err != nil {
+		return nil, fmt.Errorf("failed to decode response: %v", err)
+	}
+	return teams, nil
 }
 
 // user queries the Gitea API for profile information using the provided client. The HTTP
