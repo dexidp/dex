@@ -160,6 +160,9 @@ web:
 #       - 'http://127.0.0.1:5555/callback'
 #     name: 'Example App'
 #     secret: ZXhhbXBsZS1hcHAtc2VjcmV0
+#     # Dex adds missing scopes on /auth (code, implicit, hybrid, and the device
+#     # flow's browser step). Token-endpoint grants use their own scope rules.
+#     defaultScopes: [openid, groups]
 #
 #   # Example using environment variables
 #   # These fields are mutually exclusive with id and secret respectively.

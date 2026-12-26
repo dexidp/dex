@@ -314,6 +314,7 @@ func testClientCRUD(t *testing.T, s storage.Storage) {
 		LogoURL:           "https://goo.gl/JIyzIC",
 		AllowedConnectors: []string{"github", "google"},
 		GrantTypes:        []string{"authorization_code", "refresh_token"},
+		DefaultScopes:     []string{"openid", "groups"},
 		// Explicitly persisted fields: at their zero values they round-trip even
 		// when a backend drops them.
 		BackchannelLogoutURI:   "https://auth.example.com/backchannel-logout",
@@ -376,6 +377,7 @@ func testClientCRUD(t *testing.T, s storage.Storage) {
 	err = s.UpdateClient(ctx, id1, func(old storage.Client) (storage.Client, error) {
 		old.RefreshTokenLifetime = storage.RefreshTokenLifetimeStandalone
 		old.GrantTypes = []string{"client_credentials"}
+		old.DefaultScopes = []string{"profile", "email"}
 		old.BackchannelLogoutURI = "https://auth.example.com/logout-2"
 		old.InitiateLoginURI = "https://auth.example.com/login-2"
 		old.ClientCredentialsClaims = &storage.ClientCredentialsClaims{Groups: []string{"operators"}}
@@ -386,6 +388,7 @@ func testClientCRUD(t *testing.T, s storage.Storage) {
 	}
 	c1.RefreshTokenLifetime = storage.RefreshTokenLifetimeStandalone
 	c1.GrantTypes = []string{"client_credentials"}
+	c1.DefaultScopes = []string{"profile", "email"}
 	c1.BackchannelLogoutURI = "https://auth.example.com/logout-2"
 	c1.InitiateLoginURI = "https://auth.example.com/login-2"
 	c1.ClientCredentialsClaims = &storage.ClientCredentialsClaims{Groups: []string{"operators"}}
@@ -475,6 +478,16 @@ func testClientCRUD(t *testing.T, s storage.Storage) {
 			t.Errorf("listed client %q did not match: %s", id, diff)
 		}
 	}
+
+	err = s.UpdateClient(ctx, id1, func(old storage.Client) (storage.Client, error) {
+		old.DefaultScopes = nil
+		return old, nil
+	})
+	if err != nil {
+		t.Fatalf("clear client default scopes: %v", err)
+	}
+	c1.DefaultScopes = nil
+	getAndCompare(id1, c1)
 
 	if err := s.DeleteClient(ctx, id1); err != nil {
 		t.Fatalf("delete client: %v", err)

@@ -537,4 +537,9 @@ var migrations = []migration{
 			`alter table client add column initiate_login_uri text not null default '';`,
 		},
 	},
+	{
+		stmts: []string{
+			`alter table client add column default_scopes bytea;`,
+		},
+	},
 }

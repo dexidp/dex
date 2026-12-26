@@ -607,6 +607,16 @@ func ClientCredentialsClaimsNotNil() predicate.OAuth2Client {
 	return predicate.OAuth2Client(sql.FieldNotNull(FieldClientCredentialsClaims))
 }
 
+// DefaultScopesIsNil applies the IsNil predicate on the "default_scopes" field.
+func DefaultScopesIsNil() predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldIsNull(FieldDefaultScopes))
+}
+
+// DefaultScopesNotNil applies the NotNil predicate on the "default_scopes" field.
+func DefaultScopesNotNil() predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldNotNull(FieldDefaultScopes))
+}
+
 // And groups predicates with the AND operator between them.
 func And(predicates ...predicate.OAuth2Client) predicate.OAuth2Client {
 	return predicate.OAuth2Client(sql.AndPredicates(predicates...))

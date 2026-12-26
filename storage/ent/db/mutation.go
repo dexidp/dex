@@ -6773,6 +6773,8 @@ type OAuth2ClientMutation struct {
 	refresh_token_lifetime          *string
 	initiate_login_uri              *string
 	client_credentials_claims       **storage.ClientCredentialsClaims
+	default_scopes                  *[]string
+	appenddefault_scopes            []string
 	clearedFields                   map[string]struct{}
 	done                            bool
 	oldValue                        func(context.Context) (*OAuth2Client, error)
@@ -7678,6 +7680,71 @@ func (m *OAuth2ClientMutation) ResetClientCredentialsClaims() {
 	delete(m.clearedFields, oauth2client.FieldClientCredentialsClaims)
 }
 
+// SetDefaultScopes sets the "default_scopes" field.
+func (m *OAuth2ClientMutation) SetDefaultScopes(s []string) {
+	m.default_scopes = &s
+	m.appenddefault_scopes = nil
+}
+
+// DefaultScopes returns the value of the "default_scopes" field in the mutation.
+func (m *OAuth2ClientMutation) DefaultScopes() (r []string, exists bool) {
+	v := m.default_scopes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDefaultScopes returns the old "default_scopes" field's value of the OAuth2Client entity.
+// If the OAuth2Client object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *OAuth2ClientMutation) OldDefaultScopes(ctx context.Context) (v []string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDefaultScopes is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDefaultScopes requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDefaultScopes: %w", err)
+	}
+	return oldValue.DefaultScopes, nil
+}
+
+// AppendDefaultScopes adds s to the "default_scopes" field.
+func (m *OAuth2ClientMutation) AppendDefaultScopes(s []string) {
+	m.appenddefault_scopes = append(m.appenddefault_scopes, s...)
+}
+
+// AppendedDefaultScopes returns the list of values that were appended to the "default_scopes" field in this mutation.
+func (m *OAuth2ClientMutation) AppendedDefaultScopes() ([]string, bool) {
+	if len(m.appenddefault_scopes) == 0 {
+		return nil, false
+	}
+	return m.appenddefault_scopes, true
+}
+
+// ClearDefaultScopes clears the value of the "default_scopes" field.
+func (m *OAuth2ClientMutation) ClearDefaultScopes() {
+	m.default_scopes = nil
+	m.appenddefault_scopes = nil
+	m.clearedFields[oauth2client.FieldDefaultScopes] = struct{}{}
+}
+
+// DefaultScopesCleared returns if the "default_scopes" field was cleared in this mutation.
+func (m *OAuth2ClientMutation) DefaultScopesCleared() bool {
+	_, ok := m.clearedFields[oauth2client.FieldDefaultScopes]
+	return ok
+}
+
+// ResetDefaultScopes resets all changes to the "default_scopes" field.
+func (m *OAuth2ClientMutation) ResetDefaultScopes() {
+	m.default_scopes = nil
+	m.appenddefault_scopes = nil
+	delete(m.clearedFields, oauth2client.FieldDefaultScopes)
+}
+
 // Where appends a list predicates to the OAuth2ClientMutation builder.
 func (m *OAuth2ClientMutation) Where(ps ...predicate.OAuth2Client) {
 	m.predicates = append(m.predicates, ps...)
@@ -7712,7 +7779,7 @@ func (m *OAuth2ClientMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *OAuth2ClientMutation) Fields() []string {
-	fields := make([]string, 0, 15)
+	fields := make([]string, 0, 16)
 	if m.secret != nil {
 		fields = append(fields, oauth2client.FieldSecret)
 	}
@@ -7758,6 +7825,9 @@ func (m *OAuth2ClientMutation) Fields() []string {
 	if m.client_credentials_claims != nil {
 		fields = append(fields, oauth2client.FieldClientCredentialsClaims)
 	}
+	if m.default_scopes != nil {
+		fields = append(fields, oauth2client.FieldDefaultScopes)
+	}
 	return fields
 }
 
@@ -7796,6 +7866,8 @@ func (m *OAuth2ClientMutation) Field(name string) (ent.Value, bool) {
 		return m.InitiateLoginURI()
 	case oauth2client.FieldClientCredentialsClaims:
 		return m.ClientCredentialsClaims()
+	case oauth2client.FieldDefaultScopes:
+		return m.DefaultScopes()
 	}
 	return nil, false
 }
@@ -7835,6 +7907,8 @@ func (m *OAuth2ClientMutation) OldField(ctx context.Context, name string) (ent.V
 		return m.OldInitiateLoginURI(ctx)
 	case oauth2client.FieldClientCredentialsClaims:
 		return m.OldClientCredentialsClaims(ctx)
+	case oauth2client.FieldDefaultScopes:
+		return m.OldDefaultScopes(ctx)
 	}
 	return nil, fmt.Errorf("unknown OAuth2Client field %s", name)
 }
@@ -7949,6 +8023,13 @@ func (m *OAuth2ClientMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetClientCredentialsClaims(v)
 		return nil
+	case oauth2client.FieldDefaultScopes:
+		v, ok := value.([]string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDefaultScopes(v)
+		return nil
 	}
 	return fmt.Errorf("unknown OAuth2Client field %s", name)
 }
@@ -8012,6 +8093,9 @@ func (m *OAuth2ClientMutation) ClearedFields() []string {
 	if m.FieldCleared(oauth2client.FieldClientCredentialsClaims) {
 		fields = append(fields, oauth2client.FieldClientCredentialsClaims)
 	}
+	if m.FieldCleared(oauth2client.FieldDefaultScopes) {
+		fields = append(fields, oauth2client.FieldDefaultScopes)
+	}
 	return fields
 }
 
@@ -8058,6 +8142,9 @@ func (m *OAuth2ClientMutation) ClearField(name string) error {
 		return nil
 	case oauth2client.FieldClientCredentialsClaims:
 		m.ClearClientCredentialsClaims()
+		return nil
+	case oauth2client.FieldDefaultScopes:
+		m.ClearDefaultScopes()
 		return nil
 	}
 	return fmt.Errorf("unknown OAuth2Client nullable field %s", name)
@@ -8111,6 +8198,9 @@ func (m *OAuth2ClientMutation) ResetField(name string) error {
 		return nil
 	case oauth2client.FieldClientCredentialsClaims:
 		m.ResetClientCredentialsClaims()
+		return nil
+	case oauth2client.FieldDefaultScopes:
+		m.ResetDefaultScopes()
 		return nil
 	}
 	return fmt.Errorf("unknown OAuth2Client field %s", name)

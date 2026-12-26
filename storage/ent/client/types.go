@@ -103,6 +103,7 @@ func toStorageClient(c *db.OAuth2Client) storage.Client {
 		BackchannelLogoutURI:    c.BackchannelLogoutURI,
 		RefreshTokenLifetime:    c.RefreshTokenLifetime,
 		InitiateLoginURI:        c.InitiateLoginURI,
+		DefaultScopes:           c.DefaultScopes,
 		ClientCredentialsClaims: c.ClientCredentialsClaims,
 	}
 }
