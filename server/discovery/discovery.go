@@ -62,6 +62,7 @@ type Document struct {
 	UserInfo       string `json:"userinfo_endpoint"`
 	DeviceEndpoint string `json:"device_authorization_endpoint"`
 	Introspect     string `json:"introspection_endpoint"`
+	Revocation     string `json:"revocation_endpoint"`
 	EndSession     string `json:"end_session_endpoint,omitempty"`
 	// BackchannelLogout and BackchannelLogoutSession advertise OIDC Back-Channel
 	// Logout 1.0. Both are omitted rather than sent as false when sessions are off,
@@ -75,6 +76,7 @@ type Document struct {
 	CodeChallengeAlgs        []string `json:"code_challenge_methods_supported"`
 	Scopes                   []string `json:"scopes_supported"`
 	AuthMethods              []string `json:"token_endpoint_auth_methods_supported"`
+	RevocationAuthMethods    []string `json:"revocation_endpoint_auth_methods_supported"`
 	Claims                   []string `json:"claims_supported"`
 	// IdentityChainingTokenTypes advertises ID-JAG issuance
 	// (draft-ietf-oauth-identity-assertion-authz-grant §7.1).
@@ -211,6 +213,7 @@ func (h *Handler) construct(ctx context.Context) (Document, error) {
 		UserInfo:          h.IssuerURL.AbsURL("/userinfo"),
 		DeviceEndpoint:    h.IssuerURL.AbsURL("/device/code"),
 		Introspect:        h.IssuerURL.AbsURL("/token/introspect"),
+		Revocation:        h.IssuerURL.AbsURL("/token/revoke"),
 		Subjects:          []string{"public"},
 		IDTokenAlgs:       []string{string(jose.RS256)},
 		CodeChallengeAlgs: h.PKCEMethods,
@@ -235,6 +238,7 @@ func (h *Handler) construct(ctx context.Context) (Document, error) {
 	sort.Strings(d.ResponseTypes)
 
 	d.GrantTypes = h.GrantTypes
+	d.RevocationAuthMethods = d.AuthMethods
 
 	if h.SessionsEnabled {
 		d.EndSession = h.IssuerURL.AbsURL("/logout")

@@ -150,7 +150,7 @@ type ScopePolicy struct {
 	ErrorType string
 }
 
-// Handler is the /token endpoint. It owns the phases shared by every grant —
+// Handler serves /token and /token/revoke. It owns the phases shared by every grant —
 // dispatch by grant_type, client authentication, scope validation, connector
 // resolution and writing the response or error — while each grant carries only
 // its own narrow dependencies. It mounts its own routes (router.Handler).
@@ -179,9 +179,8 @@ func (h *Handler) register(supported []string, gs ...Grant) {
 	}
 }
 
-// Mount wires the endpoint's grants and registers the token route. Only grants
-// whose type is in SupportedGrantTypes are registered, so a grant type disabled
-// by config is simply not served.
+// Mount registers the token and revocation routes. Only grants listed in
+// SupportedGrantTypes are served at the token endpoint.
 func (h *Handler) Mount(m router.Mux) {
 	h.grants = map[string]Grant{}
 	h.register(h.SupportedGrantTypes,
@@ -193,6 +192,7 @@ func (h *Handler) Mount(m router.Mux) {
 		&deviceCode{storage: h.Storage, now: h.Now, logger: h.Logger},
 	)
 	m.HandleCORS("/token", h.handleToken, http.MethodPost)
+	m.HandleCORS(RevokePath, h.handleRevoke, http.MethodPost)
 }
 
 // handleToken serves /token: it validates the request shape and dispatches to the
