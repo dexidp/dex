@@ -18,6 +18,7 @@ import (
 	gosundheit "github.com/AppsFlyer/go-sundheit"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/dexidp/dex/pkg/featureflags"
 	"github.com/dexidp/dex/server/authflow"
 	"github.com/dexidp/dex/server/grants"
 	"github.com/dexidp/dex/server/mfa"
@@ -75,7 +76,7 @@ type Config struct {
 	// expiry overrides may not loosen.
 	RefreshTokenPolicy *tokens.RefreshStrategy
 
-	// If set, the server will use this connector to handle password grants
+	// If set, the server will use only this connector to handle password grants
 	PasswordConnector string
 
 	// PKCE configuration
@@ -245,6 +246,12 @@ func normalizeConfig(c *Config) (resolvedConfig, error) {
 	}, nil
 }
 
+// passwordGrantAllConnectors reports whether the password grant is open to every
+// connector: the config lists the grant and binds it to no connector.
+func passwordGrantAllConnectors(c *Config) bool {
+	return featureflags.PasswordGrantAllConnectors.Enabled() && slices.Contains(c.AllowedGrantTypes, oauth2.GrantTypePassword)
+}
+
 // supportedTypes resolves the response types the server accepts and the grant
 // types it advertises. A response type enabling the implicit flow adds the
 // implicit grant; AllowedGrantTypes, when set, narrows the result to it.
@@ -267,7 +274,7 @@ func supportedTypes(c *Config) (map[string]bool, []string, error) {
 		responseTypes[respType] = true
 	}
 
-	if c.PasswordConnector != "" {
+	if c.PasswordConnector != "" || passwordGrantAllConnectors(c) {
 		allGrants[oauth2.GrantTypePassword] = true
 	}
 

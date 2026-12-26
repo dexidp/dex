@@ -2,12 +2,15 @@ package server
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -302,6 +305,128 @@ func TestHandlePasswordAllowedConnectors(t *testing.T) {
 				require.Contains(t, rr.Body.String(), "Connector not allowed",
 					"rejection must be for the connector policy, not an unrelated reason")
 			}
+		})
+	}
+}
+
+func TestHandlePasswordAllConnectors(t *testing.T) {
+	const flag = "DEX_PASSWORD_GRANT_ALL_CONNECTORS"
+
+	tests := []struct {
+		name              string
+		flag              bool
+		passwordConnector string
+		allowedGrantTypes []string
+		connectorID       string
+		connectorGrants   []string
+		wantConnector     string
+		wantErr           string
+	}{
+		{
+			name:              "flag disabled",
+			allowedGrantTypes: []string{"password"},
+			connectorID:       "other",
+			wantErr:           "unsupported_grant_type",
+		},
+		{
+			name:        "grant not listed",
+			flag:        true,
+			connectorID: "other",
+			wantErr:     "unsupported_grant_type",
+		},
+		{
+			name:              "connector without grant types",
+			flag:              true,
+			allowedGrantTypes: []string{"password"},
+			connectorID:       "other",
+			wantConnector:     "other",
+		},
+		{
+			name:              "connector that lists the grant",
+			flag:              true,
+			allowedGrantTypes: []string{"password"},
+			connectorID:       "other",
+			connectorGrants:   []string{"password"},
+			wantConnector:     "other",
+		},
+		{
+			name:              "connector with other grant types",
+			flag:              true,
+			allowedGrantTypes: []string{"password"},
+			connectorID:       "other",
+			connectorGrants:   []string{"authorization_code"},
+			wantErr:           "Requested connector does not support this grant type.",
+		},
+		{
+			name:              "missing connector_id",
+			flag:              true,
+			allowedGrantTypes: []string{"password"},
+			wantErr:           "Missing connector_id.",
+		},
+		{
+			name:              "configured connector stays the only one",
+			flag:              true,
+			passwordConnector: "test",
+			allowedGrantTypes: []string{"password"},
+			connectorID:       "other",
+			wantConnector:     "test",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(flag, strconv.FormatBool(tc.flag))
+			httpServer, s := newTestServer(t, func(c *Config) {
+				c.PasswordConnector = tc.passwordConnector
+				c.AllowedGrantTypes = tc.allowedGrantTypes
+				c.Now = time.Now
+			})
+			defer httpServer.Close()
+
+			// Both connectors accept the same credentials.
+			mockConnectorDataTestStorage(t, s.storage)
+			require.NoError(t, s.storage.CreateConnector(t.Context(), storage.Connector{
+				ID:              "other",
+				Type:            "mockPassword",
+				Name:            "Other",
+				ResourceVersion: "1",
+				Config:          []byte(`{"username": "test", "password": "test"}`),
+				GrantTypes:      tc.connectorGrants,
+			}))
+
+			v := url.Values{}
+			v.Set("scope", "openid federated:id")
+			v.Set("grant_type", "password")
+			v.Set("username", "test")
+			v.Set("password", "test")
+			if tc.connectorID != "" {
+				v.Set("connector_id", tc.connectorID)
+			}
+			req := httptest.NewRequest(http.MethodPost, s.issuerURL.String()+"/token", bytes.NewBufferString(v.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.SetBasicAuth("test", "barfoo")
+
+			rr := httptest.NewRecorder()
+			s.ServeHTTP(rr, req)
+			if tc.wantErr != "" {
+				require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+				require.Contains(t, rr.Body.String(), tc.wantErr)
+				return
+			}
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+			var resp struct {
+				IDToken string `json:"id_token"`
+			}
+			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+			payload, err := base64.RawURLEncoding.DecodeString(strings.Split(resp.IDToken, ".")[1])
+			require.NoError(t, err)
+			var claims struct {
+				Federated struct {
+					ConnectorID string `json:"connector_id"`
+				} `json:"federated_claims"`
+			}
+			require.NoError(t, json.Unmarshal(payload, &claims))
+			require.Equal(t, tc.wantConnector, claims.Federated.ConnectorID)
 		})
 	}
 }
