@@ -879,6 +879,28 @@ func TestRefreshUpstreamRejection(t *testing.T) {
 	require.Equal(t, "invalid_grant", retrieveErr.ErrorCode)
 }
 
+// TestRefreshWithoutRefreshToken verifies that a refresh is refused with
+// connector.ErrNoRefreshToken when the provider issued no refresh token at login.
+func TestRefreshWithoutRefreshToken(t *testing.T) {
+	testServer, err := setupServer(map[string]interface{}{"sub": "subvalue"}, true)
+	require.NoError(t, err)
+	defer testServer.Close()
+
+	conn, err := newConnector(Config{
+		Issuer:       testServer.URL,
+		ClientID:     "clientID",
+		ClientSecret: "clientSecret",
+		Scopes:       []string{"openid"},
+		RedirectURI:  fmt.Sprintf("%s/callback", testServer.URL),
+	})
+	require.NoError(t, err)
+
+	_, err = conn.Refresh(t.Context(), connector.Scopes{OfflineAccess: true}, connector.Identity{
+		ConnectorData: []byte(`{"RefreshToken":""}`),
+	})
+	require.ErrorIs(t, err, connector.ErrNoRefreshToken)
+}
+
 func TestTokenIdentity(t *testing.T) {
 	tokenTypeAccess := "urn:ietf:params:oauth:token-type:access_token"
 	tokenTypeID := "urn:ietf:params:oauth:token-type:id_token"

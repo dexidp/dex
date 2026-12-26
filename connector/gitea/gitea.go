@@ -231,6 +231,9 @@ func (c *giteaConnector) Refresh(ctx context.Context, s connector.Scopes, ident 
 		RefreshToken: data.RefreshToken,
 		Expiry:       data.Expiry,
 	}
+	if err := connector.CheckRefreshable(tok); err != nil {
+		return ident, fmt.Errorf("gitea: %w", err)
+	}
 
 	client := oauth2.NewClient(ctx, &notifyRefreshTokenSource{
 		new: c.oauth2Config(s).TokenSource(ctx, tok),

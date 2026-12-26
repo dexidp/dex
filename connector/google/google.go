@@ -283,6 +283,9 @@ func (c *googleConnector) Refresh(ctx context.Context, s connector.Scopes, ident
 		RefreshToken: string(identity.ConnectorData),
 		Expiry:       time.Now().Add(-time.Hour),
 	}
+	if err := connector.CheckRefreshable(t); err != nil {
+		return identity, fmt.Errorf("google: %w", err)
+	}
 	token, err := c.oauth2Config.TokenSource(ctx, t).Token()
 	if err != nil {
 		return identity, fmt.Errorf("google: failed to get token: %w", err)
