@@ -4,10 +4,12 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -120,5 +122,57 @@ func TestRefreshWithoutRefreshToken(t *testing.T) {
 	_, err = c.Refresh(t.Context(), connector.Scopes{OfflineAccess: true}, connector.Identity{ConnectorData: connData})
 	if !errors.Is(err, connector.ErrNoRefreshToken) {
 		t.Fatalf("expected connector.ErrNoRefreshToken, got %v", err)
+	}
+}
+
+type trackingBody struct {
+	io.Reader
+	closed bool
+}
+
+func (b *trackingBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestUserGroupsClosesBodyPerPage(t *testing.T) {
+	var bodies []*trackingBody
+	page := 0
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if page > 0 && !bodies[page-1].closed {
+				t.Errorf("page %d response body was not closed before fetching page %d", page, page+1)
+			}
+			var payload string
+			if page == 0 {
+				payload = `[{"name":"eng","organization":{"username":"acme"}}]`
+			} else {
+				payload = `[]`
+			}
+			b := &trackingBody{Reader: strings.NewReader(payload)}
+			bodies = append(bodies, b)
+			page++
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     "200 OK",
+				Header:     make(http.Header),
+				Body:       b,
+			}, nil
+		}),
+	}
+	c := giteaConnector{baseURL: "https://gitea.example.test"}
+	groups, err := c.userGroups(t.Context(), client)
+	if err != nil {
+		t.Fatalf("userGroups returned error: %v", err)
+	}
+	expectEquals(t, groups, []string{"acme", "acme:eng"})
+	for i, b := range bodies {
+		if !b.closed {
+			t.Errorf("page %d body left open", i+1)
+		}
 	}
 }

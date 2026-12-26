@@ -7,7 +7,6 @@ import (
 	"context"
 	"html/template"
 	"net/http"
-	"net/url"
 	"strings"
 
 	conns "github.com/dexidp/dex/server/connectors"
@@ -81,16 +80,17 @@ func (h *Handler) handleAuthorization(w http.ResponseWriter, r *http.Request) {
 	r.Form.Del("connector_id")
 
 	// Construct a URL with all of the arguments in its query
-	connURL := url.URL{
-		RawQuery: r.Form.Encode(),
+	connectorURL := func(connID string) string {
+		u := h.connectorLoginURL(connID)
+		u.RawQuery = r.Form.Encode()
+		return u.String()
 	}
 
 	// Redirect if a client chooses a specific connector_id
 	if connectorID != "" {
 		for _, c := range connectors {
 			if c.ID == connectorID {
-				connURL.Path = h.IssuerURL.AbsPath("/auth", url.PathEscape(c.ID))
-				http.Redirect(w, r, connURL.String(), http.StatusFound)
+				http.Redirect(w, r, connectorURL(c.ID), http.StatusFound)
 				return
 			}
 		}
@@ -99,8 +99,7 @@ func (h *Handler) handleAuthorization(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(connectors) == 1 && !h.AlwaysShowLogin {
-		connURL.Path = h.IssuerURL.AbsPath("/auth", url.PathEscape(connectors[0].ID))
-		http.Redirect(w, r, connURL.String(), http.StatusFound)
+		http.Redirect(w, r, connectorURL(connectors[0].ID), http.StatusFound)
 		return
 	}
 
@@ -135,8 +134,7 @@ func (h *Handler) handleAuthorization(w http.ResponseWriter, r *http.Request) {
 					if c.ID != session.ConnectorID {
 						continue
 					}
-					connURL.Path = h.IssuerURL.AbsPath("/auth", url.PathEscape(session.ConnectorID))
-					http.Redirect(w, r, connURL.String(), http.StatusFound)
+					http.Redirect(w, r, connectorURL(session.ConnectorID), http.StatusFound)
 					return
 				}
 			}
@@ -151,12 +149,11 @@ func (h *Handler) handleAuthorization(w http.ResponseWriter, r *http.Request) {
 
 	connectorInfos := make([]templates.ConnectorInfo, 0, len(connectors))
 	for _, conn := range connectors {
-		connURL.Path = h.IssuerURL.AbsPath("/auth", url.PathEscape(conn.ID))
 		connectorInfos = append(connectorInfos, templates.ConnectorInfo{
 			ID:   conn.ID,
 			Name: conn.Name,
 			Type: conn.Type,
-			URL:  template.URL(connURL.String()),
+			URL:  template.URL(connectorURL(conn.ID)),
 		})
 	}
 
