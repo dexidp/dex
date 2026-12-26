@@ -16,6 +16,7 @@ func toStorageKeys(keys *db.Keys) storage.Keys {
 		SigningKeyPub:    &keys.SigningKeyPub,
 		VerificationKeys: keys.VerificationKeys,
 		NextRotation:     keys.NextRotation,
+		IDTokensValidFor: keys.IDTokensValidFor,
 	}
 }
 

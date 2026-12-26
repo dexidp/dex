@@ -494,12 +494,12 @@ func (c *conn) UpdateKeys(ctx context.Context, updater func(old storage.Keys) (s
 		if firstUpdate {
 			_, err = tx.Exec(`
 				insert into keys (
-					id, verification_keys, signing_key, signing_key_pub, next_rotation
+					id, verification_keys, signing_key, signing_key_pub, next_rotation, id_tokens_valid_for
 				)
-				values ($1, $2, $3, $4, $5);
+				values ($1, $2, $3, $4, $5, $6);
 			`,
 				keysRowID, encoder(nk.VerificationKeys), encoder(nk.SigningKey),
-				encoder(nk.SigningKeyPub), nk.NextRotation,
+				encoder(nk.SigningKeyPub), nk.NextRotation, nk.IDTokensValidFor,
 			)
 			if err != nil {
 				return fmt.Errorf("insert: %v", err)
@@ -511,11 +511,12 @@ func (c *conn) UpdateKeys(ctx context.Context, updater func(old storage.Keys) (s
 				    verification_keys = $1,
 					signing_key = $2,
 					signing_key_pub = $3,
-					next_rotation = $4
-				where id = $5;
+					next_rotation = $4,
+					id_tokens_valid_for = $5
+				where id = $6;
 			`,
 				encoder(nk.VerificationKeys), encoder(nk.SigningKey),
-				encoder(nk.SigningKeyPub), nk.NextRotation, keysRowID,
+				encoder(nk.SigningKeyPub), nk.NextRotation, nk.IDTokensValidFor, keysRowID,
 			)
 			if err != nil {
 				return fmt.Errorf("update: %v", err)
@@ -532,12 +533,12 @@ func (c *conn) GetKeys(ctx context.Context) (keys storage.Keys, err error) {
 func getKeys(ctx context.Context, q querier) (keys storage.Keys, err error) {
 	err = q.QueryRow(`
 		select
-			verification_keys, signing_key, signing_key_pub, next_rotation
+			verification_keys, signing_key, signing_key_pub, next_rotation, id_tokens_valid_for
 		from keys
 		where id=$1
 	`, keysRowID).Scan(
 		decoder(&keys.VerificationKeys), decoder(&keys.SigningKey),
-		decoder(&keys.SigningKeyPub), &keys.NextRotation,
+		decoder(&keys.SigningKeyPub), &keys.NextRotation, &keys.IDTokensValidFor,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {

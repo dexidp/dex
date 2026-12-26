@@ -85,6 +85,27 @@ func (_u *KeysUpdate) SetNillableNextRotation(v *time.Time) *KeysUpdate {
 	return _u
 }
 
+// SetIDTokensValidFor sets the "id_tokens_valid_for" field.
+func (_u *KeysUpdate) SetIDTokensValidFor(v time.Duration) *KeysUpdate {
+	_u.mutation.ResetIDTokensValidFor()
+	_u.mutation.SetIDTokensValidFor(v)
+	return _u
+}
+
+// SetNillableIDTokensValidFor sets the "id_tokens_valid_for" field if the given value is not nil.
+func (_u *KeysUpdate) SetNillableIDTokensValidFor(v *time.Duration) *KeysUpdate {
+	if v != nil {
+		_u.SetIDTokensValidFor(*v)
+	}
+	return _u
+}
+
+// AddIDTokensValidFor adds value to the "id_tokens_valid_for" field.
+func (_u *KeysUpdate) AddIDTokensValidFor(v time.Duration) *KeysUpdate {
+	_u.mutation.AddIDTokensValidFor(v)
+	return _u
+}
+
 // Mutation returns the KeysMutation object of the builder.
 func (_u *KeysUpdate) Mutation() *KeysMutation {
 	return _u.mutation
@@ -142,6 +163,12 @@ func (_u *KeysUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.NextRotation(); ok {
 		_spec.SetField(keys.FieldNextRotation, field.TypeTime, value)
+	}
+	if value, ok := _u.mutation.IDTokensValidFor(); ok {
+		_spec.SetField(keys.FieldIDTokensValidFor, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedIDTokensValidFor(); ok {
+		_spec.AddField(keys.FieldIDTokensValidFor, field.TypeInt64, value)
 	}
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
@@ -214,6 +241,27 @@ func (_u *KeysUpdateOne) SetNillableNextRotation(v *time.Time) *KeysUpdateOne {
 	if v != nil {
 		_u.SetNextRotation(*v)
 	}
+	return _u
+}
+
+// SetIDTokensValidFor sets the "id_tokens_valid_for" field.
+func (_u *KeysUpdateOne) SetIDTokensValidFor(v time.Duration) *KeysUpdateOne {
+	_u.mutation.ResetIDTokensValidFor()
+	_u.mutation.SetIDTokensValidFor(v)
+	return _u
+}
+
+// SetNillableIDTokensValidFor sets the "id_tokens_valid_for" field if the given value is not nil.
+func (_u *KeysUpdateOne) SetNillableIDTokensValidFor(v *time.Duration) *KeysUpdateOne {
+	if v != nil {
+		_u.SetIDTokensValidFor(*v)
+	}
+	return _u
+}
+
+// AddIDTokensValidFor adds value to the "id_tokens_valid_for" field.
+func (_u *KeysUpdateOne) AddIDTokensValidFor(v time.Duration) *KeysUpdateOne {
+	_u.mutation.AddIDTokensValidFor(v)
 	return _u
 }
 
@@ -304,6 +352,12 @@ func (_u *KeysUpdateOne) sqlSave(ctx context.Context) (_node *Keys, err error) {
 	}
 	if value, ok := _u.mutation.NextRotation(); ok {
 		_spec.SetField(keys.FieldNextRotation, field.TypeTime, value)
+	}
+	if value, ok := _u.mutation.IDTokensValidFor(); ok {
+		_spec.SetField(keys.FieldIDTokensValidFor, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedIDTokensValidFor(); ok {
+		_spec.AddField(keys.FieldIDTokensValidFor, field.TypeInt64, value)
 	}
 	_node = &Keys{config: _u.config}
 	_spec.Assign = _node.assignValues
