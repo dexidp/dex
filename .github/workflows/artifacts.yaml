@@ -139,6 +139,7 @@ jobs:
             ${{ steps.meta.outputs.labels }}
           # cache-from: type=gha
           # cache-to: type=gha,mode=max
+          sbom: true
           outputs: ${{ steps.build-output.outputs.value }}
           # push: ${{ inputs.publish }}
 
