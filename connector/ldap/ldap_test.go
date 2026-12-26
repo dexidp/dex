@@ -3,10 +3,16 @@ package ldap
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"os"
 	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-ldap/ldap/v3"
 	"github.com/kylelemons/godebug/pretty"
@@ -22,6 +28,7 @@ const (
 	connectLDAPS
 	connectLDAP
 	connectInsecureSkipVerify
+	connectFailover
 )
 
 // subtest is a login test against a given schema.
@@ -539,6 +546,30 @@ func TestLDAPS(t *testing.T) {
 	runTests(t, connectLDAPS, c, tests)
 }
 
+func TestLoginAfterFailover(t *testing.T) {
+	c := &Config{}
+	c.UserSearch.BaseDN = "ou=People,ou=TestLDAPS,dc=example,dc=org"
+	c.UserSearch.NameAttr = "cn"
+	c.UserSearch.EmailAttr = "mail"
+	c.UserSearch.IDAttr = "DN"
+	c.UserSearch.Username = UsernameAttributes{"cn"}
+
+	tests := []subtest{
+		{
+			name:     "validpassword",
+			username: "jane",
+			password: "foo",
+			want: connector.Identity{
+				UserID:        "cn=jane,ou=People,ou=TestLDAPS,dc=example,dc=org",
+				Username:      "jane",
+				Email:         "janedoe@example.com",
+				EmailVerified: true,
+			},
+		},
+	}
+	runTests(t, connectFailover, c, tests)
+}
+
 func TestUsernamePrompt(t *testing.T) {
 	tests := map[string]struct {
 		config   Config
@@ -564,6 +595,220 @@ func TestUsernamePrompt(t *testing.T) {
 	}
 }
 
+// fakeServer answers the first request of each connection, a bind or a StartTLS,
+// with the LDAP result code.
+type fakeServer struct {
+	addr                 string
+	code, requests, open atomic.Int32
+}
+
+const (
+	noAnswer = -1
+	// notice is a message that no request asked for, such as a notice of
+	// disconnection.
+	notice = -2
+)
+
+func serve(t *testing.T, code int32) *fakeServer {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	s := &fakeServer{addr: l.Addr().String()}
+	s.code.Store(code)
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			s.open.Add(1)
+			go func() {
+				defer s.open.Add(-1)
+				defer conn.Close()
+				request := make([]byte, 1024)
+				if n, _ := conn.Read(request); n == 0 {
+					return
+				}
+				s.requests.Add(1)
+				// The tag of a response is the one of the request plus one.
+				id, tag, code := byte(1), request[5]+1, s.code.Load()
+				if code == notice {
+					id, code = 0, ldap.LDAPResultUnavailable
+				}
+				if code != noAnswer {
+					conn.Write([]byte{0x30, 12, 2, 1, id, tag, 7, 10, 1, byte(code), 4, 0, 4, 0})
+				}
+				io.Copy(io.Discard, conn)
+			}()
+		}
+	}()
+	return s
+}
+
+func (s *fakeServer) wantRequests(t *testing.T, want int32) {
+	t.Helper()
+	if got := s.requests.Load(); got != want {
+		t.Errorf("got %d requests, want %d", got, want)
+	}
+}
+
+func TestHosts(t *testing.T) {
+	open := func(t *testing.T, hosts ...string) *ldapConnector {
+		c := &Config{Hosts: hosts, InsecureNoSSL: true, BindDN: "cn=admin", BindPW: "admin"}
+		c.UserSearch.BaseDN = "ou=People,dc=example,dc=org"
+		c.UserSearch.Username = UsernameAttributes{"uid"}
+		conn, err := c.openConnector(slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if limit := conn.connectTimeout > 0; limit != (len(hosts) > 1) {
+			t.Fatalf("got limit %s for %d servers", conn.connectTimeout, len(hosts))
+		}
+		if len(hosts) > 1 {
+			conn.connectTimeout = 100 * time.Millisecond
+		}
+		return conn
+	}
+	connect := func(c *ldapConnector) error {
+		return c.do(t.Context(), func(*ldap.Conn) error { return nil })
+	}
+	aMinuteLater := func(s *server) {
+		s.failedAt.Add(-int64(failoverRetryAfter))
+	}
+
+	for name, code := range map[string]int32{
+		"no answer":   noAnswer,
+		"unavailable": ldap.LDAPResultUnavailable,
+	} {
+		t.Run(name, func(t *testing.T) {
+			first, second := serve(t, code), serve(t, ldap.LDAPResultSuccess)
+			c := open(t, first.addr, second.addr)
+			for range 2 {
+				if err := connect(c); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first.wantRequests(t, 1)
+			second.wantRequests(t, 2)
+
+			aMinuteLater(c.servers[0])
+			var wg sync.WaitGroup
+			for range 5 {
+				wg.Go(func() {
+					if err := connect(c); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			wg.Wait()
+			first.wantRequests(t, 2)
+
+			first.code.Store(ldap.LDAPResultSuccess)
+			aMinuteLater(c.servers[0])
+			for range 2 {
+				if err := connect(c); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first.wantRequests(t, 4)
+		})
+	}
+
+	for name, code := range map[string]int32{
+		"no TLS handshake":   ldap.LDAPResultSuccess,
+		"notice in StartTLS": notice,
+	} {
+		t.Run(name, func(t *testing.T) {
+			first, second := serve(t, code), serve(t, ldap.LDAPResultSuccess)
+			c := open(t, first.addr, second.addr)
+			c.InsecureNoSSL, c.StartTLS = false, true
+			if err := connect(c); err == nil {
+				t.Error("expected an error")
+			}
+			second.wantRequests(t, 1)
+		})
+	}
+
+	t.Run("one server", func(t *testing.T) {
+		first := serve(t, ldap.LDAPResultUnavailable)
+		err := connect(open(t, first.addr))
+		if want := `ldap: initial bind for user "cn=admin" failed: LDAP Result Code 52 "Unavailable": `; err == nil || err.Error() != want {
+			t.Errorf("got error %v, want %s", err, want)
+		}
+		for deadline := time.Now().Add(5 * time.Second); first.open.Load() > 0; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the connection is still open")
+			}
+		}
+	})
+
+	t.Run("server names", func(t *testing.T) {
+		c := open(t, "ldap1.example.com", "ldap2.example.com:1636")
+		for i, want := range []string{"ldap1.example.com", "ldap2.example.com"} {
+			if got := c.servers[i].tlsConfig.ServerName; got != want {
+				t.Errorf("got server name %q, want %q", got, want)
+			}
+		}
+	})
+
+	t.Run("slow login", func(t *testing.T) {
+		first := serve(t, ldap.LDAPResultSuccess)
+		c := open(t, first.addr, first.addr)
+		err := c.do(t.Context(), func(conn *ldap.Conn) error {
+			failed := make(chan error, 1)
+			go func() { failed <- conn.Bind("cn=jane", "foo") }()
+			select {
+			case err := <-failed:
+				return err
+			case <-time.After(2 * c.connectTimeout):
+				return nil
+			}
+		})
+		if err != nil {
+			t.Error(err)
+		}
+	})
+
+	t.Run("wrong bindPW", func(t *testing.T) {
+		first, second := serve(t, ldap.LDAPResultInvalidCredentials), serve(t, ldap.LDAPResultSuccess)
+		c := open(t, first.addr, second.addr)
+		for range 2 {
+			if err := connect(c); !ldap.IsErrorWithCode(err, ldap.LDAPResultInvalidCredentials) {
+				t.Errorf("got error %v, want invalid credentials", err)
+			}
+		}
+		second.wantRequests(t, 0)
+	})
+
+	t.Run("all fail", func(t *testing.T) {
+		first, second := serve(t, ldap.LDAPResultBusy), serve(t, ldap.LDAPResultUnavailable)
+		c := open(t, first.addr, second.addr)
+		for range 2 {
+			err := connect(c)
+			if err == nil || !strings.Contains(err.Error(), first.addr) || !strings.Contains(err.Error(), second.addr) {
+				t.Errorf("got error %v, want one with %s and %s", err, first.addr, second.addr)
+			}
+		}
+		second.wantRequests(t, 2)
+	})
+
+	for name, c := range map[string]Config{
+		"host and hosts": {Host: "a.example.com", Hosts: []string{"b.example.com"}},
+		"empty host":     {Hosts: []string{"a.example.com", ""}},
+		"no host":        {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c.UserSearch.BaseDN = "ou=People,dc=example,dc=org"
+			c.UserSearch.Username = UsernameAttributes{"uid"}
+			if _, err := c.openConnector(slog.New(slog.DiscardHandler)); err == nil {
+				t.Error("expected an error")
+			}
+		})
+	}
+}
+
 func TestDefaultPort(t *testing.T) {
 	tests := []struct {
 		name string
@@ -573,6 +818,9 @@ func TestDefaultPort(t *testing.T) {
 		{name: "ldaps", want: "ldap.example.com:636"},
 		{name: "insecure", conf: Config{InsecureNoSSL: true}, want: "ldap.example.com:389"},
 		{name: "starttls", conf: Config{StartTLS: true}, want: "ldap.example.com:389"},
+		{name: "empty port", conf: Config{Host: "ldap.example.com:"}, want: "ldap.example.com:636"},
+		{name: "ipv6", conf: Config{Host: "2001:db8::"}, want: "[2001:db8::]:636"},
+		{name: "ipv6 in brackets", conf: Config{Host: "[::1]"}, want: "[::1]:636"},
 		{name: "explicit port", conf: Config{Host: "ldap.example.com:1389", StartTLS: true}, want: "ldap.example.com:1389"},
 	}
 
@@ -589,8 +837,8 @@ func TestDefaultPort(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if conn.Host != tt.want {
-				t.Errorf("got host %q, want %q", conn.Host, tt.want)
+			if got := conn.servers[0].addr; got != tt.want {
+				t.Errorf("got host %q, want %q", got, tt.want)
 			}
 		})
 	}
@@ -853,6 +1101,9 @@ func runTests(t *testing.T, connMethod connectionMethod, config *Config, tests [
 	case connectLDAP:
 		c.Host = fmt.Sprintf("%s:%s", ldapHost, getenv("DEX_LDAP_PORT", "389"))
 		c.InsecureNoSSL = true
+	case connectFailover:
+		c.Hosts = []string{"127.0.0.1:1", fmt.Sprintf("%s:%s", ldapHost, getenv("DEX_LDAP_TLS_PORT", "636"))}
+		c.RootCA = "testdata/certs/ca.crt"
 	}
 
 	c.BindDN = "cn=admin,dc=example,dc=org"

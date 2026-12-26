@@ -6,13 +6,15 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
-	"net/url"
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/go-ldap/ldap/v3"
 
@@ -95,6 +97,10 @@ type Config struct {
 	// The host and optional port of the LDAP server. If port isn't supplied, it will be
 	// guessed based on the TLS configuration: 389 for insecureNoSSL or startTLS, 636 otherwise.
 	Host string `json:"host"`
+
+	// Use this in place of host for several LDAP servers with the same data. Each
+	// connection goes to the first server that accepts it and the bindDN.
+	Hosts []string `json:"hosts"`
 
 	// Required if LDAP host does not use TLS.
 	InsecureNoSSL bool `json:"insecureNoSSL"`
@@ -309,38 +315,25 @@ func (c *Config) OpenConnector(logger *slog.Logger) (interface {
 }
 
 func (c *Config) openConnector(logger *slog.Logger) (*ldapConnector, error) {
-	requiredFields := []struct {
-		name string
-		val  string
-	}{
-		{"host", c.Host},
-		{"userSearch.baseDN", c.UserSearch.BaseDN},
+	hosts := c.Hosts
+	if len(hosts) == 0 {
+		hosts = []string{c.Host}
+	} else if c.Host != "" {
+		return nil, fmt.Errorf("ldap: only one of the fields %q and %q can be set", "host", "hosts")
+	}
+	if slices.Contains(hosts, "") {
+		return nil, fmt.Errorf("ldap: missing required field %q", "host")
 	}
 
-	for _, field := range requiredFields {
-		if field.val == "" {
-			return nil, fmt.Errorf("ldap: missing required field %q", field.name)
-		}
+	if c.UserSearch.BaseDN == "" {
+		return nil, fmt.Errorf("ldap: missing required field %q", "userSearch.baseDN")
 	}
 
 	if len(c.UserSearch.Username) == 0 {
 		return nil, fmt.Errorf("ldap: missing required field %q", "userSearch.username")
 	}
 
-	var (
-		host string
-		err  error
-	)
-	if host, _, err = net.SplitHostPort(c.Host); err != nil {
-		host = c.Host
-		if c.InsecureNoSSL || c.StartTLS {
-			c.Host += ":389"
-		} else {
-			c.Host += ":636"
-		}
-	}
-
-	tlsConfig := &tls.Config{ServerName: host, InsecureSkipVerify: c.InsecureSkipVerify}
+	tlsConfig := &tls.Config{InsecureSkipVerify: c.InsecureSkipVerify}
 	if c.RootCA != "" || len(c.RootCAData) != 0 {
 		data := c.RootCAData
 		if len(data) == 0 {
@@ -363,6 +356,24 @@ func (c *Config) openConnector(logger *slog.Logger) (*ldapConnector, error) {
 		}
 		tlsConfig.Certificates = append(tlsConfig.Certificates, cert)
 	}
+
+	servers := make([]*server, 0, len(hosts))
+	for _, host := range hosts {
+		name, port, err := net.SplitHostPort(host)
+		if err != nil {
+			name = strings.Trim(host, "[]")
+		}
+		if port == "" {
+			port = "636"
+			if c.InsecureNoSSL || c.StartTLS {
+				port = "389"
+			}
+		}
+		s := &server{addr: net.JoinHostPort(name, port), tlsConfig: tlsConfig.Clone()}
+		s.tlsConfig.ServerName = name
+		servers = append(servers, s)
+	}
+
 	userSearchScope, ok := parseScope(c.UserSearch.Scope)
 	if !ok {
 		return nil, fmt.Errorf("userSearch.Scope unknown value %q", c.UserSearch.Scope)
@@ -395,10 +406,13 @@ func (c *Config) openConnector(logger *slog.Logger) (*ldapConnector, error) {
 		Config:           *c,
 		userSearchScope:  userSearchScope,
 		groupSearchScope: groupSearchScope,
-		tlsConfig:        tlsConfig,
+		servers:          servers,
 		usernameAttrs:    c.UserSearch.Username,
 		logger:           logger,
 		krbConf:          krbConf,
+	}
+	if len(servers) > 1 {
+		lc.connectTimeout = failoverTimeout
 	}
 	return lc, nil
 }
@@ -409,13 +423,40 @@ var (
 	_ connector.SPNEGOAware       = (*ldapConnector)(nil)
 )
 
+const (
+	// ldap.DefaultTimeout is a minute, which is too long to wait before the next
+	// server is tried.
+	failoverTimeout = 5 * time.Second
+	// How long a server that failed is tried after the others.
+	failoverRetryAfter = time.Minute
+)
+
+type server struct {
+	addr      string
+	tlsConfig *tls.Config
+	// failedAt is the Unix time in nanoseconds of the last failed connection.
+	failedAt atomic.Int64
+}
+
+// failedRecently is false for one caller when the time is over, so that the
+// other logins don't wait for the same server.
+func (s *server) failedRecently() bool {
+	failedAt, now := s.failedAt.Load(), time.Now()
+	return now.Sub(time.Unix(0, failedAt)) < failoverRetryAfter ||
+		failedAt != 0 && !s.failedAt.CompareAndSwap(failedAt, now.UnixNano())
+}
+
 type ldapConnector struct {
 	Config
 
 	userSearchScope  int
 	groupSearchScope int
 
-	tlsConfig *tls.Config
+	servers []*server
+	// connectTimeout limits a new connection, from the dial to the bind. It is
+	// zero for one server: then only the dial and the handshake of LDAPS have a
+	// limit.
+	connectTimeout time.Duration
 
 	usernameAttrs []string
 
@@ -438,43 +479,98 @@ type ldapConnector struct {
 // returning.
 func (c *ldapConnector) do(_ context.Context, f func(c *ldap.Conn) error) error {
 	// TODO(ericchiang): support context here
-	var (
-		conn *ldap.Conn
-		err  error
-	)
-
-	switch {
-	case c.InsecureNoSSL:
-		u := url.URL{Scheme: "ldap", Host: c.Host}
-		conn, err = ldap.DialURL(u.String())
-	case c.StartTLS:
-		u := url.URL{Scheme: "ldap", Host: c.Host}
-		conn, err = ldap.DialURL(u.String())
-		if err != nil {
-			return fmt.Errorf("failed to connect: %v", err)
-		}
-		if err := conn.StartTLS(c.tlsConfig); err != nil {
-			return fmt.Errorf("start TLS failed: %v", err)
-		}
-	default:
-		u := url.URL{Scheme: "ldaps", Host: c.Host}
-		conn, err = ldap.DialURL(u.String(), ldap.DialWithTLSConfig(c.tlsConfig))
-	}
+	conn, err := c.connect()
 	if err != nil {
-		return fmt.Errorf("failed to connect: %v", err)
+		return err
 	}
 	defer conn.Close()
+
+	return f(conn)
+}
+
+// connect returns a connection to the first server that accepts it. Servers
+// that failed recently come last.
+func (c *ldapConnector) connect() (*ldap.Conn, error) {
+	if len(c.servers) == 1 {
+		return c.connectTo(c.servers[0])
+	}
+
+	var servers, failed []*server
+	for _, s := range c.servers {
+		if s.failedRecently() {
+			failed = append(failed, s)
+		} else {
+			servers = append(servers, s)
+		}
+	}
+
+	var errs []error
+	for _, s := range append(servers, failed...) {
+		conn, err := c.connectTo(s)
+		if err == nil {
+			s.failedAt.Store(0)
+			return conn, nil
+		}
+		err = fmt.Errorf("%s: %w", s.addr, err)
+		// The other servers refuse a wrong bindPW too, and each attempt can count
+		// towards an account lockout.
+		if ldap.IsErrorWithCode(err, ldap.LDAPResultInvalidCredentials) {
+			return nil, err
+		}
+		s.failedAt.Store(time.Now().UnixNano())
+		c.logger.Warn("ldap server failed", "err", err)
+		errs = append(errs, err)
+	}
+	return nil, errors.Join(errs...)
+}
+
+func (c *ldapConnector) connectTo(s *server) (_ *ldap.Conn, err error) {
+	dialer := &net.Dialer{Timeout: ldap.DefaultTimeout}
+	if c.connectTimeout > 0 {
+		dialer.Deadline = time.Now().Add(c.connectTimeout)
+	}
+	useTLS := !c.InsecureNoSSL && !c.StartTLS
+	var netConn net.Conn
+	if useTLS {
+		netConn, err = tls.DialWithDialer(dialer, "tcp", s.addr, s.tlsConfig)
+	} else {
+		netConn, err = dialer.Dial("tcp", s.addr)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to connect: %w", ldap.NewError(ldap.ErrorNetwork, err))
+	}
+	netConn.SetDeadline(dialer.Deadline)
+	conn := ldap.NewConn(netConn, useTLS)
+	// The deadline is not enough: while StartTLS waits for its answer, any other
+	// message of the server stops the reader.
+	conn.SetTimeout(time.Until(dialer.Deadline))
+	conn.Start()
+	defer func() {
+		if err != nil {
+			conn.Close()
+		}
+	}()
+
+	if c.StartTLS && !c.InsecureNoSSL {
+		if err := conn.StartTLS(s.tlsConfig); err != nil {
+			return nil, fmt.Errorf("start TLS failed: %w", err)
+		}
+	}
 
 	// If bindDN and bindPW are empty this will default to an anonymous bind.
 	if c.BindDN == "" && c.BindPW == "" {
 		if err := conn.UnauthenticatedBind(""); err != nil {
-			return fmt.Errorf("ldap: initial anonymous bind failed: %v", err)
+			return nil, fmt.Errorf("ldap: initial anonymous bind failed: %w", err)
 		}
 	} else if err := conn.Bind(c.BindDN, c.BindPW); err != nil {
-		return fmt.Errorf("ldap: initial bind for user %q failed: %v", c.BindDN, err)
+		return nil, fmt.Errorf("ldap: initial bind for user %q failed: %w", c.BindDN, err)
 	}
-
-	return f(conn)
+	conn.SetTimeout(0)
+	netConn.SetDeadline(time.Time{})
+	if conn.IsClosing() {
+		return nil, fmt.Errorf("failed to connect: %w", ldap.NewError(ldap.ErrorNetwork, errors.New("connection closed after the bind")))
+	}
+	return conn, nil
 }
 
 func (c *ldapConnector) getAttrs(e ldap.Entry, name string) []string {
