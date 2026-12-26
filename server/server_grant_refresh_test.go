@@ -94,6 +94,45 @@ func mockRefreshTokenTestStorage(t *testing.T, s storage.Storage, useObsolete bo
 	require.NoError(t, err)
 }
 
+// TestRefreshWithUnavailableConnector checks that a refresh through a connector
+// that exists but fails to open is answered as a temporary failure, and keeps the
+// refresh token, while a deleted connector is still a bad request.
+func TestRefreshWithUnavailableConnector(t *testing.T) {
+	httpServer, s := newTestServer(t, nil)
+	defer httpServer.Close()
+	mockRefreshTokenTestStorage(t, s.storage, false)
+	ctx := t.Context()
+	tokenData, err := internal.Marshal(&internal.RefreshToken{RefreshId: "test", Token: "bar"})
+	require.NoError(t, err)
+
+	oauth2Error := func(rr *httptest.ResponseRecorder) string {
+		var resp struct {
+			Error string `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp), rr.Body.String())
+		return resp.Error
+	}
+
+	// A connector type that cannot be resolved fails to open, as a connector
+	// whose provider is down does.
+	require.NoError(t, s.storage.UpdateConnector(ctx, "test", func(c storage.Connector) (storage.Connector, error) {
+		c.Type = "unknown"
+		c.ResourceVersion = "2"
+		return c, nil
+	}))
+	rr := doRefreshGrant(t, s, tokenData, 0)
+	require.Equal(t, http.StatusServiceUnavailable, rr.Code, rr.Body.String())
+	require.Equal(t, "server_error", oauth2Error(rr))
+	require.Equal(t, "30", rr.Header().Get("Retry-After"))
+	_, err = s.storage.GetRefresh(ctx, "test")
+	require.NoError(t, err, "the refresh token must be kept for a later retry")
+
+	require.NoError(t, s.storage.DeleteConnector(ctx, "test"))
+	rr = doRefreshGrant(t, s, tokenData, 0)
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	require.Equal(t, "invalid_request", oauth2Error(rr))
+}
+
 func TestRefreshTokenExpirationScenarios(t *testing.T) {
 	t0 := time.Now()
 	tests := []struct {
