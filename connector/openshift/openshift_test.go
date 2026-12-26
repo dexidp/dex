@@ -258,7 +258,9 @@ func TestRefreshIdentityFailure(t *testing.T) {
 	oldID := connector.Identity{ConnectorData: data}
 
 	identity, err := oc.Refresh(context.Background(), connector.Scopes{Groups: true}, oldID)
-	expectNotNil(t, err)
+	if !errors.Is(err, connector.ErrNoRefreshToken) {
+		t.Fatalf("expected connector.ErrNoRefreshToken, got %v", err)
+	}
 	expectEquals(t, connector.Identity{}, identity)
 }
 
