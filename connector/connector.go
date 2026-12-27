@@ -243,6 +243,30 @@ type PasswordConnector interface {
 	Login(ctx context.Context, s Scopes, username, password string) (identity Identity, validPassword bool, err error)
 }
 
+// LoginRequest describes the login a client asked for. Its fields are not
+// specific to an upstream identity provider: a connector passes on what its
+// provider supports and ignores the rest.
+type LoginRequest struct {
+	// Scopes is the additional data the client requested about the end user.
+	Scopes Scopes
+
+	// CallbackURL is the URL the provider must redirect the user back to.
+	CallbackURL string
+
+	// State identifies the login. The provider must return it on the callback.
+	State string
+
+	// LoginHint is the OpenID Connect "login_hint" parameter of the client's
+	// request: the identifier the end user is expected to sign in with, such as
+	// an email address. The client sets it freely, so it is not validated.
+	LoginHint string
+
+	// Prompt is the validated OpenID Connect "prompt" parameter of the client's
+	// request: values among "login", "consent" and "select_account", separated by
+	// spaces. The server answers "none" itself and never passes it to a connector.
+	Prompt string
+}
+
 // CallbackConnector is an interface implemented by connectors which use an OAuth
 // style redirect flow to determine user information.
 type CallbackConnector interface {
@@ -259,7 +283,7 @@ type CallbackConnector interface {
 	// requested if one has already been issues. There's no good general answer
 	// for these kind of restrictions, and may require this package to become more
 	// aware of the global set of user/connector interactions.
-	LoginURL(s Scopes, callbackURL, state string) (string, []byte, error)
+	LoginURL(req LoginRequest) (string, []byte, error)
 
 	// Handle the callback to the server and return an identity.
 	HandleCallback(s Scopes, connData []byte, r *http.Request) (identity Identity, err error)

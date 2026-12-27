@@ -239,9 +239,9 @@ func matchHostedDomain(claim string, allowed []string) bool {
 	return false
 }
 
-func (c *googleConnector) LoginURL(s connector.Scopes, callbackURL, state string) (string, []byte, error) {
-	if c.redirectURI != callbackURL {
-		return "", nil, fmt.Errorf("expected callback URL %q did not match the URL in the config %q", callbackURL, c.redirectURI)
+func (c *googleConnector) LoginURL(req connector.LoginRequest) (string, []byte, error) {
+	if c.redirectURI != req.CallbackURL {
+		return "", nil, fmt.Errorf("expected callback URL %q did not match the URL in the config %q", req.CallbackURL, c.redirectURI)
 	}
 
 	var opts []oauth2.AuthCodeOption
@@ -253,11 +253,56 @@ func (c *googleConnector) LoginURL(s connector.Scopes, callbackURL, state string
 		opts = append(opts, oauth2.SetAuthURLParam("hd", preferredDomain))
 	}
 
-	if s.OfflineAccess {
-		opts = append(opts, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", c.promptType))
+	if req.LoginHint != "" {
+		opts = append(opts, oauth2.SetAuthURLParam("login_hint", req.LoginHint))
 	}
 
-	return c.oauth2Config.AuthCodeURL(state, opts...), nil, nil
+	prompt := googlePrompt(c.promptType, req.Prompt, req.Scopes.OfflineAccess)
+	if req.Scopes.OfflineAccess {
+		opts = append(opts, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", prompt))
+	} else if prompt != "" {
+		opts = append(opts, oauth2.SetAuthURLParam("prompt", prompt))
+	}
+
+	return c.oauth2Config.AuthCodeURL(req.State, opts...), nil, nil
+}
+
+// googlePrompt returns the prompt parameter to send to Google.
+//
+// Of the requested values, "consent" and "select_account" are passed on.
+// "login" has no equivalent at Google and is dropped.
+//
+// When offline access is requested, the configured prompt type is kept and
+// the requested values are added to it: Google gives a refresh token only
+// when it shows its consent screen or on the first grant, so dropping
+// "consent" from an offline request would leave Dex without a refresh token
+// for a user it has none for. A configured "none" is replaced, because Google
+// refuses it together with other values.
+func googlePrompt(configured, requested string, offlineAccess bool) string {
+	var values []string
+	for _, v := range strings.Fields(requested) {
+		if v == "consent" || v == "select_account" {
+			values = append(values, v)
+		}
+	}
+
+	if !offlineAccess {
+		return strings.Join(values, " ")
+	}
+
+	var combined []string
+	for _, v := range strings.Fields(configured) {
+		if v == "none" && len(values) > 0 {
+			continue
+		}
+		combined = append(combined, v)
+	}
+	for _, v := range values {
+		if !slices.Contains(combined, v) {
+			combined = append(combined, v)
+		}
+	}
+	return strings.Join(combined, " ")
 }
 
 func (c *googleConnector) HandleCallback(s connector.Scopes, connData []byte, r *http.Request) (identity connector.Identity, err error) {

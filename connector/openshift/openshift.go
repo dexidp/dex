@@ -154,12 +154,12 @@ func (c *openshiftConnector) Close() error {
 }
 
 // LoginURL returns the URL to redirect the user to login with.
-func (c *openshiftConnector) LoginURL(scopes connector.Scopes, callbackURL, state string) (string, []byte, error) {
-	if c.redirectURI != callbackURL {
+func (c *openshiftConnector) LoginURL(req connector.LoginRequest) (string, []byte, error) {
+	if c.redirectURI != req.CallbackURL {
 		return "", nil, fmt.Errorf("expected callback URL %q did not match the URL in the config %q",
-			callbackURL, c.redirectURI)
+			req.CallbackURL, c.redirectURI)
 	}
-	return c.oauth2Config.AuthCodeURL(state), nil, nil
+	return c.oauth2Config.AuthCodeURL(req.State), nil, nil
 }
 
 type oauth2Error struct {

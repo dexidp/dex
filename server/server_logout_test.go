@@ -1646,7 +1646,7 @@ func TestHandleLogoutExpiredSession(t *testing.T) {
 // like the upstream refresh token of an OIDC login.
 type loginCallbackConnector struct{ data []byte }
 
-func (loginCallbackConnector) LoginURL(connector.Scopes, string, string) (string, []byte, error) {
+func (loginCallbackConnector) LoginURL(connector.LoginRequest) (string, []byte, error) {
 	return "", nil, nil
 }
 

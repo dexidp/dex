@@ -475,9 +475,9 @@ func (c *oidcConnector) Close() error {
 	return nil
 }
 
-func (c *oidcConnector) LoginURL(s connector.Scopes, callbackURL, state string) (string, []byte, error) {
-	if c.redirectURI != callbackURL {
-		return "", nil, fmt.Errorf("expected callback URL %q did not match the URL in the config %q", callbackURL, c.redirectURI)
+func (c *oidcConnector) LoginURL(req connector.LoginRequest) (string, []byte, error) {
+	if c.redirectURI != req.CallbackURL {
+		return "", nil, fmt.Errorf("expected callback URL %q did not match the URL in the config %q", req.CallbackURL, c.redirectURI)
 	}
 
 	var opts []oauth2.AuthCodeOption
@@ -488,7 +488,7 @@ func (c *oidcConnector) LoginURL(s connector.Scopes, callbackURL, state string) 
 		opts = append(opts, oauth2.SetAuthURLParam("acr_values", acrValues))
 	}
 
-	if s.OfflineAccess {
+	if req.Scopes.OfflineAccess {
 		opts = append(opts, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", c.promptType))
 	}
 
@@ -509,7 +509,7 @@ func (c *oidcConnector) LoginURL(s connector.Scopes, callbackURL, state string) 
 		opts = append(opts, authCodeOption)
 	}
 
-	return c.oauth2Config.AuthCodeURL(state, opts...), connectorData, nil
+	return c.oauth2Config.AuthCodeURL(req.State, opts...), connectorData, nil
 }
 
 type caller uint

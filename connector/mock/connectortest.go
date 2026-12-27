@@ -44,13 +44,13 @@ type Callback struct {
 }
 
 // LoginURL returns the URL to redirect the user to login with.
-func (m *Callback) LoginURL(s connector.Scopes, callbackURL, state string) (string, []byte, error) {
-	u, err := url.Parse(callbackURL)
+func (m *Callback) LoginURL(req connector.LoginRequest) (string, []byte, error) {
+	u, err := url.Parse(req.CallbackURL)
 	if err != nil {
-		return "", nil, fmt.Errorf("failed to parse callbackURL %q: %v", callbackURL, err)
+		return "", nil, fmt.Errorf("failed to parse callbackURL %q: %v", req.CallbackURL, err)
 	}
 	v := u.Query()
-	v.Set("state", state)
+	v.Set("state", req.State)
 	u.RawQuery = v.Encode()
 	return u.String(), nil, nil
 }
