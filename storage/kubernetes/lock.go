@@ -9,6 +9,10 @@ import (
 const (
 	lockAnnotation = "dexidp.com/resource-lock"
 	lockTimeFormat = time.RFC3339
+
+	// lockRequestTimeout limits one attempt to take or release the lock, which
+	// does not stop with the request.
+	lockRequestTimeout = 10 * time.Second
 )
 
 var (
@@ -78,7 +82,7 @@ func (l *refreshTokenLock) Unlock(ctx context.Context, id string) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockRequestTimeout)
 	defer cancel()
 
 	r, err := l.cli.getRefreshToken(ctx, id)
@@ -105,7 +109,7 @@ func (l *refreshTokenLock) Unlock(ctx context.Context, id string) {
 // An attempt does not stop when ctx is canceled: the API server may apply a put
 // whose answer nobody waits for, and the lock would stay without a holder.
 func (l *refreshTokenLock) setLockAnnotation(ctx context.Context, id string) (bool, error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockRequestTimeout)
 	defer cancel()
 
 	r, err := l.cli.getRefreshToken(ctx, id)
