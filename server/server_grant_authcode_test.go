@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -12,8 +14,60 @@ import (
 	xoauth2 "golang.org/x/oauth2"
 
 	"github.com/dexidp/dex/server/oauth2"
+	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
 )
+
+func TestAuthCodeGrantedScopes(t *testing.T) {
+	const redirectURI = "https://client.example/callback"
+	httpServer, s := newTestServer(t, nil)
+	defer httpServer.Close()
+	issuer := s.issuerURL.String()
+	client := storage.Client{
+		ID:            "app",
+		Secret:        "secret",
+		RedirectURIs:  []string{redirectURI},
+		DefaultScopes: []string{"groups", "profile", "email"},
+	}
+	require.NoError(t, s.storage.CreateClient(t.Context(), client))
+
+	query := url.Values{
+		"client_id":     {client.ID},
+		"redirect_uri":  {redirectURI},
+		"response_type": {"code"},
+		"scope":         {"openid profile"},
+	}
+	redirect, err := url.Parse(issuer + "/auth?" + query.Encode())
+	require.NoError(t, err)
+	for range 10 {
+		if redirect.Host == "client.example" {
+			break
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, redirect.String(), nil))
+		require.Contains(t, []int{http.StatusFound, http.StatusSeeOther}, w.Code, w.Body.String())
+		redirect, err = redirect.Parse(w.Header().Get("Location"))
+		require.NoError(t, err)
+	}
+	require.Equal(t, "client.example", redirect.Host)
+	code := redirect.Query().Get("code")
+	require.NotEmpty(t, code, redirect.String())
+
+	form := url.Values{
+		"grant_type":   {oauth2.GrantTypeAuthorizationCode},
+		"code":         {code},
+		"redirect_uri": {redirectURI},
+	}
+	req := httptest.NewRequest(http.MethodPost, issuer+"/token", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.SetBasicAuth(client.ID, client.Secret)
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var response tokens.Response
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+	require.Equal(t, "openid profile groups email", response.Scope)
+}
 
 // TestHandleAuthCode checks that it is forbidden to use same code twice
 func TestHandleAuthCode(t *testing.T) {

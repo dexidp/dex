@@ -330,16 +330,14 @@ func ValidateGrantTypes(grantTypes []string) error {
 // ValidateDefaultScopes accepts only the standard scopes supported by /auth.
 // Clients must request cross-client audience scopes explicitly.
 func ValidateDefaultScopes(scopes []string) error {
-	const crossClientPrefix = "audience:server:client_id:"
 	for _, scope := range scopes {
 		if scope == "" || strings.ContainsFunc(scope, unicode.IsSpace) {
 			return fmt.Errorf("invalid default scope %q: expected a non-empty scope without whitespace", scope)
 		}
-		// Keep these values in sync with the standard scopes in server/tokens.
 		switch scope {
-		case "openid", "offline_access", "email", "profile", "groups", "federated:id":
+		case oauth2.ScopeOpenID, oauth2.ScopeOfflineAccess, oauth2.ScopeEmail, oauth2.ScopeProfile, oauth2.ScopeGroups, oauth2.ScopeFederatedID:
 		default:
-			if strings.HasPrefix(scope, crossClientPrefix) {
+			if strings.HasPrefix(scope, oauth2.ScopeCrossClientPrefix) {
 				return fmt.Errorf("invalid default scope %q: cross-client audience scopes must be requested explicitly", scope)
 			}
 			return fmt.Errorf("invalid default scope %q: unsupported authorization scope", scope)

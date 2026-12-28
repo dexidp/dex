@@ -48,8 +48,8 @@ type Response struct {
 }
 
 // Response renders the token set as an OAuth2 token response as of now, filling
-// in the bearer token type and the relative expiry. Grant-specific fields
-// (IssuedTokenType, Scope) are left to the caller.
+// in the bearer token type and the relative expiry. Callers supply grant-specific
+// fields, such as Scope for authorization code and device flows.
 func (ts TokenSet) Response(now time.Time) Response {
 	return Response{
 		AccessToken:  ts.AccessToken,

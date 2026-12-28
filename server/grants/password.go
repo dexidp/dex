@@ -37,12 +37,12 @@ func (g *password) RequiresClientAuth() bool {
 
 var passwordScopePolicy = ScopePolicy{
 	Standard: map[string]bool{
-		tokens.ScopeOpenID:        true,
-		tokens.ScopeOfflineAccess: true,
-		tokens.ScopeEmail:         true,
-		tokens.ScopeProfile:       true,
-		tokens.ScopeGroups:        true,
-		tokens.ScopeFederatedID:   true,
+		oauth2.ScopeOpenID:        true,
+		oauth2.ScopeOfflineAccess: true,
+		oauth2.ScopeEmail:         true,
+		oauth2.ScopeProfile:       true,
+		oauth2.ScopeGroups:        true,
+		oauth2.ScopeFederatedID:   true,
 	},
 	RequireOpenID: true,
 	ErrorType:     oauth2.InvalidRequest,

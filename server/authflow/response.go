@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/dexidp/dex/server/oauth2"
@@ -80,6 +81,7 @@ func (h *Handler) writeResponse(w http.ResponseWriter, r *http.Request, authReq 
 		if resp.accessToken != "" {
 			v.Set("access_token", resp.accessToken)
 			v.Set("token_type", "bearer")
+			v.Set("scope", strings.Join(authReq.Scopes, " "))
 			// The hybrid flow with "code token" or "code id_token token" doesn't return an
 			// "expires_in" value. If "code" wasn't provided, indicating the implicit flow,
 			// don't add it.
@@ -105,6 +107,7 @@ func (h *Handler) writeResponse(w http.ResponseWriter, r *http.Request, authReq 
 		//   Location: https://client.example.org/cb#
 		//     access_token=SlAV32hkKG
 		//     &token_type=bearer
+		//     &scope=openid+profile
 		//     &id_token=eyJ0 ... NiJ9.eyJ1c ... I6IjIifX0.DeWt4Qu ... ZXso
 		//     &expires_in=3600
 		//     &state=af0ifjsldkj

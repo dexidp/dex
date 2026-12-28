@@ -10,7 +10,6 @@ import (
 	"github.com/dexidp/dex/server/router"
 	"github.com/dexidp/dex/server/session"
 	"github.com/dexidp/dex/server/templates"
-	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
 )
 
@@ -133,7 +132,7 @@ func scopesCoveredByConsent(approved, requested []string) bool {
 	}
 
 	for _, scope := range requested {
-		if scope == tokens.ScopeOpenID {
+		if scope == oauth2.ScopeOpenID {
 			continue
 		}
 		if _, ok := approvedSet[scope]; !ok {
