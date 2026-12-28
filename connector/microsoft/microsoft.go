@@ -379,6 +379,9 @@ func (c *microsoftConnector) Refresh(ctx context.Context, s connector.Scopes, id
 		RefreshToken: data.RefreshToken,
 		Expiry:       data.Expiry,
 	}
+	if err := connector.CheckRefreshable(tok); err != nil {
+		return identity, fmt.Errorf("microsoft: %w", err)
+	}
 
 	// If using client assertion, wrap the HTTP client with a custom transport
 	if c.clientAssertion != "" {

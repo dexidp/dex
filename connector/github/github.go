@@ -332,6 +332,9 @@ func (c *githubConnector) Refresh(ctx context.Context, s connector.Scopes, ident
 		RefreshToken: data.RefreshToken,
 		Expiry:       data.Expiry,
 	}
+	if err := connector.CheckRefreshable(tok); err != nil {
+		return identity, fmt.Errorf("github: %w", err)
+	}
 	oldRefreshToken := data.RefreshToken
 	if oldRefreshToken != "" && c.logger != nil {
 		c.logger.DebugContext(ctx, "github: upstream refresh token available",

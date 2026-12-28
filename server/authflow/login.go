@@ -174,9 +174,7 @@ func (h *Handler) handleConnectorLogin(w http.ResponseWriter, r *http.Request) {
 				backLink = backLinkURL.String()
 			}
 
-			loginURL := url.URL{
-				Path: h.IssuerURL.AbsPath("/auth", connID, "login"),
-			}
+			loginURL := h.connectorLoginURL(connID, "login")
 			q := loginURL.Query()
 			q.Set("state", authReq.ID)
 			q.Set("back", backLink)
