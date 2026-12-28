@@ -61,10 +61,18 @@ func (rt *RefreshStore) Create(ctx context.Context, auth Authorization) (string,
 		return "", fmt.Errorf("create refresh token: %w", err)
 	}
 
+	// No offline session refers to a token deleted here, so nothing else would
+	// ever delete it. That has to happen even if the client is gone.
+	deleteOrphan := func(id string) error {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rotationWriteTimeout)
+		defer cancel()
+		return rt.storage.DeleteRefresh(ctx, id)
+	}
+
 	// Roll back the just-created refresh token if wiring it into the offline
 	// session fails, so we never leave an orphaned token.
 	rollback := func() {
-		if err := rt.storage.DeleteRefresh(ctx, refresh.ID); err != nil && err != storage.ErrNotFound {
+		if err := deleteOrphan(refresh.ID); err != nil && err != storage.ErrNotFound {
 			rt.logger.ErrorContext(ctx, "failed to roll back refresh token", "err", err)
 		}
 	}
@@ -108,7 +116,7 @@ func (rt *RefreshStore) Create(ctx context.Context, auth Authorization) (string,
 		}
 
 		if replaced != nil {
-			if err := rt.storage.DeleteRefresh(ctx, replaced.ID); err != nil && !errors.Is(err, storage.ErrNotFound) {
+			if err := deleteOrphan(replaced.ID); err != nil && !errors.Is(err, storage.ErrNotFound) {
 				rt.logger.ErrorContext(ctx, "failed to delete the replaced refresh token", "err", err)
 			}
 		}

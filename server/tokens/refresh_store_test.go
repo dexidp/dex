@@ -810,3 +810,57 @@ func TestRefreshStoreCreateConcurrent(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, refreshTokens[0].ID, session.Refresh["client"].ID)
 }
+
+// canceledRequestStorage cancels the request during an offline session update
+// and, like the real storages, refuses to work with a canceled context.
+type canceledRequestStorage struct {
+	storage.Storage
+	cancel context.CancelFunc
+	// applied tells whether the update is saved before the cancellation.
+	applied bool
+}
+
+func (s *canceledRequestStorage) UpdateOfflineSessions(ctx context.Context, userID, connID string, updater func(storage.OfflineSessions) (storage.OfflineSessions, error)) error {
+	defer s.cancel()
+	if !s.applied {
+		return context.Canceled
+	}
+	return s.Storage.UpdateOfflineSessions(ctx, userID, connID, updater)
+}
+
+func (s *canceledRequestStorage) DeleteRefresh(ctx context.Context, id string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.Storage.DeleteRefresh(ctx, id)
+}
+
+func TestRefreshStoreCreateLeavesNoOrphanWhenCanceled(t *testing.T) {
+	for name, applied := range map[string]bool{
+		"before the offline session is saved": false,
+		"after the offline session is saved":  true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			rt, store := newTestStore(t)
+			_, err := rt.Create(t.Context(), testAuthorization())
+			require.NoError(t, err)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			rt.storage = &canceledRequestStorage{Storage: store, cancel: cancel, applied: applied}
+			_, err = rt.Create(ctx, testAuthorization())
+			if applied {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, context.Canceled)
+			}
+
+			refreshTokens, err := store.ListRefreshTokens(t.Context())
+			require.NoError(t, err)
+			require.Len(t, refreshTokens, 1)
+			sess, err := store.GetOfflineSessions(t.Context(), "u1", "mock")
+			require.NoError(t, err)
+			require.Equal(t, refreshTokens[0].ID, sess.Refresh["client-1"].ID)
+		})
+	}
+}

@@ -1,6 +1,7 @@
 package kubernetes
 
 import (
+	"context"
 	"fmt"
 	"time"
 )
@@ -42,38 +43,52 @@ func newRefreshTokenLock(cli *client) *refreshTokenLock {
 }
 
 // Lock polls until the lock annotation can be set on the refresh token resource.
-// Returns nil when the lock is acquired, or an error on timeout (200 attempts × 100ms).
-func (l *refreshTokenLock) Lock(id string) error {
+// Returns nil when the lock is acquired, or an error on timeout (200 attempts × 100ms)
+// or when ctx is canceled.
+func (l *refreshTokenLock) Lock(ctx context.Context, id string) error {
 	for i := 0; i <= 200; i++ {
-		ok, err := l.setLockAnnotation(id)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		ok, err := l.setLockAnnotation(ctx, id)
 		if err != nil {
 			return err
 		}
 		if !ok {
 			return nil
 		}
-		time.Sleep(lockCheckPeriod)
+		select {
+		case <-time.After(lockCheckPeriod):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	return fmt.Errorf("timeout waiting for refresh token %s lock", id)
 }
 
 // Unlock removes the lock annotation from the refresh token resource.
 // Only the holder of the lock (waitingState == false) performs the removal.
-func (l *refreshTokenLock) Unlock(id string) {
+//
+// The removal does not stop when ctx is canceled: a lock left behind blocks the
+// other refreshes of the token until it expires.
+func (l *refreshTokenLock) Unlock(ctx context.Context, id string) {
 	if l.waitingState {
 		// This goroutine never successfully wrote the annotation, so there's
 		// nothing to remove. Another goroutine holds (or held) the lock.
 		return
 	}
 
-	r, err := l.cli.getRefreshToken(id)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockTimeout)
+	defer cancel()
+
+	r, err := l.cli.getRefreshToken(ctx, id)
 	if err != nil {
 		l.cli.logger.Debug("failed to get resource to release lock for refresh token", "token_id", id, "err", err)
 		return
 	}
 
 	r.Annotations = nil
-	err = l.cli.put(resourceRefreshToken, r.ObjectMeta.Name, r)
+	err = l.cli.put(ctx, resourceRefreshToken, r.ObjectMeta.Name, r)
 	if err != nil {
 		l.cli.logger.Debug("failed to release lock for refresh token", "token_id", id, "err", err)
 	}
@@ -86,8 +101,14 @@ func (l *refreshTokenLock) Unlock(id string) {
 // The locking protocol relies on Kubernetes optimistic concurrency: every put
 // includes the resource's current resourceVersion, so concurrent writes to the
 // same object result in a 409 Conflict for all but one writer.
-func (l *refreshTokenLock) setLockAnnotation(id string) (bool, error) {
-	r, err := l.cli.getRefreshToken(id)
+//
+// An attempt does not stop when ctx is canceled: the API server may apply a put
+// whose answer nobody waits for, and the lock would stay without a holder.
+func (l *refreshTokenLock) setLockAnnotation(ctx context.Context, id string) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockTimeout)
+	defer cancel()
+
+	r, err := l.cli.getRefreshToken(ctx, id)
 	if err != nil {
 		return false, err
 	}
@@ -104,7 +125,7 @@ func (l *refreshTokenLock) setLockAnnotation(id string) (bool, error) {
 		// the annotation. The put uses the current resourceVersion, so only one
 		// writer succeeds; the rest get a 409 Conflict and go back to polling.
 		r.Annotations = lockData
-		err := l.cli.put(resourceRefreshToken, r.ObjectMeta.Name, r)
+		err := l.cli.put(ctx, resourceRefreshToken, r.ObjectMeta.Name, r)
 		if err == nil {
 			l.waitingState = false
 			return false, nil
@@ -133,7 +154,7 @@ func (l *refreshTokenLock) setLockAnnotation(id string) (bool, error) {
 	// can win the compare-and-swap race.
 	r.Annotations = lockData
 
-	err = l.cli.put(resourceRefreshToken, r.ObjectMeta.Name, r)
+	err = l.cli.put(ctx, resourceRefreshToken, r.ObjectMeta.Name, r)
 	if err == nil {
 		return false, nil
 	}
