@@ -6,6 +6,7 @@ package authflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/dexidp/dex/connector"
@@ -14,6 +15,8 @@ import (
 	"github.com/dexidp/dex/server/useridentity"
 	"github.com/dexidp/dex/storage"
 )
+
+var errLoginAlreadyFinalized = errors.New("login request is already finalized")
 
 // sessionAuthRequest returns authReq as the browser session should record it.
 // The session keeps only what the connector's upstream logout needs
@@ -58,19 +61,19 @@ func (h *Handler) finalizeLogin(ctx context.Context, identity connector.Identity
 		Groups:            identity.Groups,
 	}
 
-	updater := func(a storage.AuthRequest) (storage.AuthRequest, error) {
+	if err := h.Storage.UpdateAuthRequest(ctx, authReq.ID, func(a storage.AuthRequest) (storage.AuthRequest, error) {
+		if a.LoggedIn {
+			return a, errLoginAlreadyFinalized
+		}
 		a.LoggedIn = true
 		a.Claims = claims
 		a.ConnectorData = identity.ConnectorData
 		a.AuthTime = h.Now()
+		authReq = a
 		return a, nil
+	}); err != nil {
+		return storage.AuthRequest{}, fmt.Errorf("failed to update auth request: %w", err)
 	}
-	if err := h.Storage.UpdateAuthRequest(ctx, authReq.ID, updater); err != nil {
-		return storage.AuthRequest{}, fmt.Errorf("failed to update auth request: %v", err)
-	}
-	// Keep the in-memory copy in sync with what was persisted so later reads
-	// (the next-step decision below) see the identity we just stored.
-	authReq, _ = updater(authReq)
 
 	email := claims.Email
 	if !claims.EmailVerified {
