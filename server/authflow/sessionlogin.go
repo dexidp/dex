@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/dexidp/dex/server/useridentity"
 	"github.com/dexidp/dex/storage"
 )
 
@@ -19,6 +20,11 @@ func (h *Handler) trySessionLogin(ctx context.Context, r *http.Request, w http.R
 // does not mean the target shares back. Returns false when no session applies.
 func (h *Handler) trySessionLoginWithSession(ctx context.Context, r *http.Request, w http.ResponseWriter, authReq *storage.AuthRequest, session *storage.AuthSession) bool {
 	if session == nil {
+		return false
+	}
+
+	// Falling back to the connector login is enough: it rejects a locked account too.
+	if err := useridentity.CheckLock(ctx, h.Storage, h.Logger, h.Now, session.UserID, session.ConnectorID); err != nil {
 		return false
 	}
 
