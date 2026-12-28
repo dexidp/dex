@@ -82,7 +82,7 @@ func (s *StorageTestSuite) TestStorage() {
 			resourceKeys,
 			resourcePassword,
 		} {
-			if err := s.client.deleteAll(resource); err != nil {
+			if err := s.client.deleteAll(t.Context(), resource); err != nil {
 				s.T().Fatalf("delete all %q failed: %v", resource, err)
 			}
 		}
@@ -101,8 +101,8 @@ func TestInvalidNameNotFound(t *testing.T) {
 
 	var v struct{}
 	for _, name := range []string{"Not A Name", "a/b", strings.Repeat("a", kubeResourceMaxLen+1)} {
-		require.ErrorIs(t, c.get(resourceRefreshToken, name, &v), storage.ErrNotFound, name)
-		require.ErrorIs(t, c.delete(resourceRefreshToken, name), storage.ErrNotFound, name)
+		require.ErrorIs(t, c.get(t.Context(), resourceRefreshToken, name, &v), storage.ErrNotFound, name)
+		require.ErrorIs(t, c.delete(t.Context(), resourceRefreshToken, name), storage.ErrNotFound, name)
 	}
 
 	// An empty ID, e.g. from a token that decodes without one, would list the collection.
@@ -301,7 +301,7 @@ func TestRegisterCustomResourcesSkip(t *testing.T) {
 		crdHandling: crdHandlingSkip,
 	}
 
-	require.True(t, cli.registerCustomResources())
+	require.True(t, cli.registerCustomResources(t.Context()))
 }
 
 func newStatusCodesResponseTestClient(getResponseCode, actionResponseCode int) *client {
@@ -751,7 +751,7 @@ func TestUpdateAuthRequestClientPasswordHonorsCancel(t *testing.T) {
 		err := cli.UpdateAuthRequest(ctx, "req1", func(a storage.AuthRequest) (storage.AuthRequest, error) {
 			return a, nil
 		})
-		require.EqualError(t, err, "canceled")
+		require.ErrorIs(t, err, context.Canceled)
 		gets, puts := api.counts()
 		require.Equal(t, 1, gets)
 		require.Equal(t, 1, puts)
@@ -772,7 +772,7 @@ func TestUpdateAuthRequestClientPasswordHonorsCancel(t *testing.T) {
 		err := cli.UpdateClient(ctx, id, func(c storage.Client) (storage.Client, error) {
 			return c, nil
 		})
-		require.EqualError(t, err, "canceled")
+		require.ErrorIs(t, err, context.Canceled)
 		gets, puts := api.counts()
 		require.Equal(t, 1, gets)
 		require.Equal(t, 1, puts)
@@ -793,7 +793,7 @@ func TestUpdateAuthRequestClientPasswordHonorsCancel(t *testing.T) {
 		err := cli.UpdatePassword(ctx, email, func(p storage.Password) (storage.Password, error) {
 			return p, nil
 		})
-		require.EqualError(t, err, "canceled")
+		require.ErrorIs(t, err, context.Canceled)
 		gets, puts := api.counts()
 		require.Equal(t, 1, gets)
 		require.Equal(t, 1, puts)
