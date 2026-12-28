@@ -4,6 +4,7 @@ package sql
 import (
 	"database/sql"
 	"log/slog"
+	"math/rand"
 	"regexp"
 	"time"
 
@@ -28,6 +29,9 @@ type flavor struct {
 	// as '0000-00-00', which the default sql_mode (NO_ZERO_DATE with
 	// STRICT_TRANS_TABLES) refuses for datetime columns.
 	rejectsZeroTime bool
+
+	// Optional check for an error after which the whole transaction can be run again.
+	retryable func(err error) bool
 }
 
 // A regexp with a replacement string.
@@ -71,6 +75,8 @@ var (
 		},
 
 		supportsTimezones: true,
+
+		retryable: isSerializationFailure,
 	}
 
 	flavorSQLite3 = flavor{
@@ -194,6 +200,34 @@ func (c *conn) ExecTx(fn func(tx *trans) error) error {
 		return err
 	}
 	return sqlTx.Commit()
+}
+
+const maxTxRetries = 8
+
+// The last wait is reused for later retries.
+var txRetryWaits = []time.Duration{
+	5 * time.Millisecond,
+	10 * time.Millisecond,
+	25 * time.Millisecond,
+	50 * time.Millisecond,
+	100 * time.Millisecond,
+}
+
+// execTxWithRetry is ExecTx, run again if the database aborts the transaction
+// because of a concurrent one. fn must be safe to run more than once.
+func (c *conn) execTxWithRetry(fn func(tx *trans) error) error {
+	for retry := 0; ; retry++ {
+		err := c.ExecTx(fn)
+		if err == nil || c.flavor.retryable == nil || !c.flavor.retryable(err) || retry == maxTxRetries {
+			return err
+		}
+		c.logger.Warn("retrying transaction after transient failure",
+			"attempt", retry+1, "max_attempts", maxTxRetries, "err", err)
+
+		// The jitter keeps transactions that collided from colliding again.
+		wait := txRetryWaits[min(retry, len(txRetryWaits)-1)]
+		time.Sleep(wait + time.Duration(rand.Int63n(int64(wait)+1)))
+	}
 }
 
 type trans struct {

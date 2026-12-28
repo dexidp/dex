@@ -95,8 +95,9 @@ type IntrospectionExtra struct {
 	// token at all when sessions are disabled.
 	//
 	// Note what this does not mean: introspection reports on the token, not on the
-	// session. A token from a session that has since ended still introspects as
-	// active until it expires, because nothing here consults session storage.
+	// session. For a standalone client a token from a session that has since ended
+	// still introspects as active until it expires. For a session-bound client the
+	// ended session takes the token with it, and introspection reports inactive.
 	SessionID string `json:"sid,omitempty"`
 
 	Email         string `json:"email,omitempty"`
@@ -164,11 +165,11 @@ func newIntrospectBadRequestError(desc string) *introspectionError {
 // Handler serves the OAuth2 token introspection endpoint. It validates refresh
 // tokens with tokens.LookupRefreshToken, the same lookup the refresh grant uses.
 type Handler struct {
-	Issuer        string
-	Signer        signer.Signer
-	Storage       storage.Storage
-	Logger        *slog.Logger
-	RefreshPolicy *tokens.RefreshStrategy
+	Issuer       string
+	Signer       signer.Signer
+	Storage      storage.Storage
+	Logger       *slog.Logger
+	ExpiryPolicy *tokens.ExpiryPolicy
 
 	// Sessions resolves whether the browser session a token was issued under is
 	// still alive. Nil when sessions are disabled, in which case no token carries
@@ -178,15 +179,16 @@ type Handler struct {
 
 // Mount registers the introspection route.
 func (h *Handler) Mount(m router.Mux) {
-	m.HandleCORS("/token/introspect", h.handle)
+	m.HandleCORS("/token/introspect", h.handle, http.MethodPost)
 }
 
 func (h *Handler) guessTokenType(ctx context.Context, token string) (TokenTypeEnum, error) {
-	// We skip every checks, we only want to know if it's a valid JWT
+	// go-oidc checks the algorithm even when we skip signature verification.
 	verifierConfig := oidc.Config{
-		SkipClientIDCheck: true,
-		SkipExpiryCheck:   true,
-		SkipIssuerCheck:   true,
+		SupportedSigningAlgs: signer.SupportedSigningAlgs(),
+		SkipClientIDCheck:    true,
+		SkipExpiryCheck:      true,
+		SkipIssuerCheck:      true,
 
 		// We skip signature checks to avoid database calls;
 		InsecureSkipSignatureCheck: true,
@@ -203,9 +205,7 @@ func (h *Handler) guessTokenType(ctx context.Context, token string) (TokenTypeEn
 }
 
 func (h *Handler) getTokenFromRequest(r *http.Request) (string, TokenTypeEnum, error) {
-	if r.Method != "POST" {
-		return "", 0, newIntrospectBadRequestError(fmt.Sprintf("HTTP method is \"%s\", expected \"POST\".", r.Method))
-	} else if err := r.ParseForm(); err != nil {
+	if err := r.ParseForm(); err != nil {
 		return "", 0, newIntrospectBadRequestError("Unable to parse HTTP body, make sure to send a properly formatted form request body.")
 	} else if len(r.PostForm) == 0 {
 		return "", 0, newIntrospectBadRequestError("The POST body can not be empty.")
@@ -242,7 +242,7 @@ func (h *Handler) introspectRefreshToken(ctx context.Context, token string) (*In
 		rToken = &internal.RefreshToken{RefreshId: token, Token: ""}
 	}
 
-	refresh, err := tokens.LookupRefreshToken(ctx, h.Storage, h.RefreshPolicy, h.Logger, nil, rToken)
+	refresh, err := tokens.LookupRefreshToken(ctx, h.Storage, h.ExpiryPolicy, h.Logger, nil, rToken)
 	if err != nil {
 		// A rejected token (unknown, revoked or expired) is reported as inactive;
 		// only an infrastructure failure is a server error.
@@ -264,8 +264,46 @@ func (h *Handler) introspectRefreshToken(ctx context.Context, token string) (*In
 	// Without an absolute lifetime a refresh token never expires on a fixed date,
 	// so exp is left out rather than reported as the issue time.
 	var expiry int64
-	if lifetime := h.RefreshPolicy.AbsoluteLifetime(); lifetime > 0 {
+	if lifetime := h.ExpiryPolicy.RefreshStrategy(refresh.ConnectorID).AbsoluteLifetime(); lifetime > 0 {
 		expiry = refresh.CreatedAt.Add(lifetime).Unix()
+	}
+
+	client, err := h.Storage.GetClient(ctx, refresh.ClientID)
+	if err != nil {
+		// A deleted client cannot redeem the token; report inactive rather than 500.
+		// The endpoint takes no client authentication, so this is also the safer
+		// answer for an unauthenticated probe of a dangling token.
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil, newIntrospectInactiveTokenError()
+		}
+		h.Logger.ErrorContext(ctx, "error while fetching client from storage", "err", err.Error())
+		return nil, newIntrospectInternalServerError()
+	}
+
+	// Standalone clients are not judged by their session. Skip the offline-session
+	// read: the endpoint is unauthenticated, and on Kubernetes that is one avoidable
+	// API call per request whose result would be discarded.
+	//
+	// When sessions are disabled the refresh grant skips its session check
+	// (sessionsEnabled). Gate here before GetOfflineSessions so a storage error
+	// cannot report inactive while the grant would still redeem the token.
+	if client.RefreshBoundToSession() && h.Sessions != nil && h.Sessions.Enabled() {
+		// A refresh token's sid lives on its offline-session reference, read the
+		// same way the refresh grant reads it (tokens.RefreshReferenceSessionID):
+		// the two must agree on whether the session the token is bound to still stands.
+		offlineSessions, err := h.Storage.GetOfflineSessions(ctx, refresh.Claims.UserID, refresh.ConnectorID)
+		if err != nil {
+			if !errors.Is(err, storage.ErrNotFound) {
+				h.Logger.ErrorContext(ctx, "failed to read offline session for sid", "err", err)
+			}
+			// The grant refuses a bound token whose session cannot be read;
+			// introspection reports it inactive.
+			return nil, newIntrospectInactiveTokenError()
+		}
+		sessionID := tokens.RefreshReferenceSessionID(offlineSessions, refresh.ClientID)
+		if !h.sessionAlive(ctx, client, sessionID) {
+			return nil, newIntrospectInactiveTokenError()
+		}
 	}
 
 	return &Introspection{
@@ -301,11 +339,15 @@ func (h *Handler) introspectRefreshToken(ctx context.Context, token string) (*In
 // RefreshTokenLifetime, the same declaration the refresh grant reads — the two must
 // agree, or a standalone client refreshes into a token that is inactive from birth.
 //
+// When sessions are disabled the grant skips its check entirely (sessionsEnabled),
+// so introspection must too: Manager.Alive returns false when Config is nil, which
+// would otherwise flip every bound token inactive the moment sessions are turned off.
+//
 // The comparison is against the sid, not merely the existence of a session: signing
 // out and back in makes a new session under the same subject, and the old token must
 // not be revived by it.
-func (h *Handler) sessionAlive(ctx context.Context, client storage.Client, subject, sessionID string) bool {
-	if sessionID == "" || !client.RefreshBoundToSession() {
+func (h *Handler) sessionAlive(ctx context.Context, client storage.Client, sessionID string) bool {
+	if sessionID == "" || !client.RefreshBoundToSession() || h.Sessions == nil || !h.Sessions.Enabled() {
 		return true
 	}
 
@@ -313,7 +355,10 @@ func (h *Handler) sessionAlive(ctx context.Context, client storage.Client, subje
 }
 
 func (h *Handler) introspectAccessToken(ctx context.Context, token string) (*Introspection, error) {
-	verifier := oidc.NewVerifier(h.Issuer, &signer.KeySet{Signer: h.Signer, AcceptAccessTokens: true}, &oidc.Config{SkipClientIDCheck: true})
+	verifier := oidc.NewVerifier(h.Issuer, &signer.KeySet{Signer: h.Signer, AcceptAccessTokens: true}, &oidc.Config{
+		SupportedSigningAlgs: signer.SupportedSigningAlgs(),
+		SkipClientIDCheck:    true,
+	})
 	idToken, err := verifier.Verify(ctx, token)
 	if err != nil {
 		return nil, newIntrospectInactiveTokenError()
@@ -344,7 +389,7 @@ func (h *Handler) introspectAccessToken(ctx context.Context, token string) (*Int
 		return nil, newIntrospectInternalServerError()
 	}
 
-	if !h.sessionAlive(ctx, client, idToken.Subject, claims.SessionID) {
+	if !h.sessionAlive(ctx, client, claims.SessionID) {
 		return nil, newIntrospectInactiveTokenError()
 	}
 

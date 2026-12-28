@@ -2,6 +2,7 @@ package apiserver
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -81,9 +82,11 @@ func TestTerminateSessionNotifiesRelyingParties(t *testing.T) {
 			sign, err := (&signer.MockConfig{}).Open(ctx)
 			require.NoError(t, err)
 
+			// Delivery logs its result after the POST, and the test may be over by then:
+			// writing to its output at that point panics.
 			d := NewAPI(s, logger, "test", nil, nil, &backchannel.Notifier{
-				Storage: s, Signer: sign, IssuerURL: issuerURL(t), Logger: logger,
-			})
+				Storage: s, Signer: sign, IssuerURL: issuerURL(t), Logger: slog.New(slog.DiscardHandler),
+			}, nil)
 
 			require.NoError(t, tc.call(ctx, d))
 

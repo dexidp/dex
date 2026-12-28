@@ -48,6 +48,27 @@ func TestNormalizeConfigDefaults(t *testing.T) {
 }
 
 func TestNormalizeConfigGrantTypes(t *testing.T) {
+	for _, testCase := range []struct {
+		responseType string
+		implicit     bool
+	}{
+		{responseType: oauth2.ResponseTypeIDToken, implicit: true},
+		{responseType: oauth2.ResponseTypeCodeIDToken, implicit: true},
+		{responseType: oauth2.ResponseTypeCode},
+		{responseType: oauth2.ResponseTypeCodeToken, implicit: true},
+	} {
+		t.Run(testCase.responseType, func(t *testing.T) {
+			configuration := baseConfig(t)
+			configuration.SupportedResponseTypes = []string{testCase.responseType}
+			normalized, err := normalizeConfig(&configuration)
+			require.NoError(t, err)
+			if testCase.implicit {
+				require.Contains(t, normalized.grantTypes, oauth2.GrantTypeImplicit)
+			} else {
+				require.NotContains(t, normalized.grantTypes, oauth2.GrantTypeImplicit)
+			}
+		})
+	}
 	t.Run("an implicit response type adds the implicit grant", func(t *testing.T) {
 		c := baseConfig(t)
 		c.SupportedResponseTypes = []string{oauth2.ResponseTypeCode, oauth2.ResponseTypeToken}
@@ -91,6 +112,16 @@ func TestNormalizeConfigRejects(t *testing.T) {
 			name:   "unparseable issuer",
 			mutate: func(c *Config) { c.Issuer = "://" },
 			errMsg: "can't parse issuer URL",
+		},
+		{
+			name:   "issuer without a scheme",
+			mutate: func(c *Config) { c.Issuer = "dex.example.com/dex" },
+			errMsg: `issuer "dex.example.com/dex" has no scheme`,
+		},
+		{
+			name:   "issuer whose host reads as a scheme",
+			mutate: func(c *Config) { c.Issuer = "localhost:5556/dex" },
+			errMsg: `issuer "localhost:5556/dex" has no scheme`,
 		},
 		{
 			name:   "unknown response type",

@@ -83,6 +83,20 @@ func (d *Database) GarbageCollect(ctx context.Context, now time.Time) (storage.G
 	}
 	result.AuthRequests = int64(q)
 
+	// The expiry of the GCDueCount-th earliest auth request left, if there are
+	// that many.
+	due, err := d.client.AuthRequest.Query().
+		Order(db.Asc(authrequest.FieldExpiry)).
+		Offset(storage.GCDueCount - 1).
+		First(ctx)
+	switch {
+	case err == nil:
+		result.Due = due.Expiry
+	case db.IsNotFound(err):
+	default:
+		return result, convertDBError("gc auth request due: %w", err)
+	}
+
 	q, err = d.client.AuthCode.Delete().
 		Where(authcode.ExpiryLT(utcNow)).
 		Exec(ctx)

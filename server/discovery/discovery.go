@@ -49,8 +49,8 @@ func (h *Handler) renderError(r *http.Request, w http.ResponseWriter, status int
 
 // Mount registers the discovery routes.
 func (h *Handler) Mount(m router.Mux) {
-	m.HandleCORS("/.well-known/openid-configuration", h.serveDocument)
-	m.HandleCORS("/keys", h.Keys)
+	m.HandleCORS("/.well-known/openid-configuration", h.serveDocument, http.MethodGet, http.MethodHead)
+	m.HandleCORS("/keys", h.Keys, http.MethodGet, http.MethodHead)
 }
 
 // Document is the OIDC discovery document.

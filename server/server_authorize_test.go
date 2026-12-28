@@ -357,16 +357,7 @@ func TestBackLinkIncludesPromptSelectAccount(t *testing.T) {
 	defer httpServer.Close()
 
 	// Add a password connector so handleConnectorLogin passes the backlink via redirect.
-	pwConn := storage.Connector{
-		ID:              "mockPw",
-		Type:            "mockPassword",
-		Name:            "MockPassword",
-		ResourceVersion: "1",
-		Config:          []byte(`{"username": "foo", "password": "bar"}`),
-	}
-	require.NoError(t, s.storage.CreateConnector(ctx, pwConn))
-	_, err := s.connectors.Open(pwConn)
-	require.NoError(t, err)
+	addMockPasswordConnector(t, s)
 
 	client := storage.Client{
 		ID:           "test-client",
@@ -394,4 +385,102 @@ func TestBackLinkIncludesPromptSelectAccount(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "select_account", backURL.Query().Get("prompt"),
 		"back link should include prompt=select_account")
+}
+
+func addMockPasswordConnector(t *testing.T, s *Server) {
+	t.Helper()
+	pwConn := storage.Connector{
+		ID:              "mockPw",
+		Type:            "mockPassword",
+		Name:            "MockPassword",
+		ResourceVersion: "1",
+		Config:          []byte(`{"username": "foo", "password": "bar"}`),
+	}
+	require.NoError(t, s.storage.CreateConnector(t.Context(), pwConn))
+	_, err := s.connectors.Open(pwConn)
+	require.NoError(t, err)
+}
+
+func TestBackLinkOnlyWhenLoginPageOffersAnotherConnector(t *testing.T) {
+	tests := []struct {
+		name                 string
+		allowedConnectors    []string
+		deviceOnlyConnectors []string
+		deviceFlow           bool
+		wantBackLink         bool
+	}{
+		{
+			name:         "all connectors allowed",
+			wantBackLink: true,
+		},
+		{
+			name:              "client allows two connectors",
+			allowedConnectors: []string{"mockPw", "mock"},
+			wantBackLink:      true,
+		},
+		{
+			name:              "client allows only the password connector",
+			allowedConnectors: []string{"mockPw"},
+			wantBackLink:      false,
+		},
+		{
+			name:                 "other connectors do not support the grant type",
+			deviceOnlyConnectors: []string{"mock", "mock2"},
+			wantBackLink:         false,
+		},
+		{
+			name:                 "device flow request offers the device-only connectors",
+			deviceOnlyConnectors: []string{"mock", "mock2"},
+			deviceFlow:           true,
+			wantBackLink:         true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+
+			httpServer, s := newTestServerMultipleConnectors(t, nil)
+			defer httpServer.Close()
+
+			addMockPasswordConnector(t, s)
+
+			for _, id := range tc.deviceOnlyConnectors {
+				require.NoError(t, s.storage.UpdateConnector(ctx, id, func(c storage.Connector) (storage.Connector, error) {
+					c.GrantTypes = []string{oauth2.GrantTypeDeviceCode}
+					return c, nil
+				}))
+			}
+
+			client := storage.Client{
+				ID:                "test-client",
+				Secret:            "secret",
+				RedirectURIs:      []string{"https://example.com/callback", oauth2.DeviceCallbackURI},
+				Name:              "Test Client",
+				AllowedConnectors: tc.allowedConnectors,
+			}
+			require.NoError(t, s.storage.CreateClient(ctx, client))
+
+			redirectURI := "https://example.com/callback"
+			if tc.deviceFlow {
+				redirectURI = oauth2.DeviceCallbackURI
+			}
+			rr := httptest.NewRecorder()
+			authURL := fmt.Sprintf("/auth/mockPw?client_id=%s&redirect_uri=%s&response_type=code&scope=openid",
+				client.ID, url.QueryEscape(redirectURI))
+			s.ServeHTTP(rr, httptest.NewRequest("GET", authURL, nil))
+
+			require.Equal(t, http.StatusFound, rr.Code)
+			loc, err := url.Parse(rr.Header().Get("Location"))
+			require.NoError(t, err)
+
+			backLink := loc.Query().Get("back")
+			require.Equal(t, tc.wantBackLink, backLink != "")
+			if tc.wantBackLink {
+				rr := httptest.NewRecorder()
+				s.ServeHTTP(rr, httptest.NewRequest("GET", backLink, nil))
+				require.Equal(t, http.StatusOK, rr.Code, "back link should open the connector selection page")
+			}
+		})
+	}
 }

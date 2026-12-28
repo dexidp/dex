@@ -39,6 +39,8 @@ const (
 	FieldToken = "token"
 	// FieldObsoleteToken holds the string denoting the obsolete_token field in the database.
 	FieldObsoleteToken = "obsolete_token"
+	// FieldRotation holds the string denoting the rotation field in the database.
+	FieldRotation = "rotation"
 	// FieldCreatedAt holds the string denoting the created_at field in the database.
 	FieldCreatedAt = "created_at"
 	// FieldLastUsed holds the string denoting the last_used field in the database.
@@ -63,6 +65,7 @@ var Columns = []string{
 	FieldConnectorData,
 	FieldToken,
 	FieldObsoleteToken,
+	FieldRotation,
 	FieldCreatedAt,
 	FieldLastUsed,
 }

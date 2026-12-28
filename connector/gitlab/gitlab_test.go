@@ -806,3 +806,17 @@ func TestRefreshUpstreamRejection(t *testing.T) {
 		t.Fatalf("expected the upstream invalid_grant in the error chain, got %v", err)
 	}
 }
+
+func TestOpenWithoutRootCADataSetsHTTPTimeout(t *testing.T) {
+	conn, err := (&Config{}).Open("test", slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+	gc := conn.(*gitlabConnector)
+	if gc.httpClient == nil {
+		t.Fatal("expected an HTTP client without root CA data")
+	}
+	if gc.httpClient.Timeout != 30*time.Second {
+		t.Fatalf("expected httpClient timeout %v, got %v", 30*time.Second, gc.httpClient.Timeout)
+	}
+}

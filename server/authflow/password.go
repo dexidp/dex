@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/gorilla/mux"
-
 	"github.com/dexidp/dex/connector"
 	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
@@ -27,21 +25,21 @@ func (h *Handler) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 	authReq, err := h.Storage.GetAuthRequest(ctx, authID)
 	if err != nil {
 		if err == storage.ErrNotFound {
-			h.Logger.ErrorContext(r.Context(), "invalid 'state' parameter provided", "err", err)
-			h.renderError(r, w, http.StatusBadRequest, "Requested resource does not exist.")
+			h.renderLoginExpired(r, w)
 			return
 		}
 		h.Logger.ErrorContext(r.Context(), "failed to get auth request", "err", err)
 		h.renderError(r, w, http.StatusInternalServerError, "Database error.")
 		return
 	}
-
-	connID, err := url.PathUnescape(mux.Vars(r)["connector"])
-	if err != nil {
-		h.Logger.ErrorContext(r.Context(), "failed to parse connector", "err", err)
-		h.renderError(r, w, http.StatusBadRequest, "Requested resource does not exist")
+	// Refuse an expired auth request before checking the credentials, not after
+	// them in writeResponse.
+	if h.Now().After(authReq.Expiry) {
+		h.renderLoginExpired(r, w)
 		return
-	} else if connID != "" && connID != authReq.ConnectorID {
+	}
+
+	if connID := r.PathValue("connector"); connID != "" && connID != authReq.ConnectorID {
 		h.Logger.ErrorContext(r.Context(), "connector mismatch: password login triggered for different connector from authentication start", "start_connector_id", authReq.ConnectorID, "password_connector_id", connID)
 		h.renderError(r, w, http.StatusBadRequest, "Requested resource does not exist.")
 		return
@@ -128,8 +126,6 @@ func (h *Handler) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 		}
 
 		http.Redirect(w, r, h.buildContinueURL(authReq), http.StatusSeeOther)
-	default:
-		h.renderError(r, w, http.StatusBadRequest, "Unsupported request method.")
 	}
 }
 

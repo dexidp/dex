@@ -27,3 +27,9 @@ func (i IssuerURL) AbsURL(items ...string) string {
 	u.Path = i.AbsPath(items...)
 	return u.String()
 }
+
+// IsDeviceCallback reports whether redirectURI is Dex's own device callback, given
+// under the issuer path or, as public clients may register it, as the bare path.
+func (i IssuerURL) IsDeviceCallback(redirectURI string) bool {
+	return redirectURI == DeviceCallbackURI || redirectURI == i.AbsPath(DeviceCallbackURI)
+}

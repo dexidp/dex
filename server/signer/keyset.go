@@ -13,6 +13,23 @@ import (
 // issues to clients that have an ID-JAG policy.
 const TypeAccessToken = "at+jwt"
 
+var signingAlgs = []jose.SignatureAlgorithm{
+	jose.RS256, jose.RS384, jose.RS512,
+	jose.ES256, jose.ES384, jose.ES512,
+	jose.EdDSA,
+	jose.MLDSA44, jose.MLDSA65, jose.MLDSA87,
+}
+
+// SupportedSigningAlgs returns the algorithms KeySet accepts for use with
+// go-oidc. Otherwise go-oidc defaults to RS256 before it calls VerifySignature.
+func SupportedSigningAlgs() []string {
+	algs := make([]string, len(signingAlgs))
+	for i, alg := range signingAlgs {
+		algs[i] = string(alg)
+	}
+	return algs
+}
+
 // KeySet implements the oidc.KeySet interface backed by a Dex Signer,
 // verifying a JWT's signature against the signer's current validation keys.
 type KeySet struct {
@@ -24,7 +41,7 @@ type KeySet struct {
 }
 
 func (k *KeySet) VerifySignature(ctx context.Context, jwt string) (payload []byte, err error) {
-	jws, err := jose.ParseSigned(jwt, []jose.SignatureAlgorithm{jose.RS256, jose.RS384, jose.RS512, jose.ES256, jose.ES384, jose.ES512, jose.MLDSA44, jose.MLDSA65, jose.MLDSA87})
+	jws, err := jose.ParseSigned(jwt, signingAlgs)
 	if err != nil {
 		return nil, err
 	}

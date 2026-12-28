@@ -3,8 +3,11 @@ package kubernetes
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
+	"hash/fnv"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +23,7 @@ import (
 
 	"github.com/dexidp/dex/storage"
 	"github.com/dexidp/dex/storage/conformance"
+	"github.com/dexidp/dex/storage/kubernetes/k8sapi"
 )
 
 const kubeconfigPathVariableName = "DEX_KUBERNETES_CONFIG_PATH"
@@ -104,6 +108,38 @@ func TestInvalidNameNotFound(t *testing.T) {
 	// An empty ID, e.g. from a token that decodes without one, would list the collection.
 	_, err := c.GetRefresh(t.Context(), "")
 	require.ErrorIs(t, err, storage.ErrNotFound)
+}
+
+// The storage health check passes while the API server throttles the requests
+// of Dex, and fails on any other error status.
+func TestHealthCheckThrottled(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		wantErr bool
+	}{
+		{name: "throttled", status: http.StatusTooManyRequests},
+		{name: "server error", status: http.StatusInternalServerError, wantErr: true},
+		{name: "forbidden", status: http.StatusForbidden, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.status)
+			}))
+			t.Cleanup(server.Close)
+			cli := &client{client: server.Client(), baseURL: server.URL, apiVersion: "dex.coreos.com/v1", namespace: "default"}
+
+			details, err := storage.NewCustomHealthCheckFunc(cli, time.Now)(t.Context())
+			if tt.wantErr {
+				require.Error(t, err)
+				require.Nil(t, details)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, details)
+		})
+	}
 }
 
 func TestURLFor(t *testing.T) {
@@ -491,4 +527,284 @@ func TestRefreshTokenLock(t *testing.T) {
 		// Because concurrent update breaks the lock, the final result will be the value of the first update
 		require.Equal(t, "update-result-2", token.Token)
 	})
+}
+
+// conflictUpdateAPI is a fake Kubernetes API that serves one object and answers
+// PUT with the given status codes in order. Extra PUTs succeed.
+type conflictUpdateAPI struct {
+	mu          sync.Mutex
+	object      []byte
+	putStatuses []int
+	gets        int
+	puts        int
+	onConflict  func()
+}
+
+func (a *conflictUpdateAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	switch r.Method {
+	case http.MethodGet:
+		a.gets++
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(a.object)
+	case http.MethodPut:
+		status := http.StatusOK
+		if a.puts < len(a.putStatuses) {
+			status = a.putStatuses[a.puts]
+		}
+		a.puts++
+		if status == http.StatusConflict && a.onConflict != nil {
+			a.onConflict()
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{}`))
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+func (a *conflictUpdateAPI) counts() (gets, puts int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.gets, a.puts
+}
+
+func newConflictUpdateClient(t *testing.T, api *conflictUpdateAPI) *client {
+	t.Helper()
+	server := httptest.NewServer(api)
+	t.Cleanup(server.Close)
+	return &client{
+		client:     server.Client(),
+		baseURL:    server.URL,
+		namespace:  "default",
+		apiVersion: "dex.coreos.com/v1",
+		hash:       func() hash.Hash { return fnv.New64() },
+		logger:     slog.New(slog.DiscardHandler),
+	}
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	require.NoError(t, err)
+	return b
+}
+
+func TestUpdateAuthRequestRetriesConflict(t *testing.T) {
+	api := &conflictUpdateAPI{
+		object: mustJSON(t, AuthRequest{
+			ObjectMeta:  k8sObjectMeta("req1"),
+			ClientID:    "client",
+			RedirectURI: "https://example.com/callback",
+		}),
+		putStatuses: []int{http.StatusConflict, http.StatusOK},
+	}
+	cli := newConflictUpdateClient(t, api)
+
+	var updaterCalls int
+	err := cli.UpdateAuthRequest(t.Context(), "req1", func(a storage.AuthRequest) (storage.AuthRequest, error) {
+		updaterCalls++
+		a.State = "updated"
+		return a, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, updaterCalls)
+	gets, puts := api.counts()
+	require.Equal(t, 2, gets)
+	require.Equal(t, 2, puts)
+}
+
+func TestUpdateClientRetriesConflict(t *testing.T) {
+	const id = "client-id"
+	name := idToName(id, func() hash.Hash { return fnv.New64() })
+	api := &conflictUpdateAPI{
+		object: mustJSON(t, Client{
+			ObjectMeta: k8sObjectMeta(name),
+			ID:         id,
+			Secret:     "secret",
+		}),
+		putStatuses: []int{http.StatusConflict, http.StatusOK},
+	}
+	cli := newConflictUpdateClient(t, api)
+
+	var updaterCalls int
+	err := cli.UpdateClient(t.Context(), id, func(c storage.Client) (storage.Client, error) {
+		updaterCalls++
+		c.Secret = "rotated"
+		return c, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, updaterCalls)
+	gets, puts := api.counts()
+	require.Equal(t, 2, gets)
+	require.Equal(t, 2, puts)
+}
+
+func TestUpdatePasswordRetriesConflict(t *testing.T) {
+	const email = "jane@example.com"
+	name := idToName(email, func() hash.Hash { return fnv.New64() })
+	api := &conflictUpdateAPI{
+		object: mustJSON(t, Password{
+			ObjectMeta: k8sObjectMeta(name),
+			Email:      email,
+			Username:   "jane",
+		}),
+		putStatuses: []int{http.StatusConflict, http.StatusOK},
+	}
+	cli := newConflictUpdateClient(t, api)
+
+	var updaterCalls int
+	err := cli.UpdatePassword(t.Context(), email, func(p storage.Password) (storage.Password, error) {
+		updaterCalls++
+		p.Username = "jane-updated"
+		return p, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, updaterCalls)
+	gets, puts := api.counts()
+	require.Equal(t, 2, gets)
+	require.Equal(t, 2, puts)
+}
+
+func TestUpdateAuthRequestClientPasswordNonConflictErrors(t *testing.T) {
+	hashFn := func() hash.Hash { return fnv.New64() }
+
+	t.Run("auth request", func(t *testing.T) {
+		api := &conflictUpdateAPI{
+			object: mustJSON(t, AuthRequest{
+				ObjectMeta:  k8sObjectMeta("req1"),
+				ClientID:    "client",
+				RedirectURI: "https://example.com/callback",
+			}),
+			putStatuses: []int{http.StatusInternalServerError},
+		}
+		cli := newConflictUpdateClient(t, api)
+		err := cli.UpdateAuthRequest(t.Context(), "req1", func(a storage.AuthRequest) (storage.AuthRequest, error) {
+			return a, nil
+		})
+		require.Error(t, err)
+		require.True(t, isHTTPStatus(err, http.StatusInternalServerError))
+		gets, puts := api.counts()
+		require.Equal(t, 1, gets)
+		require.Equal(t, 1, puts)
+	})
+
+	t.Run("client", func(t *testing.T) {
+		const id = "client-id"
+		api := &conflictUpdateAPI{
+			object: mustJSON(t, Client{
+				ObjectMeta: k8sObjectMeta(idToName(id, hashFn)),
+				ID:         id,
+			}),
+			putStatuses: []int{http.StatusInternalServerError},
+		}
+		cli := newConflictUpdateClient(t, api)
+		err := cli.UpdateClient(t.Context(), id, func(c storage.Client) (storage.Client, error) {
+			return c, nil
+		})
+		require.Error(t, err)
+		require.True(t, isHTTPStatus(err, http.StatusInternalServerError))
+		gets, puts := api.counts()
+		require.Equal(t, 1, gets)
+		require.Equal(t, 1, puts)
+	})
+
+	t.Run("password", func(t *testing.T) {
+		const email = "jane@example.com"
+		api := &conflictUpdateAPI{
+			object: mustJSON(t, Password{
+				ObjectMeta: k8sObjectMeta(idToName(email, hashFn)),
+				Email:      email,
+			}),
+			putStatuses: []int{http.StatusInternalServerError},
+		}
+		cli := newConflictUpdateClient(t, api)
+		err := cli.UpdatePassword(t.Context(), email, func(p storage.Password) (storage.Password, error) {
+			return p, nil
+		})
+		require.Error(t, err)
+		require.True(t, isHTTPStatus(err, http.StatusInternalServerError))
+		gets, puts := api.counts()
+		require.Equal(t, 1, gets)
+		require.Equal(t, 1, puts)
+	})
+}
+
+func TestUpdateAuthRequestClientPasswordHonorsCancel(t *testing.T) {
+	hashFn := func() hash.Hash { return fnv.New64() }
+
+	t.Run("auth request", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		api := &conflictUpdateAPI{
+			object: mustJSON(t, AuthRequest{
+				ObjectMeta:  k8sObjectMeta("req1"),
+				ClientID:    "client",
+				RedirectURI: "https://example.com/callback",
+			}),
+			putStatuses: []int{http.StatusConflict},
+			onConflict:  cancel,
+		}
+		cli := newConflictUpdateClient(t, api)
+		err := cli.UpdateAuthRequest(ctx, "req1", func(a storage.AuthRequest) (storage.AuthRequest, error) {
+			return a, nil
+		})
+		require.EqualError(t, err, "canceled")
+		gets, puts := api.counts()
+		require.Equal(t, 1, gets)
+		require.Equal(t, 1, puts)
+	})
+
+	t.Run("client", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		const id = "client-id"
+		api := &conflictUpdateAPI{
+			object: mustJSON(t, Client{
+				ObjectMeta: k8sObjectMeta(idToName(id, hashFn)),
+				ID:         id,
+			}),
+			putStatuses: []int{http.StatusConflict},
+			onConflict:  cancel,
+		}
+		cli := newConflictUpdateClient(t, api)
+		err := cli.UpdateClient(ctx, id, func(c storage.Client) (storage.Client, error) {
+			return c, nil
+		})
+		require.EqualError(t, err, "canceled")
+		gets, puts := api.counts()
+		require.Equal(t, 1, gets)
+		require.Equal(t, 1, puts)
+	})
+
+	t.Run("password", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		const email = "jane@example.com"
+		api := &conflictUpdateAPI{
+			object: mustJSON(t, Password{
+				ObjectMeta: k8sObjectMeta(idToName(email, hashFn)),
+				Email:      email,
+			}),
+			putStatuses: []int{http.StatusConflict},
+			onConflict:  cancel,
+		}
+		cli := newConflictUpdateClient(t, api)
+		err := cli.UpdatePassword(ctx, email, func(p storage.Password) (storage.Password, error) {
+			return p, nil
+		})
+		require.EqualError(t, err, "canceled")
+		gets, puts := api.counts()
+		require.Equal(t, 1, gets)
+		require.Equal(t, 1, puts)
+	})
+}
+
+func k8sObjectMeta(name string) k8sapi.ObjectMeta {
+	return k8sapi.ObjectMeta{Name: name, Namespace: "default", ResourceVersion: "1"}
+}
+
+func isHTTPStatus(err error, status int) bool {
+	var httpErr httpError
+	return errors.As(err, &httpErr) && httpErr.StatusCode() == status
 }

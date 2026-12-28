@@ -28,6 +28,7 @@ const (
 	Dex_UpdatePassword_FullMethodName               = "/api.Dex/UpdatePassword"
 	Dex_DeletePassword_FullMethodName               = "/api.Dex/DeletePassword"
 	Dex_ListPasswords_FullMethodName                = "/api.Dex/ListPasswords"
+	Dex_GetPassword_FullMethodName                  = "/api.Dex/GetPassword"
 	Dex_CreateConnector_FullMethodName              = "/api.Dex/CreateConnector"
 	Dex_UpdateConnector_FullMethodName              = "/api.Dex/UpdateConnector"
 	Dex_DeleteConnector_FullMethodName              = "/api.Dex/DeleteConnector"
@@ -76,6 +77,8 @@ type DexClient interface {
 	DeletePassword(ctx context.Context, in *DeletePasswordReq, opts ...grpc.CallOption) (*DeletePasswordResp, error)
 	// ListPassword lists all password entries.
 	ListPasswords(ctx context.Context, in *ListPasswordReq, opts ...grpc.CallOption) (*ListPasswordResp, error)
+	// GetPassword returns a password entry by email.
+	GetPassword(ctx context.Context, in *GetPasswordReq, opts ...grpc.CallOption) (*GetPasswordResp, error)
 	// CreateConnector creates a connector.
 	CreateConnector(ctx context.Context, in *CreateConnectorReq, opts ...grpc.CallOption) (*CreateConnectorResp, error)
 	// UpdateConnector modifies existing connector.
@@ -217,6 +220,16 @@ func (c *dexClient) ListPasswords(ctx context.Context, in *ListPasswordReq, opts
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListPasswordResp)
 	err := c.cc.Invoke(ctx, Dex_ListPasswords_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *dexClient) GetPassword(ctx context.Context, in *GetPasswordReq, opts ...grpc.CallOption) (*GetPasswordResp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetPasswordResp)
+	err := c.cc.Invoke(ctx, Dex_GetPassword_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -467,6 +480,8 @@ type DexServer interface {
 	DeletePassword(context.Context, *DeletePasswordReq) (*DeletePasswordResp, error)
 	// ListPassword lists all password entries.
 	ListPasswords(context.Context, *ListPasswordReq) (*ListPasswordResp, error)
+	// GetPassword returns a password entry by email.
+	GetPassword(context.Context, *GetPasswordReq) (*GetPasswordResp, error)
 	// CreateConnector creates a connector.
 	CreateConnector(context.Context, *CreateConnectorReq) (*CreateConnectorResp, error)
 	// UpdateConnector modifies existing connector.
@@ -550,6 +565,9 @@ func (UnimplementedDexServer) DeletePassword(context.Context, *DeletePasswordReq
 }
 func (UnimplementedDexServer) ListPasswords(context.Context, *ListPasswordReq) (*ListPasswordResp, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListPasswords not implemented")
+}
+func (UnimplementedDexServer) GetPassword(context.Context, *GetPasswordReq) (*GetPasswordResp, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetPassword not implemented")
 }
 func (UnimplementedDexServer) CreateConnector(context.Context, *CreateConnectorReq) (*CreateConnectorResp, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CreateConnector not implemented")
@@ -796,6 +814,24 @@ func _Dex_ListPasswords_Handler(srv interface{}, ctx context.Context, dec func(i
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(DexServer).ListPasswords(ctx, req.(*ListPasswordReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Dex_GetPassword_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetPasswordReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DexServer).GetPassword(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Dex_GetPassword_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DexServer).GetPassword(ctx, req.(*GetPasswordReq))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1238,6 +1274,10 @@ var Dex_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListPasswords",
 			Handler:    _Dex_ListPasswords_Handler,
+		},
+		{
+			MethodName: "GetPassword",
+			Handler:    _Dex_GetPassword_Handler,
 		},
 		{
 			MethodName: "CreateConnector",

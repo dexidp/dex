@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rand"
@@ -35,7 +36,7 @@ type rotationStrategy struct {
 	// Algorithm used for newly generated signing keys.
 	algorithm jose.SignatureAlgorithm
 
-	// Local signer keys can be RSA, ECDSA or ML-DSA depending on the configured algorithm.
+	// Local signer keys can be RSA, ECDSA, Ed25519 or ML-DSA depending on the configured algorithm.
 	key func() (crypto.Signer, error)
 }
 
@@ -49,6 +50,7 @@ var localKeyGenerators = map[jose.SignatureAlgorithm]func() (crypto.Signer, erro
 	jose.ES256:   ecdsaKeyGenerator(elliptic.P256()),
 	jose.ES384:   ecdsaKeyGenerator(elliptic.P384()),
 	jose.ES512:   ecdsaKeyGenerator(elliptic.P521()),
+	jose.EdDSA:   ed25519Key,
 	jose.MLDSA44: mldsaKeyGenerator(mldsa.MLDSA44()),
 	jose.MLDSA65: mldsaKeyGenerator(mldsa.MLDSA65()),
 	jose.MLDSA87: mldsaKeyGenerator(mldsa.MLDSA87()),
@@ -64,6 +66,11 @@ func ecdsaKeyGenerator(curve elliptic.Curve) func() (crypto.Signer, error) {
 	return func() (crypto.Signer, error) {
 		return ecdsa.GenerateKey(curve, rand.Reader)
 	}
+}
+
+func ed25519Key() (crypto.Signer, error) {
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	return key, err
 }
 
 func mldsaKeyGenerator(params mldsa.Parameters) func() (crypto.Signer, error) {

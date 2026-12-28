@@ -452,6 +452,10 @@ func (cli *client) DeleteAuthCode(ctx context.Context, code string) error {
 	return cli.delete(resourceAuthCode, code)
 }
 
+func (cli *client) DeleteDeviceToken(ctx context.Context, deviceCode string) error {
+	return cli.delete(resourceDeviceToken, deviceCode)
+}
+
 func (cli *client) DeleteClient(ctx context.Context, id string) error {
 	// Check for hash collision.
 	c, err := cli.getClient(id)
@@ -515,37 +519,41 @@ func (cli *client) UpdateRefreshToken(ctx context.Context, id string, updater fu
 }
 
 func (cli *client) UpdateClient(ctx context.Context, id string, updater func(old storage.Client) (storage.Client, error)) error {
-	c, err := cli.getClient(id)
-	if err != nil {
-		return err
-	}
+	return retryOnConflict(ctx, func() error {
+		c, err := cli.getClient(id)
+		if err != nil {
+			return err
+		}
 
-	updated, err := updater(toStorageClient(c))
-	if err != nil {
-		return err
-	}
-	updated.ID = c.ID
+		updated, err := updater(toStorageClient(c))
+		if err != nil {
+			return err
+		}
+		updated.ID = c.ID
 
-	newClient := cli.fromStorageClient(updated)
-	newClient.ObjectMeta = c.ObjectMeta
-	return cli.put(resourceClient, c.ObjectMeta.Name, newClient)
+		newClient := cli.fromStorageClient(updated)
+		newClient.ObjectMeta = c.ObjectMeta
+		return cli.put(resourceClient, c.ObjectMeta.Name, newClient)
+	})
 }
 
 func (cli *client) UpdatePassword(ctx context.Context, email string, updater func(old storage.Password) (storage.Password, error)) error {
-	p, err := cli.getPassword(email)
-	if err != nil {
-		return err
-	}
+	return retryOnConflict(ctx, func() error {
+		p, err := cli.getPassword(email)
+		if err != nil {
+			return err
+		}
 
-	updated, err := updater(toStoragePassword(p))
-	if err != nil {
-		return err
-	}
-	updated.Email = p.Email
+		updated, err := updater(toStoragePassword(p))
+		if err != nil {
+			return err
+		}
+		updated.Email = p.Email
 
-	newPassword := cli.fromStoragePassword(updated)
-	newPassword.ObjectMeta = p.ObjectMeta
-	return cli.put(resourcePassword, p.ObjectMeta.Name, newPassword)
+		newPassword := cli.fromStoragePassword(updated)
+		newPassword.ObjectMeta = p.ObjectMeta
+		return cli.put(resourcePassword, p.ObjectMeta.Name, newPassword)
+	})
 }
 
 func (cli *client) UpdateOfflineSessions(ctx context.Context, userID string, connID string, updater func(old storage.OfflineSessions) (storage.OfflineSessions, error)) error {
@@ -612,20 +620,22 @@ func (cli *client) UpdateKeys(ctx context.Context, updater func(old storage.Keys
 }
 
 func (cli *client) UpdateAuthRequest(ctx context.Context, id string, updater func(a storage.AuthRequest) (storage.AuthRequest, error)) error {
-	var req AuthRequest
-	err := cli.get(resourceAuthRequest, id, &req)
-	if err != nil {
-		return err
-	}
+	return retryOnConflict(ctx, func() error {
+		var req AuthRequest
+		err := cli.get(resourceAuthRequest, id, &req)
+		if err != nil {
+			return err
+		}
 
-	updated, err := updater(toStorageAuthRequest(req))
-	if err != nil {
-		return err
-	}
+		updated, err := updater(toStorageAuthRequest(req))
+		if err != nil {
+			return err
+		}
 
-	newReq := cli.fromStorageAuthRequest(updated)
-	newReq.ObjectMeta = req.ObjectMeta
-	return cli.put(resourceAuthRequest, id, newReq)
+		newReq := cli.fromStorageAuthRequest(updated)
+		newReq.ObjectMeta = req.ObjectMeta
+		return cli.put(resourceAuthRequest, id, newReq)
+	})
 }
 
 func (cli *client) UpdateConnector(ctx context.Context, id string, updater func(a storage.Connector) (storage.Connector, error)) error {
@@ -645,93 +655,6 @@ func (cli *client) UpdateConnector(ctx context.Context, id string, updater func(
 		newConn.ObjectMeta = c.ObjectMeta
 		return cli.put(resourceConnector, id, newConn)
 	})
-}
-
-func (cli *client) GarbageCollect(ctx context.Context, now time.Time) (result storage.GCResult, err error) {
-	var authRequests AuthRequestList
-	if err := cli.listN(resourceAuthRequest, &authRequests, gcResultLimit); err != nil {
-		return result, fmt.Errorf("failed to list auth requests: %v", err)
-	}
-
-	var delErr error
-	for _, authRequest := range authRequests.AuthRequests {
-		if now.After(authRequest.Expiry) {
-			if err := cli.delete(resourceAuthRequest, authRequest.ObjectMeta.Name); err != nil && !errors.Is(err, storage.ErrNotFound) {
-				cli.logger.Error("failed to delete auth request", "err", err)
-				delErr = fmt.Errorf("failed to delete auth request: %v", err)
-			}
-			result.AuthRequests++
-		}
-	}
-	if delErr != nil {
-		return result, delErr
-	}
-
-	var authCodes AuthCodeList
-	if err := cli.listN(resourceAuthCode, &authCodes, gcResultLimit); err != nil {
-		return result, fmt.Errorf("failed to list auth codes: %v", err)
-	}
-
-	for _, authCode := range authCodes.AuthCodes {
-		if now.After(authCode.Expiry) {
-			if err := cli.delete(resourceAuthCode, authCode.ObjectMeta.Name); err != nil && !errors.Is(err, storage.ErrNotFound) {
-				cli.logger.Error("failed to delete auth code", "err", err)
-				delErr = fmt.Errorf("failed to delete auth code: %v", err)
-			}
-			result.AuthCodes++
-		}
-	}
-
-	var deviceRequests DeviceRequestList
-	if err := cli.listN(resourceDeviceRequest, &deviceRequests, gcResultLimit); err != nil {
-		return result, fmt.Errorf("failed to list device requests: %v", err)
-	}
-
-	for _, deviceRequest := range deviceRequests.DeviceRequests {
-		if now.After(deviceRequest.Expiry) {
-			if err := cli.delete(resourceDeviceRequest, deviceRequest.ObjectMeta.Name); err != nil && !errors.Is(err, storage.ErrNotFound) {
-				cli.logger.Error("failed to delete device request", "err", err)
-				delErr = fmt.Errorf("failed to delete device request: %v", err)
-			}
-			result.DeviceRequests++
-		}
-	}
-
-	var deviceTokens DeviceTokenList
-	if err := cli.listN(resourceDeviceToken, &deviceTokens, gcResultLimit); err != nil {
-		return result, fmt.Errorf("failed to list device tokens: %v", err)
-	}
-
-	for _, deviceToken := range deviceTokens.DeviceTokens {
-		if now.After(deviceToken.Expiry) {
-			if err := cli.delete(resourceDeviceToken, deviceToken.ObjectMeta.Name); err != nil && !errors.Is(err, storage.ErrNotFound) {
-				cli.logger.Error("failed to delete device token", "err", err)
-				delErr = fmt.Errorf("failed to delete device token: %v", err)
-			}
-			result.DeviceTokens++
-		}
-	}
-
-	var authSessions AuthSessionList
-	if err := cli.listN(resourceAuthSession, &authSessions, gcResultLimit); err != nil {
-		return result, fmt.Errorf("failed to list auth sessions: %v", err)
-	}
-
-	for _, authSession := range authSessions.AuthSessions {
-		if now.After(authSession.AbsoluteExpiry) || now.After(authSession.IdleExpiry) {
-			if err := cli.delete(resourceAuthSession, authSession.ObjectMeta.Name); err != nil && !errors.Is(err, storage.ErrNotFound) {
-				cli.logger.Error("failed to delete auth session", "err", err)
-				delErr = fmt.Errorf("failed to delete auth session: %v", err)
-			} else {
-				result.AuthSessions++
-			}
-		}
-	}
-
-	if delErr != nil {
-		return result, delErr
-	}
-	return result, delErr
 }
 
 func (cli *client) CreateDeviceRequest(ctx context.Context, d storage.DeviceRequest) error {

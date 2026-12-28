@@ -155,7 +155,7 @@ func TestSignIDTokenWithMLDSALocalSigner(t *testing.T) {
 
 	issuerURL, err := url.Parse("https://issuer.example.com")
 	require.NoError(t, err)
-	issuer := tokens.NewIssuer(store, sig, *issuerURL, time.Hour, time.Now, logger)
+	issuer := tokens.NewIssuer(store, sig, *issuerURL, tokens.NewExpiryPolicy(time.Hour, nil, logger), time.Now, logger)
 
 	accessToken := "test-access-token"
 	idToken, _, err := issuer.SignIDToken(ctx, tokens.Authorization{
@@ -171,16 +171,11 @@ func TestSignIDTokenWithMLDSALocalSigner(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, string(jose.MLDSA65), jws.Signatures[0].Protected.Algorithm)
 
-	payload, err := (&signer.KeySet{Signer: sig}).VerifySignature(ctx, idToken)
+	verified, err := issuer.VerifyIDToken(ctx, idToken, "test-client")
 	require.NoError(t, err)
-
-	var claims struct {
-		AccessTokenHash string `json:"at_hash"`
-	}
-	require.NoError(t, json.Unmarshal(payload, &claims))
 	wantAtHash, err := tokens.AccessTokenHash(jose.MLDSA65, accessToken)
 	require.NoError(t, err)
-	require.Equal(t, wantAtHash, claims.AccessTokenHash)
+	require.Equal(t, wantAtHash, verified.AccessTokenHash)
 }
 
 func TestNewIDTokenUsesStoredAlgorithmUntilNextRotation(t *testing.T) {
@@ -225,7 +220,8 @@ func TestNewIDTokenUsesStoredAlgorithmUntilNextRotation(t *testing.T) {
 	issuerURL, err := url.Parse("https://issuer.example.com")
 	require.NoError(t, err)
 
-	issuer := tokens.NewIssuer(store, sig, *issuerURL, time.Hour, func() time.Time { return now }, logger)
+	clock := func() time.Time { return now }
+	issuer := tokens.NewIssuer(store, sig, *issuerURL, tokens.NewExpiryPolicy(time.Hour, nil, logger), clock, logger)
 
 	accessToken := "test-access-token"
 	code := "test-auth-code"
@@ -304,7 +300,8 @@ func TestNewIDTokenContainsJTI(t *testing.T) {
 	issuerURL, err := url.Parse("https://issuer.example.com")
 	require.NoError(t, err)
 
-	issuer := tokens.NewIssuer(store, sig, *issuerURL, time.Hour, func() time.Time { return now }, logger)
+	clock := func() time.Time { return now }
+	issuer := tokens.NewIssuer(store, sig, *issuerURL, tokens.NewExpiryPolicy(time.Hour, nil, logger), clock, logger)
 
 	keys, err := sig.ValidationKeys(ctx)
 	require.NoError(t, err)

@@ -62,6 +62,12 @@ func (_c *OAuth2ClientCreate) SetAllowedConnectors(v []string) *OAuth2ClientCrea
 	return _c
 }
 
+// SetGrantTypes sets the "grant_types" field.
+func (_c *OAuth2ClientCreate) SetGrantTypes(v []string) *OAuth2ClientCreate {
+	_c.mutation.SetGrantTypes(v)
+	return _c
+}
+
 // SetMfaChain sets the "mfa_chain" field.
 func (_c *OAuth2ClientCreate) SetMfaChain(v []string) *OAuth2ClientCreate {
 	_c.mutation.SetMfaChain(v)
@@ -104,6 +110,20 @@ func (_c *OAuth2ClientCreate) SetRefreshTokenLifetime(v string) *OAuth2ClientCre
 func (_c *OAuth2ClientCreate) SetNillableRefreshTokenLifetime(v *string) *OAuth2ClientCreate {
 	if v != nil {
 		_c.SetRefreshTokenLifetime(*v)
+	}
+	return _c
+}
+
+// SetInitiateLoginURI sets the "initiate_login_uri" field.
+func (_c *OAuth2ClientCreate) SetInitiateLoginURI(v string) *OAuth2ClientCreate {
+	_c.mutation.SetInitiateLoginURI(v)
+	return _c
+}
+
+// SetNillableInitiateLoginURI sets the "initiate_login_uri" field if the given value is not nil.
+func (_c *OAuth2ClientCreate) SetNillableInitiateLoginURI(v *string) *OAuth2ClientCreate {
+	if v != nil {
+		_c.SetInitiateLoginURI(*v)
 	}
 	return _c
 }
@@ -162,6 +182,10 @@ func (_c *OAuth2ClientCreate) defaults() {
 	if _, ok := _c.mutation.RefreshTokenLifetime(); !ok {
 		v := oauth2client.DefaultRefreshTokenLifetime
 		_c.mutation.SetRefreshTokenLifetime(v)
+	}
+	if _, ok := _c.mutation.InitiateLoginURI(); !ok {
+		v := oauth2client.DefaultInitiateLoginURI
+		_c.mutation.SetInitiateLoginURI(v)
 	}
 }
 
@@ -247,6 +271,10 @@ func (_c *OAuth2ClientCreate) createSpec() (*OAuth2Client, *sqlgraph.CreateSpec)
 		_spec.SetField(oauth2client.FieldAllowedConnectors, field.TypeJSON, value)
 		_node.AllowedConnectors = value
 	}
+	if value, ok := _c.mutation.GrantTypes(); ok {
+		_spec.SetField(oauth2client.FieldGrantTypes, field.TypeJSON, value)
+		_node.GrantTypes = value
+	}
 	if value, ok := _c.mutation.MfaChain(); ok {
 		_spec.SetField(oauth2client.FieldMfaChain, field.TypeJSON, value)
 		_node.MfaChain = value
@@ -266,6 +294,10 @@ func (_c *OAuth2ClientCreate) createSpec() (*OAuth2Client, *sqlgraph.CreateSpec)
 	if value, ok := _c.mutation.RefreshTokenLifetime(); ok {
 		_spec.SetField(oauth2client.FieldRefreshTokenLifetime, field.TypeString, value)
 		_node.RefreshTokenLifetime = value
+	}
+	if value, ok := _c.mutation.InitiateLoginURI(); ok {
+		_spec.SetField(oauth2client.FieldInitiateLoginURI, field.TypeString, value)
+		_node.InitiateLoginURI = value
 	}
 	if value, ok := _c.mutation.ClientCredentialsClaims(); ok {
 		_spec.SetField(oauth2client.FieldClientCredentialsClaims, field.TypeJSON, value)

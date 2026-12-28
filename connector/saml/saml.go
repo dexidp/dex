@@ -30,6 +30,7 @@ import (
 	"github.com/russellhaering/goxmldsig/etreeutils"
 
 	"github.com/dexidp/dex/connector"
+	"github.com/dexidp/dex/pkg/featureflags"
 	"github.com/dexidp/dex/pkg/groups"
 )
 
@@ -63,6 +64,10 @@ const (
 	// LogoutResponse is only a few kilobytes.
 	maxSAMLLogoutResponseSize = 1 << 20
 	maxSAMLLogoutPOSTBodySize = 2 << 20
+
+	// maxMetadataBodySize caps the SAML metadata document fetched from an
+	// IdP metadata URL.
+	maxMetadataBodySize = 1 << 20
 )
 
 var (
@@ -99,6 +104,13 @@ type Config struct {
 
 	InsecureSkipSignatureValidation bool `json:"insecureSkipSignatureValidation"`
 
+	// InsecureSkipAudienceRestriction accepts assertions that carry no
+	// AudienceRestriction, for IdPs that omit it, when the
+	// DEX_SAML_STRICT_ASSERTION_VALIDATION feature flag is enabled. An
+	// AudienceRestriction that is present is still checked against
+	// entityIssuer (or redirectURI).
+	InsecureSkipAudienceRestriction bool `json:"insecureSkipAudienceRestriction"`
+
 	// SLOURL is the IdP's Single Logout Service URL (HTTP-Redirect binding).
 	// If empty, SLO is not available for this connector.
 	SLOURL string `json:"sloURL"`
@@ -124,6 +136,15 @@ type Config struct {
 	AllowedGroups []string `json:"allowedGroups"`
 	FilterGroups  bool     `json:"filterGroups"`
 	RedirectURI   string   `json:"redirectURI"`
+
+	// MetadataURL is the HTTPS URL of the IdP's SAML metadata. When set, dex
+	// fetches and polls this URL hourly to auto-discover the IdP's SSO
+	// endpoint, issuer, and signing certificates. Discovered metadata only
+	// fills in unset ssoURL and ssoIssuer fields; entityIssuer is not affected.
+	// Manually configured ca/caData certificates are not replaced by discovery:
+	// they are combined with discovered signing certificates so assertions
+	// signed by either set are accepted.
+	MetadataURL string `json:"metadataURL"`
 
 	// Requested format of the NameID. The NameID value is is mapped to the ID Token
 	// 'sub' claim.
@@ -159,10 +180,12 @@ func (c *Config) openConnector(logger *slog.Logger) (*provider, error) {
 	requiredFields := []struct {
 		name, val string
 	}{
-		{"ssoURL", c.SSOURL},
 		{"usernameAttr", c.UsernameAttr},
 		{"emailAttr", c.EmailAttr},
 		{"redirectURI", c.RedirectURI},
+	}
+	if c.MetadataURL == "" {
+		requiredFields = append(requiredFields, struct{ name, val string }{"ssoURL", c.SSOURL})
 	}
 	var missing []string
 	for _, f := range requiredFields {
@@ -179,18 +202,22 @@ func (c *Config) openConnector(logger *slog.Logger) (*provider, error) {
 	}
 
 	p := &provider{
-		entityIssuer:  c.EntityIssuer,
-		ssoIssuer:     c.SSOIssuer,
-		ssoURL:        c.SSOURL,
-		now:           time.Now,
-		usernameAttr:  c.UsernameAttr,
-		emailAttr:     c.EmailAttr,
-		groupsAttr:    c.GroupsAttr,
-		groupsDelim:   c.GroupsDelim,
-		allowedGroups: c.AllowedGroups,
-		filterGroups:  c.FilterGroups,
-		redirectURI:   c.RedirectURI,
-		logger:        logger,
+		manualSSOURL:              c.SSOURL,
+		manualSSOIssuer:           c.SSOIssuer,
+		insecureSkipSigValidation: c.InsecureSkipSignatureValidation,
+		entityIssuer:              c.EntityIssuer,
+		now:                       time.Now,
+		usernameAttr:              c.UsernameAttr,
+		emailAttr:                 c.EmailAttr,
+		groupsAttr:                c.GroupsAttr,
+		groupsDelim:               c.GroupsDelim,
+		allowedGroups:             c.AllowedGroups,
+		filterGroups:              c.FilterGroups,
+		redirectURI:               c.RedirectURI,
+		logger:                    logger,
+
+		insecureSkipAudienceRestriction: c.InsecureSkipAudienceRestriction,
+		strictAssertionValidation:       featureflags.SAMLStrictAssertionValidation.Enabled(),
 
 		nameIDPolicyFormat: c.NameIDPolicyFormat,
 
@@ -235,6 +262,32 @@ func (c *Config) openConnector(logger *slog.Logger) (*provider, error) {
 			"LogoutRequest will be sent unsigned, which violates SAML 2.0 Profiles §4.4.3.4 " +
 			"and is rejected by most production IdPs")
 	}
+	p.state.ssoURL = c.SSOURL
+	p.state.ssoIssuer = c.SSOIssuer
+
+	if c.MetadataURL != "" {
+		metadataURL, err := url.Parse(c.MetadataURL)
+		if err != nil {
+			return nil, fmt.Errorf("invalid metadataURL: %v", err)
+		}
+		if metadataURL.Scheme != "https" || metadataURL.Host == "" {
+			return nil, fmt.Errorf("metadataURL must be an https URL with a host, got %q", c.MetadataURL)
+		}
+		p.metadataURL = c.MetadataURL
+		p.refreshInterval = time.Hour
+		p.httpClient = &http.Client{
+			Timeout: 10 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if req.URL.Scheme != "https" || req.URL.Host == "" {
+					return fmt.Errorf("saml: refusing metadata redirect to non-HTTPS URL %q", req.URL.String())
+				}
+				if len(via) >= 10 {
+					return errors.New("saml: stopped after 10 redirects")
+				}
+				return nil
+			},
+		}
+	}
 
 	if p.nameIDPolicyFormat == "" {
 		p.nameIDPolicyFormat = nameIDFormatPersistent
@@ -260,7 +313,10 @@ func (c *Config) openConnector(logger *slog.Logger) (*provider, error) {
 	}
 
 	if !c.InsecureSkipSignatureValidation {
-		if (c.CA == "") == (c.CAData == nil) {
+		if (c.CA == "") == (c.CAData == nil) && c.MetadataURL == "" {
+			return nil, errors.New("must provide either 'ca' or 'caData'")
+		}
+		if c.CA != "" && c.CAData != nil {
 			return nil, errors.New("must provide either 'ca' or 'caData'")
 		}
 
@@ -271,36 +327,54 @@ func (c *Config) openConnector(logger *slog.Logger) (*provider, error) {
 				return nil, fmt.Errorf("read ca file: %v", err)
 			}
 			caData = data
-		} else {
+		} else if c.CAData != nil {
 			caData = c.CAData
 		}
 
-		var (
-			certs []*x509.Certificate
-			block *pem.Block
-		)
-		for {
-			block, caData = pem.Decode(caData)
-			if block == nil {
-				caData = bytes.TrimSpace(caData)
-				if len(caData) > 0 { // if there's some left, we've been given bad caData
-					return nil, fmt.Errorf("parse cert: trailing data: %q", string(caData))
-				}
-				break
-			}
-			cert, err := x509.ParseCertificate(block.Bytes)
-			if err != nil {
-				return nil, fmt.Errorf("parse cert: %v", err)
-			}
-			certs = append(certs, cert)
+		certs, err := parsePEMCerts(caData)
+		if err != nil {
+			return nil, err
 		}
-		if len(certs) == 0 {
+		if c.MetadataURL == "" && len(certs) == 0 {
 			return nil, errors.New("no certificates found in ca data")
 		}
-		p.validator = dsig.NewDefaultValidationContext(certStore{certs})
-		p.certs = certs
+		p.manualCerts = certs
+		if len(certs) > 0 {
+			p.state.validator = p.newValidationContext(certs)
+			p.state.certs = certs
+		}
 	}
 	return p, nil
+}
+
+func (p *provider) newValidationContext(certs []*x509.Certificate) *dsig.ValidationContext {
+	vc := dsig.NewDefaultValidationContext(certStore{certs})
+	if p.validationClock != nil {
+		vc.Clock = dsig.NewFakeClockAt(p.validationClock())
+	}
+	return vc
+}
+
+// parsePEMCerts decodes every PEM certificate in data.
+func parsePEMCerts(data []byte) ([]*x509.Certificate, error) {
+	var certs []*x509.Certificate
+	var block *pem.Block
+	for {
+		block, data = pem.Decode(data)
+		if block == nil {
+			data = bytes.TrimSpace(data)
+			if len(data) > 0 { // if there's some left, we've been given bad data
+				return nil, fmt.Errorf("parse cert: trailing data: %q", string(data))
+			}
+			break
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("parse cert: %v", err)
+		}
+		certs = append(certs, cert)
+	}
+	return certs, nil
 }
 
 // parseRSAPrivateKeyPEM loads the first RSA private key from PEM data (PKCS#1 or PKCS#8).
@@ -341,16 +415,19 @@ var (
 
 type provider struct {
 	entityIssuer string
-	ssoIssuer    string
-	ssoURL       string
+
+	// Manually configured values. Manual ssoURL/ssoIssuer win over discovered
+	// metadata values. ssoURL may be empty when metadata discovery is enabled;
+	// manual certs are unioned with discovered signing certs.
+	manualSSOURL              string
+	manualSSOIssuer           string
+	manualCerts               []*x509.Certificate
+	insecureSkipSigValidation bool
 
 	now func() time.Time
-
-	// If nil, don't do signature validation.
-	validator *dsig.ValidationContext
-	// Stored separately for HTTP-Redirect binding signature verification,
-	// which uses raw RSA/ECDSA over query string rather than XML digital signatures.
-	certs []*x509.Certificate
+	// validationClock optionally pins the clock used to check certificate
+	// validity. It defaults to the real clock when nil.
+	validationClock func() time.Time
 
 	// Attribute mappings
 	usernameAttr  string
@@ -362,7 +439,27 @@ type provider struct {
 
 	redirectURI string
 
+	insecureSkipAudienceRestriction bool
+	// If false, assertions failing the Assertion Issuer or AudienceRestriction
+	// checks are accepted with a warning.
+	strictAssertionValidation bool
+
 	nameIDPolicyFormat string
+
+	// Metadata discovery configuration.
+	metadataURL     string
+	refreshInterval time.Duration
+	httpClient      *http.Client
+
+	// lifecycleMu guards cancel and closeSeq, which are updated by Start and
+	// Close so concurrent lifecycle calls cannot race or lose a Close.
+	lifecycleMu sync.Mutex
+	cancel      context.CancelFunc
+	closeSeq    uint64
+
+	// mu guards state.
+	mu    sync.RWMutex
+	state providerState
 
 	sloURL string
 
@@ -370,6 +467,24 @@ type provider struct {
 	sloSignKey *rsa.PrivateKey
 
 	logger *slog.Logger
+}
+
+// providerState is the set of values the SAML request/response paths read. It is
+// swapped atomically when metadata is refreshed.
+type providerState struct {
+	// If nil, don't do signature validation.
+	validator *dsig.ValidationContext
+	// Stored separately for HTTP-Redirect binding signature verification,
+	// which uses raw RSA/ECDSA over query string rather than XML digital signatures.
+	certs     []*x509.Certificate
+	ssoURL    string
+	ssoIssuer string
+}
+
+func (p *provider) stateSnapshot() providerState {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.state
 }
 
 // cachedIdentity stores the identity from SAML assertion for refresh token support
@@ -440,11 +555,12 @@ func marshalCachedIdentity(ident connector.Identity, nameIDFormat, sessionIdx st
 }
 
 func (p *provider) POSTData(s connector.Scopes, id string) (action, value string, err error) {
+	st := p.stateSnapshot()
 	r := &authnRequest{
 		ProtocolBinding: bindingPOST,
 		ID:              id,
 		IssueInstant:    xmlTime(p.now()),
-		Destination:     p.ssoURL,
+		Destination:     st.ssoURL,
 		NameIDPolicy: &nameIDPolicy{
 			AllowCreate: true,
 			Format:      p.nameIDPolicyFormat,
@@ -464,7 +580,7 @@ func (p *provider) POSTData(s connector.Scopes, id string) (action, value string
 
 	// See: https://docs.oasis-open.org/security/saml/v2.0/saml-bindings-2.0-os.pdf
 	// "3.5.4 Message Encoding"
-	return p.ssoURL, base64.StdEncoding.EncodeToString(data), nil
+	return st.ssoURL, base64.StdEncoding.EncodeToString(data), nil
 }
 
 // HandlePOST interprets a request from a SAML provider attempting to verify a
@@ -477,6 +593,7 @@ func (p *provider) POSTData(s connector.Scopes, id string) (action, value string
 // * Verify various parts of the Assertion element. Conditions, audience, etc.
 // * Map the Assertion's attribute elements to user info.
 func (p *provider) HandlePOST(s connector.Scopes, samlResponse, inResponseTo string) (ident connector.Identity, err error) {
+	st := p.stateSnapshot()
 	rawResp, err := base64.StdEncoding.DecodeString(samlResponse)
 	if err != nil {
 		return ident, fmt.Errorf("decode response: %v", err)
@@ -489,8 +606,8 @@ func (p *provider) HandlePOST(s connector.Scopes, samlResponse, inResponseTo str
 
 	// Root element is allowed to not be signed if the Assertion element is.
 	rootElementSigned := true
-	if p.validator != nil {
-		rawResp, rootElementSigned, err = verifyResponseSig(p.validator, rawResp)
+	if st.validator != nil {
+		rawResp, rootElementSigned, err = verifyResponseSig(st.validator, rawResp)
 		if err != nil {
 			return ident, fmt.Errorf("verify signature: %v", err)
 		}
@@ -504,8 +621,8 @@ func (p *provider) HandlePOST(s connector.Scopes, samlResponse, inResponseTo str
 	// If the root element isn't signed, there's no reason to inspect these
 	// elements. They're not verified.
 	if rootElementSigned {
-		if p.ssoIssuer != "" && resp.Issuer != nil && resp.Issuer.Issuer != p.ssoIssuer {
-			return ident, fmt.Errorf("expected Issuer value %s, got %s", p.ssoIssuer, resp.Issuer.Issuer)
+		if st.ssoIssuer != "" && resp.Issuer != nil && resp.Issuer.Issuer != st.ssoIssuer {
+			return ident, fmt.Errorf("expected Issuer value %s, got %s", st.ssoIssuer, resp.Issuer.Issuer)
 		}
 
 		// Verify InResponseTo value matches the expected ID associated with
@@ -534,6 +651,14 @@ func (p *provider) HandlePOST(s connector.Scopes, samlResponse, inResponseTo str
 		return ident, fmt.Errorf("response did not contain an assertion")
 	}
 
+	// The Assertion's Issuer is checked even when only the Assertion is signed,
+	// so a certificate in the CA bundle can't assert for another issuer.
+	if st.ssoIssuer != "" && assertion.Issuer.Issuer != st.ssoIssuer {
+		if err = p.strictCheck(fmt.Errorf("expected Assertion Issuer value %s, got %s", st.ssoIssuer, assertion.Issuer.Issuer)); err != nil {
+			return ident, err
+		}
+	}
+
 	// Subject is usually optional, but we need it for the user ID, so complain
 	// if it's not present.
 	subject := assertion.Subject
@@ -546,10 +671,17 @@ func (p *provider) HandlePOST(s connector.Scopes, samlResponse, inResponseTo str
 		return ident, err
 	}
 
-	// Conditions element is optional, but must be validated if present.
+	// The Web Browser SSO profile (§4.1.4.2) requires a bearer assertion to
+	// carry an AudienceRestriction, so Conditions are required unless
+	// insecureSkipAudienceRestriction is set (or, for now, strict assertion
+	// validation is disabled).
 	if assertion.Conditions != nil {
 		// Validate that dex is the intended audience of this response.
 		if err = p.validateConditions(assertion.Conditions); err != nil {
+			return ident, err
+		}
+	} else if !p.insecureSkipAudienceRestriction {
+		if err = p.strictCheck(fmt.Errorf("response did not contain an AudienceRestriction")); err != nil {
 			return ident, err
 		}
 	}
@@ -577,10 +709,12 @@ func (p *provider) HandlePOST(s connector.Scopes, samlResponse, inResponseTo str
 		return ident, fmt.Errorf("response did not contain a AttributeStatement")
 	}
 
-	// Log the actual attributes we got back from the server. This helps debug
+	// Log the attribute names we got back from the server. This helps debug
 	// configuration errors on the server side, where the SAML server doesn't
-	// send us the correct attributes.
-	p.logger.Info("parsed and verified saml response attributes", "attributes", attributes)
+	// send us the correct attributes. The values are user data such as email and
+	// groups, so they only go to the debug log.
+	p.logger.Info("parsed and verified saml response attributes", "names", attributes.names())
+	p.logger.Debug("saml response attribute values", "attributes", attributes)
 
 	// Grab the email.
 	if ident.Email, _ = attributes.get(p.emailAttr); ident.Email == "" {
@@ -601,7 +735,7 @@ func (p *provider) HandlePOST(s connector.Scopes, samlResponse, inResponseTo str
 
 	if len(p.allowedGroups) > 0 && (!s.Groups || p.groupsAttr == "") {
 		// allowedGroups set but no groups or groupsAttr. Disallowing.
-		return ident, fmt.Errorf("user not a member of allowed groups")
+		return ident, &connector.UserNotInRequiredGroupsError{UserID: ident.UserID, Groups: p.allowedGroups}
 	}
 
 	// Grab the groups.
@@ -630,7 +764,7 @@ func (p *provider) HandlePOST(s connector.Scopes, samlResponse, inResponseTo str
 
 	if len(groupMatches) == 0 {
 		// No group membership matches found, disallowing
-		return ident, fmt.Errorf("user not a member of allowed groups")
+		return ident, &connector.UserNotInRequiredGroupsError{UserID: ident.UserID, Groups: p.allowedGroups}
 	}
 
 	if p.filterGroups {
@@ -750,6 +884,18 @@ func (p *provider) validateSubject(subject *subject, inResponseTo string) error 
 	return fmt.Errorf("failed to validate subject confirmation: %v", errs)
 }
 
+// strictCheck returns err if strict assertion validation is enabled. Otherwise
+// it logs err as a warning and returns nil, so existing setups keep working
+// until the DEX_SAML_STRICT_ASSERTION_VALIDATION default changes.
+func (p *provider) strictCheck(err error) error {
+	if p.strictAssertionValidation {
+		return err
+	}
+	p.logger.Warn("accepting a SAML assertion that strict validation would reject; "+
+		"set DEX_SAML_STRICT_ASSERTION_VALIDATION=true to reject it, this will become the default", "err", err)
+	return nil
+}
+
 // validateConditions ensures that dex is the intended audience
 // for the request, and not another service provider.
 //
@@ -773,6 +919,12 @@ func (p *provider) validateConditions(conditions *conditions) error {
 	expAud := p.entityIssuer
 	if expAud == "" {
 		expAud = p.redirectURI
+	}
+
+	if len(conditions.AudienceRestriction) == 0 && !p.insecureSkipAudienceRestriction {
+		if err := p.strictCheck(fmt.Errorf("response did not contain an AudienceRestriction")); err != nil {
+			return err
+		}
 	}
 
 	// AudienceRestriction elements indicate the intended audience(s) of an
@@ -864,6 +1016,158 @@ func before(now, notBefore time.Time) bool {
 // allowed clock drift.
 func after(now, notOnOrAfter time.Time) bool {
 	return now.After(notOnOrAfter.Add(allowedClockDrift))
+}
+
+// applyMetadata merges discovered IdP metadata into the provider state. Manually
+// configured values always win; discovered values only fill unset fields. The
+// validator uses the union of manual and discovered signing certs. The new state
+// is only written once all checks pass, so a failed merge leaves the last known
+// state fully intact.
+func (p *provider) applyMetadata(meta *IdPMetadata) error {
+	certs := append([]*x509.Certificate(nil), p.manualCerts...)
+	certs = append(certs, meta.SigningCerts...)
+
+	newState := providerState{}
+
+	if !p.insecureSkipSigValidation {
+		if len(certs) == 0 {
+			return fmt.Errorf("saml: no signing certificates available from metadata")
+		}
+		newState.validator = p.newValidationContext(certs)
+		newState.certs = certs
+	}
+
+	if p.manualSSOURL != "" {
+		newState.ssoURL = p.manualSSOURL
+	} else if ssoURL, ok := meta.ssoEndpoint(bindingPOST); ok && ssoURL != "" {
+		if err := validateDiscoveredSSOURL(ssoURL); err != nil {
+			return err
+		}
+		newState.ssoURL = ssoURL
+	} else {
+		return fmt.Errorf("saml: no SSO endpoint in metadata and ssoURL is not set")
+	}
+
+	if p.manualSSOIssuer != "" {
+		newState.ssoIssuer = p.manualSSOIssuer
+	} else if meta.EntityID != "" {
+		newState.ssoIssuer = meta.EntityID
+	}
+
+	p.mu.Lock()
+	p.state = newState
+	p.mu.Unlock()
+	return nil
+}
+
+// fetchMetadata retrieves the IdP metadata document from the metadata URL.
+func (p *provider) fetchMetadata(ctx context.Context) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.metadataURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("saml: build metadata request: %v", err)
+	}
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("saml: fetch metadata: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("saml: fetch metadata: unexpected status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxMetadataBodySize+1))
+	if err != nil {
+		return nil, fmt.Errorf("saml: read metadata: %v", err)
+	}
+	if len(data) > maxMetadataBodySize {
+		return nil, fmt.Errorf("saml: metadata document exceeds %d bytes", maxMetadataBodySize)
+	}
+	return data, nil
+}
+
+// refresh fetches and applies the latest IdP metadata.
+func (p *provider) refresh(ctx context.Context) error {
+	data, err := p.fetchMetadata(ctx)
+	if err != nil {
+		return err
+	}
+	meta, err := parseMetadata(data)
+	if err != nil {
+		return err
+	}
+	return p.applyMetadata(meta)
+}
+
+// Start implements connector.LifecycleConnector. It performs an immediate
+// metadata fetch and then polls hourly until Close is called or ctx is
+// canceled. A failed first fetch is tolerated only when both a manual SSO URL
+// and usable signature configuration (manual certificates or
+// insecureSkipSignatureValidation) are configured; otherwise Start returns an
+// error.
+func (p *provider) Start(ctx context.Context) error {
+	if p.metadataURL == "" {
+		return nil
+	}
+
+	p.lifecycleMu.Lock()
+	startSeq := p.closeSeq
+	p.lifecycleMu.Unlock()
+
+	if err := p.refresh(ctx); err != nil {
+		if p.manualSSOURL != "" && (len(p.manualCerts) > 0 || p.insecureSkipSigValidation) {
+			p.logger.Warn("failed to fetch SAML metadata; using manual configuration", "err", err)
+		} else {
+			return fmt.Errorf("saml: failed to fetch metadata: %v", err)
+		}
+	}
+
+	pollCtx, cancel := context.WithCancel(ctx)
+
+	p.lifecycleMu.Lock()
+	if p.closeSeq != startSeq {
+		// Close ran while the initial fetch was in progress; do not start a
+		// poller that nothing will stop.
+		p.lifecycleMu.Unlock()
+		cancel()
+		return nil
+	}
+	prevCancel := p.cancel
+	p.cancel = cancel
+	p.lifecycleMu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
+
+	go func() {
+		defer cancel()
+		ticker := time.NewTicker(p.refreshInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-pollCtx.Done():
+				return
+			case <-ticker.C:
+				if err := p.refresh(pollCtx); err != nil {
+					p.logger.Warn("failed to refresh SAML metadata; keeping last known configuration", "err", err)
+					continue
+				}
+				p.logger.Info("refreshed SAML metadata")
+			}
+		}
+	}()
+	return nil
+}
+
+// Close stops the metadata polling goroutine, if any.
+func (p *provider) Close() {
+	p.lifecycleMu.Lock()
+	p.closeSeq++
+	cancel := p.cancel
+	p.cancel = nil
+	p.lifecycleMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 // newRequestID generates a random ID suitable for SAML request IDs.
@@ -1033,6 +1337,8 @@ func (p *provider) LogoutURLWithState(_ context.Context, connectorData []byte, c
 // passes them all but reports a failed logout returns
 // *connector.UpstreamLogoutStatusError, which is why the status is checked last.
 func (p *provider) HandleLogoutCallbackWithState(_ context.Context, r *http.Request, rawState []byte) error {
+	st := p.stateSnapshot()
+
 	var state logoutState
 	if len(rawState) == 0 {
 		return errors.New("saml slo: missing server-side logout state")
@@ -1076,8 +1382,8 @@ func (p *provider) HandleLogoutCallbackWithState(_ context.Context, r *http.Requ
 		return fmt.Errorf("saml slo: encoded SAMLResponse is too large")
 	}
 
-	if r.Method == http.MethodGet && len(p.certs) > 0 {
-		if err := p.validateRedirectSignature(r, "SAMLResponse"); err != nil {
+	if r.Method == http.MethodGet && len(st.certs) > 0 {
+		if err := validateRedirectSignatureWithCerts(r, "SAMLResponse", st.certs); err != nil {
 			return fmt.Errorf("saml slo: %v", err)
 		}
 	}
@@ -1117,8 +1423,8 @@ func (p *provider) HandleLogoutCallbackWithState(_ context.Context, r *http.Requ
 
 	// The HTTP-POST signature is embedded in the XML. Everything below reads the
 	// element the validator vouched for, not the bytes that arrived.
-	if r.Method == http.MethodPost && p.validator != nil {
-		rawResp, err = p.validateSignature(rawResp)
+	if r.Method == http.MethodPost && st.validator != nil {
+		rawResp, err = validateSignatureWith(st.validator, rawResp)
 		if err != nil {
 			return fmt.Errorf("saml slo: %v", err)
 		}
@@ -1146,8 +1452,8 @@ func (p *provider) HandleLogoutCallbackWithState(_ context.Context, r *http.Requ
 	if resp.Issuer == nil || resp.Issuer.Issuer == "" {
 		return fmt.Errorf("saml slo: LogoutResponse is missing required Issuer element")
 	}
-	if p.ssoIssuer != "" && resp.Issuer.Issuer != p.ssoIssuer {
-		return fmt.Errorf("saml slo: expected Issuer value %q, got %q", p.ssoIssuer, resp.Issuer.Issuer)
+	if st.ssoIssuer != "" && resp.Issuer.Issuer != st.ssoIssuer {
+		return fmt.Errorf("saml slo: expected Issuer value %q, got %q", st.ssoIssuer, resp.Issuer.Issuer)
 	}
 
 	issueInstant := time.Time(resp.IssueInstant)
@@ -1270,6 +1576,10 @@ func redirectSAMLResponse(rawQuery string) (string, error) {
 // Section 3.4.4.1: SAMLRequest or SAMLResponse, then optional RelayState, then
 // SigAlg (using the original URL-encoded values).
 func (p *provider) validateRedirectSignature(r *http.Request, samlMsgParam string) error {
+	return validateRedirectSignatureWithCerts(r, samlMsgParam, p.stateSnapshot().certs)
+}
+
+func validateRedirectSignatureWithCerts(r *http.Request, samlMsgParam string, certs []*x509.Certificate) error {
 	rawQuery := r.URL.RawQuery
 
 	sigEncoded, ok := rawQueryParam(rawQuery, "Signature")
@@ -1316,7 +1626,7 @@ func (p *provider) validateRedirectSignature(r *http.Request, samlMsgParam strin
 	h.Write([]byte(signedContent))
 	hashed := h.Sum(nil)
 
-	for _, cert := range p.certs {
+	for _, cert := range certs {
 		rsaPub, ok := cert.PublicKey.(*rsa.PublicKey)
 		if !ok {
 			continue
@@ -1333,7 +1643,11 @@ func (p *provider) validateRedirectSignature(r *http.Request, samlMsgParam strin
 // and returns the document rebuilt from the element the validator verified.
 // Callers must read the returned bytes and not rawXML.
 func (p *provider) validateSignature(rawXML []byte) ([]byte, error) {
-	if p.validator == nil {
+	return validateSignatureWith(p.stateSnapshot().validator, rawXML)
+}
+
+func validateSignatureWith(validator *dsig.ValidationContext, rawXML []byte) ([]byte, error) {
+	if validator == nil {
 		return nil, fmt.Errorf("signature validation unavailable (no validator configured)")
 	}
 
@@ -1347,7 +1661,7 @@ func (p *provider) validateSignature(rawXML []byte) ([]byte, error) {
 		return nil, fmt.Errorf("empty XML document")
 	}
 
-	transformed, err := p.validator.Validate(root)
+	transformed, err := validator.Validate(root)
 	if err != nil {
 		return nil, fmt.Errorf("signature validation failed: %v", err)
 	}

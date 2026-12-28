@@ -22,7 +22,7 @@ type Handler struct {
 
 // Mount registers the userinfo route.
 func (h *Handler) Mount(m router.Mux) {
-	m.HandleCORS("/userinfo", h.handle)
+	m.HandleCORS("/userinfo", h.handle, http.MethodGet, http.MethodHead, http.MethodPost)
 }
 
 func (h *Handler) handle(w http.ResponseWriter, r *http.Request) {
@@ -37,7 +37,10 @@ func (h *Handler) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	rawIDToken := auth[len(prefix):]
 
-	verifier := oidc.NewVerifier(h.Issuer, &signer.KeySet{Signer: h.Signer, AcceptAccessTokens: true}, &oidc.Config{SkipClientIDCheck: true})
+	verifier := oidc.NewVerifier(h.Issuer, &signer.KeySet{Signer: h.Signer, AcceptAccessTokens: true}, &oidc.Config{
+		SupportedSigningAlgs: signer.SupportedSigningAlgs(),
+		SkipClientIDCheck:    true,
+	})
 	idToken, err := verifier.Verify(ctx, rawIDToken)
 	if err != nil {
 		h.Logger.ErrorContext(ctx, "failed to verify ID token", "err", err)

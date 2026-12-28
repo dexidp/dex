@@ -120,9 +120,6 @@ func LoadWebConfig(c Config) (http.Handler, http.Handler, http.HandlerFunc, *Tem
 	if c.Issuer == "" {
 		c.Issuer = "dex"
 	}
-	if c.LogoURL == "" {
-		c.LogoURL = "theme/logo.png"
-	}
 
 	staticFiles, err := fs.Sub(c.WebFS, "static")
 	if err != nil {
@@ -131,6 +128,14 @@ func LoadWebConfig(c Config) (http.Handler, http.Handler, http.HandlerFunc, *Tem
 	themeFiles, err := fs.Sub(c.WebFS, path.Join("themes", c.Theme))
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("read themes dir: %v", err)
+	}
+	if c.LogoURL == "" {
+		// Themes ship an SVG logo. A theme that only has a PNG one, as older
+		// custom themes do, keeps working.
+		c.LogoURL = "theme/logo.png"
+		if _, err := fs.Stat(themeFiles, "logo.svg"); err == nil {
+			c.LogoURL = "theme/logo.svg"
+		}
 	}
 	robotsContent, err := fs.ReadFile(c.WebFS, "robots.txt")
 	if err != nil {
@@ -242,10 +247,16 @@ func loadTemplates(c Config, templatesDir, assetVersion string) (*Templates, err
 
 	filenames := []string{}
 	for _, file := range files {
-		if file.IsDir() {
+		filename := path.Join(templatesDir, file.Name())
+		// Stat follows links: in a mounted ConfigMap "..data" links to a directory.
+		info, err := fs.Stat(c.WebFS, filename)
+		if err != nil {
+			return nil, fmt.Errorf("stat template: %v", err)
+		}
+		if info.IsDir() {
 			continue
 		}
-		filenames = append(filenames, path.Join(templatesDir, file.Name()))
+		filenames = append(filenames, filename)
 	}
 	if len(filenames) == 0 {
 		return nil, fmt.Errorf("no files in template dir %q", templatesDir)
@@ -337,11 +348,14 @@ func relativeURL(serverPath, reqPath, assetPath string) string {
 	// Remove common prefix of request path with server path
 	_, req = stripCommonParts(server, req)
 
-	// When the request is at the server root (e.g., reqPath == "/dex"),
-	// the browser treats the last path segment as a file, not a directory.
-	// Prepend the server path so relative URLs resolve correctly.
+	// When the request is at the server root (e.g., reqPath == "/dex"), the
+	// browser treats the last path segment as a file, not a directory, so it
+	// resolves relative references against the parent of that segment. Stepping
+	// back into that one segment is enough: prepending the whole server path
+	// repeats everything above it, which under "/dex/idp" asked the browser for
+	// "/dex/dex/idp/static/main.css".
 	if len(req) == 0 && len(server) > 0 {
-		asset = append(server, asset...)
+		asset = append([]string{server[len(server)-1]}, asset...)
 	}
 
 	// Remove common prefix of request path with asset path
@@ -551,6 +565,19 @@ func RenderError(t *Templates, logger *slog.Logger, r *http.Request, w http.Resp
 	if err := t.Err(r, w, status, description); err != nil {
 		logger.ErrorContext(r.Context(), "server template error", "err", err)
 	}
+}
+
+// loginExpiredMessage is shown for a step of a login whose auth request has
+// expired or is gone.
+const loginExpiredMessage = "Your login request has expired. Go back to the application and sign in again."
+
+// RenderLoginExpired renders the error page for a step of a login whose auth
+// request has expired or is gone, for example a login form left open longer
+// than the auth request lives. The user caused it by waiting, so it is a client
+// error and is logged as a warning.
+func RenderLoginExpired(t *Templates, logger *slog.Logger, r *http.Request, w http.ResponseWriter) {
+	logger.WarnContext(r.Context(), "login request expired or not found", "path", r.URL.Path)
+	RenderError(t, logger, r, w, http.StatusBadRequest, loginExpiredMessage)
 }
 
 func (t *Templates) Err(r *http.Request, w http.ResponseWriter, errCode int, errMsg string) error {

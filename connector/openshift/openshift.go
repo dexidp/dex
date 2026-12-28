@@ -210,6 +210,9 @@ func (c *openshiftConnector) Refresh(ctx context.Context, s connector.Scopes,
 	if err != nil {
 		return connector.Identity{}, fmt.Errorf("parsing token: %w", err)
 	}
+	if err := connector.CheckRefreshable(&token); err != nil {
+		return connector.Identity{}, fmt.Errorf("openshift: %w", err)
+	}
 	if c.httpClient != nil {
 		ctx = context.WithValue(ctx, oauth2.HTTPClient, c.httpClient)
 	}
@@ -233,7 +236,10 @@ func (c *openshiftConnector) identity(ctx context.Context, s connector.Scopes,
 		validGroups := validateAllowedGroups(user.Groups, c.groups)
 
 		if !validGroups {
-			return identity, fmt.Errorf("openshift: user %q is not in any of the required groups", user.Name)
+			return identity, &connector.UserNotInRequiredGroupsError{
+				UserID: user.Name,
+				Groups: c.groups,
+			}
 		}
 	}
 

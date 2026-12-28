@@ -33,7 +33,7 @@ func testIssuerFor(t *testing.T, h *Handler, now func() time.Time) *tokens.Issue
 	t.Helper()
 	issURL, err := url.Parse(testIssuer)
 	require.NoError(t, err)
-	return tokens.NewIssuer(memory.New(h.Logger), h.Signer, *issURL, time.Hour, now, h.Logger)
+	return tokens.NewIssuer(memory.New(h.Logger), h.Signer, *issURL, tokens.NewExpiryPolicy(time.Hour, nil, h.Logger), now, h.Logger)
 }
 
 func signAccessToken(t *testing.T, issuer *tokens.Issuer) string {

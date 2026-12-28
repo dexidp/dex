@@ -18,6 +18,7 @@ import (
 // response that carries an empty one.
 func TestAuthResponseState(t *testing.T) {
 	_, server := newTestHandler(t, nil)
+	require.NoError(t, server.Storage.CreateClient(t.Context(), storage.Client{ID: "example-app"}))
 
 	tests := []struct {
 		name          string

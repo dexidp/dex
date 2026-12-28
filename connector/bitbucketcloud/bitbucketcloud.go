@@ -233,6 +233,9 @@ func (b *bitbucketConnector) Refresh(ctx context.Context, s connector.Scopes, id
 		RefreshToken: data.RefreshToken,
 		Expiry:       data.Expiry,
 	}
+	if err := connector.CheckRefreshable(tok); err != nil {
+		return identity, fmt.Errorf("bitbucket: %w", err)
+	}
 
 	client := oauth2.NewClient(ctx, &notifyRefreshTokenSource{
 		new: b.oauth2Config(s).TokenSource(ctx, tok),
@@ -362,7 +365,7 @@ func (b *bitbucketConnector) getGroups(ctx context.Context, client *http.Client,
 	if len(b.teams) > 0 {
 		filteredTeams := groups.Filter(bitbucketTeams, b.teams)
 		if len(filteredTeams) == 0 {
-			return nil, fmt.Errorf("bitbucket: user %q is not in any of the required teams", userLogin)
+			return nil, &connector.UserNotInRequiredGroupsError{UserID: userLogin, Groups: b.teams}
 		}
 		return filteredTeams, nil
 	} else if groupScope {

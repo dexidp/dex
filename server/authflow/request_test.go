@@ -575,6 +575,27 @@ func TestValidRedirectURI(t *testing.T) {
 			redirectURI: "http://127.0.0.1",
 			wantValid:   true,
 		},
+		{
+			client: storage.Client{
+				Public: true,
+			},
+			redirectURI: "http://[::1]:8080/",
+			wantValid:   true,
+		},
+		{
+			client: storage.Client{
+				Public: true,
+			},
+			redirectURI: "http://[::1]/bar",
+			wantValid:   true,
+		},
+		{
+			client: storage.Client{
+				Public: true,
+			},
+			redirectURI: "http://[::1]",
+			wantValid:   true,
+		},
 		// Both Public + RedirectURIs configured: Could e.g. be a PKCE-enabled web app.
 		{
 			client: storage.Client{
@@ -989,4 +1010,26 @@ func TestParseAuthorizationRequest_IDTokenHint(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "", hintSubject)
 	})
+}
+
+func TestParseAuthorizationRequestDeviceCallbackPKCEEnforced(t *testing.T) {
+	httpServer, server := newTestHandler(t, func(c *testFlowConfig) {
+		c.PKCE = PKCEConfig{Enforce: true, CodeChallengeMethodsSupported: []string{"S256"}}
+		c.Storage = storage.WithStaticClients(c.Storage, []storage.Client{
+			{ID: "dev", Secret: "secret", RedirectURIs: []string{"/device/callback"}},
+		})
+	})
+	defer httpServer.Close()
+
+	params := url.Values{
+		"client_id":     {"dev"},
+		"redirect_uri":  {"/device/callback"},
+		"response_type": {"code"},
+		"scope":         {"openid"},
+		"state":         {"ABCD-WXYZ"},
+	}
+	req := httptest.NewRequest("GET", httpServer.URL+"/auth?"+params.Encode(), nil)
+
+	_, _, err := server.parseAuthorizationRequest(req)
+	require.NoError(t, err)
 }

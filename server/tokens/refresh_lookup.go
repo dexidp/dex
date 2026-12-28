@@ -22,11 +22,11 @@ var (
 
 // LookupRefreshToken validates a refresh token against storage: it exists,
 // belongs to clientID when one is given, has not been claimed twice, and has not
-// expired per strategy. It returns one of the Err* sentinels for a rejected
-// token, or a wrapped storage error for infrastructure failures. Both the
-// refresh grant and token introspection use it, so the validation lives in one
-// place.
-func LookupRefreshToken(ctx context.Context, s storage.Storage, strategy *RefreshStrategy, logger *slog.Logger, clientID *string, token *internal.RefreshToken) (*storage.RefreshToken, error) {
+// expired per the expiry policy of the connector it was issued through. It
+// returns one of the Err* sentinels for a rejected token, or a wrapped storage
+// error for infrastructure failures. Both the refresh grant and token
+// introspection use it, so the validation lives in one place.
+func LookupRefreshToken(ctx context.Context, s storage.Storage, expiry *ExpiryPolicy, logger *slog.Logger, clientID *string, token *internal.RefreshToken) (*storage.RefreshToken, error) {
 	refresh, err := s.GetRefresh(ctx, token.RefreshId)
 	if err != nil {
 		if err != storage.ErrNotFound {
@@ -38,6 +38,19 @@ func LookupRefreshToken(ctx context.Context, s storage.Storage, strategy *Refres
 		logger.InfoContext(ctx, "refresh token not found", "token_id", token.RefreshId)
 		return nil, ErrRefreshTokenInvalid
 	}
+
+	// Introspection never opens the connector and the refresh grant opens it only
+	// after this lookup, so the override is brought up to date here. A connector
+	// deleted since keeps the last known one.
+	conn, err := s.GetConnector(ctx, refresh.ConnectorID)
+	if err == nil {
+		err = expiry.Upsert(conn.ID, conn.Expiry)
+	}
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		logger.ErrorContext(ctx, "failed to load connector expiry", "connector_id", refresh.ConnectorID, "err", err)
+		return nil, fmt.Errorf("load connector expiry: %w", err)
+	}
+	strategy := expiry.RefreshStrategy(refresh.ConnectorID)
 
 	// Only check the client when one was provided (introspection does not).
 	// https://datatracker.ietf.org/doc/html/rfc6749#section-5.2

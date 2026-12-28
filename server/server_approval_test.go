@@ -87,6 +87,8 @@ func TestSkipApprovalWithExistingConsent(t *testing.T) {
 			})
 			defer httpServer.Close()
 
+			require.NoError(t, s.storage.CreateClient(t.Context(), storage.Client{ID: tc.clientID}))
+
 			// Pre-create UserIdentity with consents
 			require.NoError(t, s.storage.CreateUserIdentity(ctx, storage.UserIdentity{
 				UserID:      "0-385-28089-0",
@@ -256,7 +258,7 @@ func TestHandleApprovalGetAuthRequestNotFoundGET(t *testing.T) {
 	server.ServeHTTP(rr, req)
 
 	require.Equal(t, http.StatusBadRequest, rr.Code)
-	require.Contains(t, rr.Body.String(), "User session error.")
+	require.Contains(t, rr.Body.String(), "Your login request has expired.")
 	require.NotContains(t, rr.Body.String(), "Database error.")
 }
 
@@ -272,7 +274,7 @@ func TestHandleApprovalGetAuthRequestNotFoundPOST(t *testing.T) {
 	server.ServeHTTP(rr, req)
 
 	require.Equal(t, http.StatusBadRequest, rr.Code)
-	require.Contains(t, rr.Body.String(), "User session error.")
+	require.Contains(t, rr.Body.String(), "Your login request has expired.")
 	require.NotContains(t, rr.Body.String(), "Database error.")
 }
 
@@ -318,6 +320,6 @@ func TestHandleApprovalDoubleSubmitPOST(t *testing.T) {
 	server.ServeHTTP(secondRR, secondReq)
 
 	require.Equal(t, http.StatusBadRequest, secondRR.Code)
-	require.Contains(t, secondRR.Body.String(), "User session error.")
+	require.Contains(t, secondRR.Body.String(), "Your login request has expired.")
 	require.NotContains(t, secondRR.Body.String(), "Database error.")
 }

@@ -81,18 +81,19 @@ func (c *Config) Open(id string, logger *slog.Logger) (connector.Connector, erro
 	if c.BaseURL == "" {
 		c.BaseURL = "https://gitlab.com"
 	}
-	var httpClient *http.Client
+	var rootCAs []string
 	if len(c.RootCAData) > 0 {
-		var err error
-		httpClient, err = httpclient.NewHTTPClient([]string{string(c.RootCAData)}, false)
-		if err != nil {
-			// Keep backward-compatible error semantics for invalid PEM input.
-			if strings.Contains(err.Error(), "not in PEM format") {
-				return nil, fmt.Errorf("gitlab: invalid rootCAData")
-			}
-			return nil, fmt.Errorf("gitlab: failed to create HTTP client: %v", err)
+		rootCAs = []string{string(c.RootCAData)}
+	}
+	// Always use a client from NewHTTPClient so requests get its default
+	// timeout, not only when custom root CA data is configured.
+	httpClient, err := httpclient.NewHTTPClient(rootCAs, false)
+	if err != nil {
+		// Keep backward-compatible error semantics for invalid PEM input.
+		if strings.Contains(err.Error(), "not in PEM format") {
+			return nil, fmt.Errorf("gitlab: invalid rootCAData")
 		}
-		httpClient.Timeout = 30 * time.Second
+		return nil, fmt.Errorf("gitlab: failed to create HTTP client: %v", err)
 	}
 	return &gitlabConnector{
 		baseURL:             c.BaseURL,

@@ -45,6 +45,18 @@ type redirectedAuthErr struct {
 	RedirectURI string
 	Type        string
 	Description string
+
+	// Fragment returns the error in the fragment component instead of the query,
+	// which is the default response mode of the implicit and hybrid flows.
+	Fragment bool
+}
+
+// fragmentResponseMode reports whether responseTypes selects the implicit or
+// hybrid flow, whose responses default to the fragment component. It is the same
+// predicate writeResponse uses to place the successful response.
+func fragmentResponseMode(responseTypes []string) bool {
+	return slices.Contains(responseTypes, oauth2.ResponseTypeToken) ||
+		slices.Contains(responseTypes, oauth2.ResponseTypeIDToken)
 }
 
 func (err *redirectedAuthErr) Error() string { return err.Description }
@@ -69,13 +81,23 @@ func (err *redirectedAuthErr) Handler() http.Handler {
 			return
 		}
 
-		query := u.Query()
-		for key, values := range v {
-			for _, value := range values {
-				query.Add(key, value)
+		// The error is returned where the flow's successful response would have
+		// gone: the fragment for the implicit and hybrid flows, the query for the
+		// code flow (OIDC Core sections 3.1.2.6, 3.2.2.6 and 3.3.2.6).
+		if err.Fragment {
+			// u.Fragment holds the decoded form, so the encoded values go in
+			// u.RawFragment to avoid percent-encoding them a second time.
+			u.RawFragment = v.Encode()
+			u.Fragment, _ = url.PathUnescape(u.RawFragment)
+		} else {
+			query := u.Query()
+			for key, values := range v {
+				for _, value := range values {
+					query.Add(key, value)
+				}
 			}
+			u.RawQuery = query.Encode()
 		}
-		u.RawQuery = query.Encode()
 
 		http.Redirect(w, r, u.String(), http.StatusSeeOther)
 	})
@@ -84,7 +106,13 @@ func (err *redirectedAuthErr) Handler() http.Handler {
 // redirectWithError redirects back to the client with an OAuth2 error response.
 // Used for prompt=none when login or consent is required.
 func (h *Handler) redirectWithError(w http.ResponseWriter, r *http.Request, authReq *storage.AuthRequest, errType, description string) {
-	err := &redirectedAuthErr{State: authReq.State, RedirectURI: authReq.RedirectURI, Type: errType, Description: description}
+	err := &redirectedAuthErr{
+		State:       authReq.State,
+		RedirectURI: authReq.RedirectURI,
+		Type:        errType,
+		Description: description,
+		Fragment:    fragmentResponseMode(authReq.ResponseTypes),
+	}
 	err.Handler().ServeHTTP(w, r)
 }
 
@@ -113,19 +141,12 @@ func validateRedirectURI(client storage.Client, redirectURI string) bool {
 	if u.Scheme != "http" {
 		return false
 	}
-	return isHostLocal(u.Host)
+	return isHostLocal(u.Hostname())
 }
 
+// isHostLocal reports whether host, without a port and without the square
+// brackets of an IPv6 literal, is "localhost" or a loopback IP address.
 func isHostLocal(host string) bool {
-	if host == "localhost" || net.ParseIP(host).IsLoopback() {
-		return true
-	}
-
-	host, _, err := net.SplitHostPort(host)
-	if err != nil {
-		return false
-	}
-
 	return host == "localhost" || net.ParseIP(host).IsLoopback()
 }
 
@@ -165,7 +186,8 @@ type PKCEConfig struct {
 // token so callers can extract Subject, Audience, etc.
 func (h *Handler) validateIDTokenHint(ctx context.Context, hint string) (*oidc.IDToken, error) {
 	verifier := oidc.NewVerifier(h.IssuerURL.String(), &signer.KeySet{Signer: h.Signer}, &oidc.Config{
-		SkipExpiryCheck: true,
+		SupportedSigningAlgs: signer.SupportedSigningAlgs(),
+		SkipExpiryCheck:      true,
 		// SkipClientIDCheck is set because the hint may originate from any client that
 		// Dex issued a token to — the caller does not know the expected audience in advance.
 		// The signature verification via signer.KeySet already guarantees the token was
@@ -228,7 +250,13 @@ func (h *Handler) parseAuthorizationRequest(r *http.Request) (*storage.AuthReque
 
 	// From here on out, we want to redirect back to the client with an error.
 	newredirectedAuthErr := func(typ, format string, a ...interface{}) *redirectedAuthErr {
-		return &redirectedAuthErr{state, redirectURI, typ, fmt.Sprintf(format, a...)}
+		return &redirectedAuthErr{
+			State:       state,
+			RedirectURI: redirectURI,
+			Type:        typ,
+			Description: fmt.Sprintf(format, a...),
+			Fragment:    fragmentResponseMode(responseTypes),
+		}
 	}
 
 	if connectorID != "" {
@@ -257,7 +285,7 @@ func (h *Handler) parseAuthorizationRequest(r *http.Request) (*storage.AuthReque
 
 	// Enforce PKCE if configured.
 	// https://datatracker.ietf.org/doc/html/draft-ietf-oauth-v2-1-12#section-4.1.1
-	if h.PKCE.Enforce && codeChallenge == "" {
+	if h.PKCE.Enforce && codeChallenge == "" && redirectURI != h.IssuerURL.AbsPath(oauth2.DeviceCallbackURI) {
 		return nil, "", newredirectedAuthErr(oauth2.InvalidRequest, "PKCE is required. The code_challenge parameter must be provided.")
 	}
 
@@ -322,6 +350,12 @@ func (h *Handler) parseAuthorizationRequest(r *http.Request) (*storage.AuthReque
 
 	if len(responseTypes) == 0 {
 		return nil, "", newredirectedAuthErr(oauth2.InvalidRequest, "No response_type provided")
+	}
+	if !oauth2.GrantTypesAllowed(client.GrantTypes, oauth2.AuthorizationGrantTypes(h.IssuerURL.IsDeviceCallback(redirectURI), responseTypes)) {
+		return nil, "", newredirectedAuthErr(oauth2.UnauthorizedClient, "Grant type is not allowed for this client.")
+	}
+	if !client.AllowsGrantType(oauth2.GrantTypeRefreshToken) {
+		scopes = slices.DeleteFunc(scopes, func(scope string) bool { return scope == tokens.ScopeOfflineAccess })
 	}
 
 	if rt.token && !rt.code && !rt.idToken {

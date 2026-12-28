@@ -3,23 +3,29 @@ package router
 import (
 	"net/http"
 	"path"
+	"slices"
+	"strings"
 
 	"github.com/gorilla/handlers"
-	"github.com/gorilla/mux"
 
 	"github.com/dexidp/dex/server/reqctx"
 )
 
 // Mux registers HTTP routes. New returns the implementation used by the server
-// (path prefixing, per-route headers, CORS); handlers only name their routes.
+// (path prefixing, per-route headers, CORS); handlers only name their routes and
+// the methods they accept. Other methods are answered with 405; a route mounted
+// without methods accepts all of them.
+//
+// A route that lists HEAD serves it with its GET handler, and net/http drops the
+// body. List HEAD only where GET changes nothing.
 type Mux interface {
 	// Handle mounts h at pattern.
-	Handle(pattern string, h http.Handler)
+	Handle(pattern string, h http.Handler, methods ...string)
 	// HandleFunc mounts h at pattern.
-	HandleFunc(pattern string, h http.HandlerFunc)
+	HandleFunc(pattern string, h http.HandlerFunc, methods ...string)
 	// HandleCORS mounts h at pattern with cross-origin support (discovery,
 	// token, keys and similar public endpoints).
-	HandleCORS(pattern string, h http.HandlerFunc)
+	HandleCORS(pattern string, h http.HandlerFunc, methods ...string)
 	// HandlePrefix mounts h for every path under pattern, stripping the prefix.
 	HandlePrefix(pattern string, h http.Handler)
 }
@@ -32,8 +38,8 @@ type Handler interface {
 
 // Config configures the Mux returned by New.
 type Config struct {
-	// Router is the underlying gorilla router routes are registered on.
-	Router *mux.Router
+	// Router is the underlying mux routes are registered on.
+	Router *http.ServeMux
 	// IssuerPath is prefixed onto every registered route.
 	IssuerPath string
 	// Headers are added to every response.
@@ -44,6 +50,8 @@ type Config struct {
 	Instrument func(name string, h http.Handler) http.HandlerFunc
 	// RealIP extracts the client IP from a request.
 	RealIP func(*http.Request) (string, error)
+	// MethodNotAllowed answers requests with a method the route does not accept.
+	MethodNotAllowed http.HandlerFunc
 	// CORSOrigins / CORSHeaders configure HandleCORS; CORS is skipped when
 	// CORSOrigins is empty.
 	CORSOrigins []string
@@ -76,19 +84,48 @@ func (m mountMux) wrap(name string, h http.Handler) http.HandlerFunc {
 	}
 }
 
-func (m mountMux) Handle(p string, h http.Handler) {
-	m.c.Router.Handle(path.Join(m.c.IssuerPath, p), m.wrap(p, h))
+// restrict passes only the given methods to h. No methods means all of them.
+func (m mountMux) restrict(h http.Handler, methods []string) http.Handler {
+	if len(methods) == 0 {
+		return h
+	}
+	allow := strings.Join(methods, ", ")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !slices.Contains(methods, r.Method) {
+			w.Header().Set("Allow", allow)
+			m.c.MethodNotAllowed(w, r)
+			return
+		}
+		if r.Method == http.MethodHead {
+			get := *r
+			get.Method = http.MethodGet
+			r = &get
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
-func (m mountMux) HandleFunc(p string, h http.HandlerFunc) { m.Handle(p, h) }
+func (m mountMux) Handle(p string, h http.Handler, methods ...string) {
+	pattern := path.Join(m.c.IssuerPath, p)
+	if strings.HasSuffix(pattern, "/") {
+		// A trailing slash would match the whole subtree.
+		pattern += "{$}"
+	}
+	m.c.Router.Handle(pattern, m.wrap(p, m.restrict(h, methods)))
+}
+
+func (m mountMux) HandleFunc(p string, h http.HandlerFunc, methods ...string) {
+	m.Handle(p, h, methods...)
+}
 
 func (m mountMux) HandlePrefix(p string, h http.Handler) {
 	prefix := path.Join(m.c.IssuerPath, p)
-	m.c.Router.PathPrefix(prefix).Handler(http.StripPrefix(prefix, h))
+	m.c.Router.Handle(prefix+"/", http.StripPrefix(prefix, h))
 }
 
-func (m mountMux) HandleCORS(p string, h http.HandlerFunc) {
-	var handler http.Handler = h
+func (m mountMux) HandleCORS(p string, h http.HandlerFunc, methods ...string) {
+	// Inside the CORS handler, which answers preflight requests itself.
+	handler := m.restrict(h, methods)
 	if len(m.c.CORSOrigins) > 0 {
 		cors := handlers.CORS(
 			handlers.AllowedOrigins(m.c.CORSOrigins),
