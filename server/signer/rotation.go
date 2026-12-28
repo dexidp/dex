@@ -145,30 +145,6 @@ func (k keyRotator) rotationReason(keys storage.Keys, tNow time.Time, checkAlgor
 	return "expired"
 }
 
-// raiseIDTokensValidFor records the configured ID token lifetime if it is longer
-// than the one stored with the signing key. A key without a stored lifetime is
-// left as is, the next rotation records it.
-func (k keyRotator) raiseIDTokensValidFor(keys storage.Keys) error {
-	outdated := func(keys storage.Keys) bool {
-		return keys.IDTokensValidFor != 0 && keys.IDTokensValidFor < k.strategy.idTokenValidFor
-	}
-	if !outdated(keys) {
-		return nil
-	}
-
-	err := k.Storage.UpdateKeys(context.Background(), func(keys storage.Keys) (storage.Keys, error) {
-		// Another instance may have raised the lifetime or rotated the keys.
-		if outdated(keys) {
-			keys.IDTokensValidFor = k.strategy.idTokenValidFor
-		}
-		return keys, nil
-	})
-	if err != nil {
-		return fmt.Errorf("update ID token lifetime of the signing key: %v", err)
-	}
-	return nil
-}
-
 // rotate replaces the signing key if rotationReason requires it. checkAlgorithm
 // is set only on startup: switching the configured algorithm and restarting
 // then takes effect immediately, while instances that share storage but are
@@ -181,7 +157,7 @@ func (k keyRotator) rotate(checkAlgorithm bool) error {
 
 	reason := k.rotationReason(keys, k.now(), checkAlgorithm)
 	if reason == "" {
-		return k.raiseIDTokensValidFor(keys)
+		return nil
 	}
 	k.logger.Info("rotating signing keys", "reason", reason)
 

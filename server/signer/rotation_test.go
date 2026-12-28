@@ -174,7 +174,7 @@ func TestKeyRotatorIDTokenLifetimeChange(t *testing.T) {
 		{name: "unchanged", lifetimes: []time.Duration{time.Hour}, wantKept: time.Hour},
 		{name: "lowered", lifetimes: []time.Duration{24 * time.Hour, time.Hour}, wantKept: 24 * time.Hour},
 		{name: "raised", lifetimes: []time.Duration{time.Hour, 24 * time.Hour}, wantKept: 24 * time.Hour},
-		{name: "raised and lowered", lifetimes: []time.Duration{time.Hour, 24 * time.Hour, time.Hour}, wantKept: 24 * time.Hour},
+		{name: "raised and lowered", lifetimes: []time.Duration{time.Hour, 24 * time.Hour, time.Hour}, wantKept: time.Hour},
 		{name: "legacy key", lifetimes: []time.Duration{24 * time.Hour, time.Hour}, legacy: true, wantKept: time.Hour},
 	}
 
