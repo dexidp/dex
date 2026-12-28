@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/dexidp/dex/api/v2"
 	"github.com/dexidp/dex/storage"
@@ -53,10 +54,6 @@ func (d dexAPI) CreateClient(ctx context.Context, req *api.CreateClientReq) (*ap
 	if err := storage.ValidateGrantTypes(req.Client.GrantTypes); err != nil {
 		return nil, err
 	}
-	if err := storage.ValidateInitiateLoginURI(req.Client.InitiateLoginUri); err != nil {
-		return nil, err
-	}
-
 	c := storage.Client{
 		ID:                     req.Client.Id,
 		Secret:                 req.Client.Secret,
@@ -73,6 +70,9 @@ func (d dexAPI) CreateClient(ctx context.Context, req *api.CreateClientReq) (*ap
 		RefreshTokenLifetime:   req.Client.RefreshTokenLifetime,
 		InitiateLoginURI:       req.Client.InitiateLoginUri,
 	}
+	if err := d.checkURIs(c); err != nil {
+		return nil, err
+	}
 	if err := d.s.CreateClient(ctx, c); err != nil {
 		if err == storage.ErrAlreadyExists {
 			return &api.CreateClientResp{AlreadyExists: true}, nil
@@ -86,6 +86,17 @@ func (d dexAPI) CreateClient(ctx context.Context, req *api.CreateClientReq) (*ap
 	}, nil
 }
 
+// checkURIs refuses a client with a URI Dex can't use.
+func (d dexAPI) checkURIs(c storage.Client) error {
+	if err := c.ValidateURIs(); err != nil {
+		return err
+	}
+	if uris := c.URIsWithFragment(); len(uris) > 0 {
+		d.logger.Warn("client URIs should not have a fragment", "client_id", c.ID, "uris", uris)
+	}
+	return nil
+}
+
 func (d dexAPI) UpdateClient(ctx context.Context, req *api.UpdateClientReq) (*api.UpdateClientResp, error) {
 	if req.Id == "" {
 		return nil, errors.New("update client: no client ID supplied")
@@ -96,7 +107,15 @@ func (d dexAPI) UpdateClient(ctx context.Context, req *api.UpdateClientReq) (*ap
 	if err := storage.ValidateGrantTypes(req.GetGrantTypes().GetGrantTypes()); err != nil {
 		return nil, err
 	}
-	if err := storage.ValidateInitiateLoginURI(req.GetInitiateLoginUri()); err != nil {
+	// Only the URIs of this request are checked, so that a client stored with a
+	// URI that is refused now can still get its other fields updated.
+	if err := d.checkURIs(storage.Client{
+		ID:                     req.Id,
+		RedirectURIs:           slices.Concat(req.RedirectUris, req.GetNewRedirectUris().GetValues()),
+		PostLogoutRedirectURIs: slices.Concat(req.PostLogoutRedirectUris, req.GetNewPostLogoutRedirectUris().GetValues()),
+		BackchannelLogoutURI:   req.GetBackchannelLogoutUri(),
+		InitiateLoginURI:       req.GetInitiateLoginUri(),
+	}); err != nil {
 		return nil, err
 	}
 
