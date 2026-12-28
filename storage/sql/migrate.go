@@ -565,10 +565,10 @@ var migrations = []migration{
 	},
 }
 
+// mysqlConnectorSpelling compares with the collation of the columns, so connectors
+// that the database already keeps apart, like "ldap" and "LDAP", stay apart.
 func mysqlConnectorSpelling(table, column string) string {
-	const compare = "convert(%s using utf8mb4) collate utf8mb4_general_ci"
-	return fmt.Sprintf("update %s x join connector c on "+compare+" = "+compare+" set x.%s = c.id;",
-		table, "x."+column, "c.id", column)
+	return fmt.Sprintf("update %[1]s x join connector c on x.%[2]s = c.id set x.%[2]s = c.id;", table, column)
 }
 
 // mysqlExactKeys returns the statements that turn key columns into varbinary. The

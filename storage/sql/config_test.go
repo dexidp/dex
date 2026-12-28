@@ -328,7 +328,8 @@ func TestMySQL(t *testing.T) {
 		},
 	}
 	testDB(t, s, true, false)
-	t.Run("KeyMigration", func(t *testing.T) { testMySQLKeyMigration(t, *s) })
+	t.Run("KeyMigration", func(t *testing.T) { testMySQLKeyMigration(t, *s, "latin1") })
+	t.Run("KeyMigrationBinary", func(t *testing.T) { testMySQLKeyMigration(t, *s, "utf8mb4 collate utf8mb4_bin") })
 }
 
 const testMySQL8Env = "DEX_MYSQL8_HOST"
@@ -366,12 +367,13 @@ func TestMySQL8(t *testing.T) {
 		},
 	}
 	testDB(t, s, true, false)
-	t.Run("KeyMigration", func(t *testing.T) { testMySQLKeyMigration(t, *s) })
+	t.Run("KeyMigration", func(t *testing.T) { testMySQLKeyMigration(t, *s, "latin1") })
+	t.Run("KeyMigrationBinary", func(t *testing.T) { testMySQLKeyMigration(t, *s, "utf8mb4 collate utf8mb4_bin") })
 }
 
-// testMySQLKeyMigration checks that the migration to binary keys keeps the rows of a
-// latin1 database wherever a previous attempt was interrupted.
-func testMySQLKeyMigration(t *testing.T, s MySQL) {
+// testMySQLKeyMigration checks that the migration to binary keys keeps the rows
+// wherever a previous attempt was interrupted.
+func testMySQLKeyMigration(t *testing.T, s MySQL, charset string) {
 	ctx := t.Context()
 	logger := slog.New(slog.DiscardHandler)
 	const database, userID = "dex_key_migration", "ren\u00e9"
@@ -382,7 +384,7 @@ func testMySQLKeyMigration(t *testing.T, s MySQL) {
 	}
 	defer admin.Close()
 	defer admin.Exec("drop database if exists " + database)
-	for _, stmt := range []string{"drop database if exists " + database, "create database " + database + " character set latin1"} {
+	for _, stmt := range []string{"drop database if exists " + database, "create database " + database + " character set " + charset} {
 		if _, err := admin.Exec(stmt); err != nil {
 			t.Fatal(err)
 		}
@@ -401,15 +403,22 @@ func testMySQLKeyMigration(t *testing.T, s MySQL) {
 	}
 	defer old.Close()
 
+	// "LDAP" is another spelling of "ldap", or with a binary collation another connector.
+	conns := map[string]string{"LDAP": "ldap"}
+	if strings.HasSuffix(charset, "_bin") {
+		conns = map[string]string{"LDAP": "LDAP", "ldap": "ldap"}
+	}
 	now := time.Now().UTC().Round(time.Millisecond)
-	if err := old.CreateConnector(ctx, storage.Connector{ID: "ldap", Type: "ldap", Name: "LDAP"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := old.CreateUserIdentity(ctx, storage.UserIdentity{UserID: userID, ConnectorID: "LDAP", CreatedAt: now, LastLogin: now}); err != nil {
-		t.Fatal(err)
-	}
-	if err := old.CreateOfflineSessions(ctx, storage.OfflineSessions{UserID: userID, ConnID: "LDAP"}); err != nil {
-		t.Fatal(err)
+	for stored, connID := range conns {
+		if err := old.CreateConnector(ctx, storage.Connector{ID: connID, Type: "ldap", Name: connID}); err != nil {
+			t.Fatal(err)
+		}
+		if err := old.CreateUserIdentity(ctx, storage.UserIdentity{UserID: userID, ConnectorID: stored, CreatedAt: now, LastLogin: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := old.CreateOfflineSessions(ctx, storage.OfflineSessions{UserID: userID, ConnID: stored, ConnectorData: []byte(connID)}); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	stmts := all[last].stmts
@@ -432,10 +441,14 @@ func testMySQLKeyMigration(t *testing.T, s MySQL) {
 		t.Fatal(err)
 	}
 	defer migrated.Close()
-	if _, err := migrated.GetUserIdentity(ctx, userID, "ldap"); err != nil {
-		t.Errorf("get user identity: %v", err)
-	}
-	if _, err := migrated.GetOfflineSessions(ctx, userID, "ldap"); err != nil {
-		t.Errorf("get offline session: %v", err)
+	for _, connID := range conns {
+		if _, err := migrated.GetUserIdentity(ctx, userID, connID); err != nil {
+			t.Errorf("get user identity of %q: %v", connID, err)
+		}
+		if session, err := migrated.GetOfflineSessions(ctx, userID, connID); err != nil {
+			t.Errorf("get offline session of %q: %v", connID, err)
+		} else if got := string(session.ConnectorData); got != connID {
+			t.Errorf("offline session of %q: got data of %q", connID, got)
+		}
 	}
 }
