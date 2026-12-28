@@ -1,2 +1,6 @@
 bin/
 tmp/
+
+.git/
+examples/
+*.md
