@@ -6,7 +6,9 @@ import (
 	"log/slog"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,13 +89,13 @@ func testDB(t *testing.T, o opener, withTransactions, withConcurrentTests bool) 
 	}
 }
 
-// testUserKeysAreExact checks that users whose IDs differ only in case or
-// accents do not share a row. It is not a conformance test because etcd
+// testUserKeysAreExact checks that users whose IDs differ only in case, accents
+// or trailing spaces do not share a row. It is not a conformance test because etcd
 // lowercases these keys.
 func testUserKeysAreExact(t *testing.T, s storage.Storage) {
 	ctx := t.Context()
 	now := time.Now().UTC().Round(time.Millisecond)
-	userIDs := []string{"rene", "Rene", "ren\u00e9"}
+	userIDs := []string{"rene", "Rene", "ren\u00e9", "rene "}
 
 	for _, id := range userIDs {
 		if err := s.CreateOfflineSessions(ctx, storage.OfflineSessions{
@@ -326,6 +328,7 @@ func TestMySQL(t *testing.T) {
 		},
 	}
 	testDB(t, s, true, false)
+	t.Run("KeyMigration", func(t *testing.T) { testMySQLKeyMigration(t, *s) })
 }
 
 const testMySQL8Env = "DEX_MYSQL8_HOST"
@@ -363,4 +366,76 @@ func TestMySQL8(t *testing.T) {
 		},
 	}
 	testDB(t, s, true, false)
+	t.Run("KeyMigration", func(t *testing.T) { testMySQLKeyMigration(t, *s) })
+}
+
+// testMySQLKeyMigration checks that the migration to binary keys keeps the rows of a
+// latin1 database wherever a previous attempt was interrupted.
+func testMySQLKeyMigration(t *testing.T, s MySQL) {
+	ctx := t.Context()
+	logger := slog.New(slog.DiscardHandler)
+	const database, userID = "dex_key_migration", "ren\u00e9"
+
+	admin, err := s.open(logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	defer admin.Exec("drop database if exists " + database)
+	for _, stmt := range []string{"drop database if exists " + database, "create database " + database + " character set latin1"} {
+		if _, err := admin.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	last := slices.IndexFunc(migrations, func(m migration) bool {
+		return m.flavor == &flavorMySQL && strings.Contains(strings.Join(m.stmts, ""), "varbinary")
+	})
+	all := migrations
+	migrations = all[:last]
+	s.Database = database
+	old, err := s.open(logger)
+	migrations = all
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+
+	now := time.Now().UTC().Round(time.Millisecond)
+	if err := old.CreateConnector(ctx, storage.Connector{ID: "ldap", Type: "ldap", Name: "LDAP"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.CreateUserIdentity(ctx, storage.UserIdentity{UserID: userID, ConnectorID: "LDAP", CreatedAt: now, LastLogin: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.CreateOfflineSessions(ctx, storage.OfflineSessions{UserID: userID, ConnID: "LDAP"}); err != nil {
+		t.Fatal(err)
+	}
+
+	stmts := all[last].stmts
+	for n := range stmts {
+		err := old.ExecTx(func(tx *trans) error {
+			for _, stmt := range stmts[:n] {
+				if _, err := tx.Exec(stmt); err != nil {
+					return fmt.Errorf("%s: %v", stmt, err)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("attempt interrupted after %d statements: %v", n, err)
+		}
+	}
+
+	migrated, err := s.open(logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrated.Close()
+	if _, err := migrated.GetUserIdentity(ctx, userID, "ldap"); err != nil {
+		t.Errorf("get user identity: %v", err)
+	}
+	if _, err := migrated.GetOfflineSessions(ctx, userID, "ldap"); err != nil {
+		t.Errorf("get offline session: %v", err)
+	}
 }
