@@ -490,6 +490,11 @@ func (c *ldapConnector) do(_ context.Context, f func(c *ldap.Conn) error) error 
 
 // connect returns a connection to the first server that accepts it. Servers
 // that failed recently come last.
+//
+// This is here and not in go-ldap because go-ldap connects to one address only,
+// see https://github.com/go-ldap/ldap/issues/314. Its open PR for several
+// servers gets them from DNS SRV records and doesn't take a list of hosts:
+// https://github.com/go-ldap/ldap/pull/663
 func (c *ldapConnector) connect() (*ldap.Conn, error) {
 	if len(c.servers) == 1 {
 		return c.connectTo(c.servers[0])
