@@ -121,22 +121,10 @@ func (b *bitbucketConnector) LoginURL(scopes connector.Scopes, callbackURL, stat
 	return b.oauth2Config(scopes).AuthCodeURL(state), nil, nil
 }
 
-type oauth2Error struct {
-	error            string
-	errorDescription string
-}
-
-func (e *oauth2Error) Error() string {
-	if e.errorDescription == "" {
-		return e.error
-	}
-	return e.error + ": " + e.errorDescription
-}
-
 func (b *bitbucketConnector) HandleCallback(s connector.Scopes, connData []byte, r *http.Request) (identity connector.Identity, err error) {
 	q := r.URL.Query()
 	if errType := q.Get("error"); errType != "" {
-		return identity, &oauth2Error{errType, q.Get("error_description")}
+		return identity, connector.CallbackError(errType, q.Get("error_description"))
 	}
 
 	oauth2Config := b.oauth2Config(s)
@@ -148,7 +136,7 @@ func (b *bitbucketConnector) HandleCallback(s connector.Scopes, connData []byte,
 
 	token, err := oauth2Config.Exchange(ctx, q.Get("code"))
 	if err != nil {
-		return identity, fmt.Errorf("bitbucket: failed to get token: %v", err)
+		return identity, connector.ExchangeError("bitbucket", err)
 	}
 
 	client := oauth2Config.Client(ctx, token)
