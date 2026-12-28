@@ -182,6 +182,64 @@ func TestIdentityFromCrowdUser(t *testing.T) {
 	expectEquals(t, i.PreferredUsername, "")
 }
 
+func TestUsernameField(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rest/usermanagement/1/session":
+			w.WriteHeader(http.StatusCreated)
+			json.NewEncoder(w).Encode(crowdAuthentication{})
+		case "/rest/usermanagement/1/user":
+			displayName := "Jane Doe"
+			if r.URL.Query().Get("username") == "nodisplay" {
+				displayName = ""
+			}
+			json.NewEncoder(w).Encode(map[string]any{
+				"key": "12345", "name": r.URL.Query().Get("username"), "display-name": displayName, "active": true,
+			})
+		case "/rest/usermanagement/1/user/group/nested":
+			// Groups are looked up by login, whatever the "name" claim holds.
+			if r.URL.Query().Get("username") == "Jane Doe" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			json.NewEncoder(w).Encode(crowdGroups{Groups: []struct{ Name string }{{Name: "group1"}}})
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer s.Close()
+
+	tests := []struct {
+		name, field, login, want string
+	}{
+		{name: "unset", field: "", login: "jane", want: "jane"},
+		{name: "login", field: "name", login: "jane", want: "jane"},
+		{name: "display name", field: "display-name", login: "jane", want: "Jane Doe"},
+		{name: "empty display name", field: "display-name", login: "nodisplay", want: "nodisplay"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestCrowdConnector(s.URL)
+			c.UsernameField = tc.field
+			scopes := connector.Scopes{Groups: true, OfflineAccess: true}
+
+			ident, ok, err := c.Login(t.Context(), scopes, tc.login, "password")
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.Equal(t, tc.want, ident.Username)
+			require.Equal(t, []string{"group1"}, ident.Groups)
+
+			ident, err = c.Refresh(t.Context(), scopes, ident)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, ident.Username)
+			require.Equal(t, []string{"group1"}, ident.Groups)
+		})
+	}
+
+	_, err := (&Config{BaseURL: s.URL, UsernameField: "email"}).Open("crowd", slog.New(slog.DiscardHandler))
+	require.ErrorContains(t, err, "usernameField")
+}
+
 type TestServerResponse struct {
 	Body interface{}
 	Code int
