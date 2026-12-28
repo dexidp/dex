@@ -282,7 +282,7 @@ func (c *Config) Open(id string, logger *slog.Logger) (connector.Connector, erro
 	// The presence of a non-nil krb on ldapConnector is the single source of
 	// truth for "SPNEGO is live"; TrySPNEGO short-circuits when it's nil.
 	if lc, ok := conn.(*ldapConnector); ok && lc.krbConf.Enabled && lc.krb == nil {
-		st, kerr := loadKerberosState(lc.krbConf)
+		st, kerr := loadKerberosState(lc.krbConf, lc.logger)
 		if kerr != nil {
 			logger.Warn("failed to initialize kerberos; disabling kerberos", "err", kerr)
 		} else {
