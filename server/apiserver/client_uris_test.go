@@ -59,4 +59,16 @@ func TestClientURIsRejected(t *testing.T) {
 	stored, err := s.GetClient(t.Context(), "app")
 	require.NoError(t, err)
 	require.Equal(t, "New name", stored.Name)
+
+	// The new_* fields win, so the ignored plain ones are not checked.
+	_, err = client.UpdateClient(t.Context(), &api.UpdateClientReq{
+		Id:           "app",
+		RedirectUris: uris, NewRedirectUris: &api.StringList{},
+		PostLogoutRedirectUris: uris, NewPostLogoutRedirectUris: &api.StringList{},
+	})
+	require.NoError(t, err)
+	stored, err = s.GetClient(t.Context(), "app")
+	require.NoError(t, err)
+	require.Empty(t, stored.RedirectURIs)
+	require.Empty(t, stored.PostLogoutRedirectURIs)
 }

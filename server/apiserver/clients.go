@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/dexidp/dex/api/v2"
 	"github.com/dexidp/dex/storage"
@@ -107,12 +106,20 @@ func (d dexAPI) UpdateClient(ctx context.Context, req *api.UpdateClientReq) (*ap
 	if err := storage.ValidateGrantTypes(req.GetGrantTypes().GetGrantTypes()); err != nil {
 		return nil, err
 	}
+	// A new_* field replaces the plain one, as in the update below.
+	redirectURIs, postLogoutRedirectURIs := req.RedirectUris, req.PostLogoutRedirectUris
+	if req.NewRedirectUris != nil {
+		redirectURIs = req.NewRedirectUris.Values
+	}
+	if req.NewPostLogoutRedirectUris != nil {
+		postLogoutRedirectURIs = req.NewPostLogoutRedirectUris.Values
+	}
 	// Only the URIs of this request are checked, so that a client stored with a
 	// URI that is refused now can still get its other fields updated.
 	if err := d.checkURIs(storage.Client{
 		ID:                     req.Id,
-		RedirectURIs:           slices.Concat(req.RedirectUris, req.GetNewRedirectUris().GetValues()),
-		PostLogoutRedirectURIs: slices.Concat(req.PostLogoutRedirectUris, req.GetNewPostLogoutRedirectUris().GetValues()),
+		RedirectURIs:           redirectURIs,
+		PostLogoutRedirectURIs: postLogoutRedirectURIs,
 		BackchannelLogoutURI:   req.GetBackchannelLogoutUri(),
 		InitiateLoginURI:       req.GetInitiateLoginUri(),
 	}); err != nil {
