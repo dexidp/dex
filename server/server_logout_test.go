@@ -1184,6 +1184,54 @@ func TestHandleLogoutEndsOneDevice(t *testing.T) {
 	require.Contains(t, rr.Body.String(), "Do you want to log out?")
 }
 
+// A session-bound client that the user opened on two devices holds one refresh token,
+// issued to the later login. Signing out of the earlier device must not take it away.
+func TestHandleLogoutKeepsTokenOfOtherDevice(t *testing.T) {
+	httpServer, server := newTestServerWithSessions(t, nil)
+	defer httpServer.Close()
+
+	ctx := t.Context()
+	const clientID, userID, connectorID = "web-app", "test-user", "mock"
+
+	require.NoError(t, server.storage.CreateClient(ctx, storage.Client{
+		ID: clientID, Secret: "secret",
+		RedirectURIs:         []string{"https://example.com/callback"},
+		RefreshTokenLifetime: storage.RefreshTokenLifetimeSession,
+	}))
+	for _, id := range []string{"laptop", "phone"} {
+		require.NoError(t, server.storage.CreateAuthSession(ctx, storage.AuthSession{
+			ID: id, Secret: testSessionSecret(id),
+			UserID: userID, ConnectorID: connectorID,
+			CreatedAt: time.Now(), LastActivity: time.Now(),
+			ClientStates: map[string]*storage.ClientAuthState{clientID: {AuthenticatedAt: time.Now()}},
+		}))
+	}
+
+	refreshID := newTestRefreshToken(t, server, userID, connectorID, clientID)
+	require.NoError(t, server.storage.CreateOfflineSessions(ctx, storage.OfflineSessions{
+		UserID: userID, ConnID: connectorID,
+		Refresh: map[string]*storage.RefreshTokenRef{
+			clientID: {ID: refreshID, ClientID: clientID, SessionID: "phone", CreatedAt: time.Now(), LastUsed: time.Now()},
+		},
+	}))
+
+	logout := func(session string) {
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", "/logout", nil)
+		req.AddCookie(testSessionCookie(session))
+		server.ServeHTTP(rr, req)
+		require.Equal(t, http.StatusOK, rr.Code)
+	}
+
+	logout("laptop")
+	_, err := server.storage.GetRefresh(ctx, refreshID)
+	require.NoError(t, err)
+
+	logout("phone")
+	_, err = server.storage.GetRefresh(ctx, refreshID)
+	require.ErrorIs(t, err, storage.ErrNotFound)
+}
+
 // --- back-channel ---
 
 type backchannelCall struct {
