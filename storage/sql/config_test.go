@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -71,6 +72,7 @@ func testDB(t *testing.T, o opener, withTransactions, withConcurrentTests bool) 
 	withTimeout(time.Minute*1, func() {
 		conformance.RunTests(t, newStorage)
 	})
+	t.Run("UserKeysAreExact", func(t *testing.T) { testUserKeysAreExact(t, newStorage(t)) })
 
 	if withTransactions {
 		withTimeout(time.Minute*1, func() {
@@ -82,6 +84,49 @@ func testDB(t *testing.T, o opener, withTransactions, withConcurrentTests bool) 
 		withTimeout(time.Minute*1, func() {
 			conformance.RunConcurrencyTests(t, newStorage)
 		})
+	}
+}
+
+// testUserKeysAreExact checks that users whose IDs differ only in case or
+// accents do not share a row. It is not a conformance test because etcd
+// lowercases these keys.
+func testUserKeysAreExact(t *testing.T, s storage.Storage) {
+	ctx := t.Context()
+	now := time.Now().UTC().Round(time.Millisecond)
+	userIDs := []string{"rene", "Rene", "ren\u00e9"}
+
+	for _, id := range userIDs {
+		if err := s.CreateOfflineSessions(ctx, storage.OfflineSessions{
+			UserID: id, ConnID: "ldap", Refresh: map[string]*storage.RefreshTokenRef{}, ConnectorData: []byte(id),
+		}); err != nil {
+			t.Fatalf("create offline session %q: %v", id, err)
+		}
+		defer s.DeleteOfflineSessions(ctx, id, "ldap")
+		if err := s.CreateUserIdentity(ctx, storage.UserIdentity{
+			UserID: id, ConnectorID: "ldap", Claims: storage.Claims{UserID: id}, CreatedAt: now, LastLogin: now,
+		}); err != nil {
+			t.Fatalf("create user identity %q: %v", id, err)
+		}
+		defer s.DeleteUserIdentity(ctx, id, "ldap")
+	}
+	for _, id := range userIDs {
+		session, err := s.GetOfflineSessions(ctx, id, "ldap")
+		if err != nil {
+			t.Fatalf("get offline session %q: %v", id, err)
+		}
+		if got := string(session.ConnectorData); got != id {
+			t.Errorf("offline session %q: got data of %q", id, got)
+		}
+		identity, err := s.GetUserIdentity(ctx, id, "ldap")
+		if err != nil {
+			t.Fatalf("get user identity %q: %v", id, err)
+		}
+		if identity.Claims.UserID != id {
+			t.Errorf("user identity %q: got claims of %q", id, identity.Claims.UserID)
+		}
+	}
+	if _, err := s.GetOfflineSessions(ctx, "RENE", "ldap"); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("get offline session %q: expected not found, got %v", "RENE", err)
 	}
 }
 

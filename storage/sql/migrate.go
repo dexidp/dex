@@ -537,4 +537,23 @@ var migrations = []migration{
 			`alter table client add column initiate_login_uri text not null default '';`,
 		},
 	},
+	{
+		// The default MySQL collation ignores case and accents, so users whose IDs
+		// differ only in those shared one row. Compare the user keys byte by byte.
+		stmts: []string{
+			`
+			alter table offline_session
+				modify column user_id varchar(384) binary not null,
+				modify column conn_id varchar(384) binary not null;`,
+			`
+			alter table user_identity
+				modify column user_id varchar(384) binary not null,
+				modify column connector_id varchar(384) binary not null;`,
+			`
+			alter table auth_session
+				modify column user_id varchar(384) binary not null,
+				modify column connector_id varchar(384) binary not null;`,
+		},
+		flavor: &flavorMySQL,
+	},
 }
