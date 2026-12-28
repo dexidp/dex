@@ -323,7 +323,7 @@ func newTestServerMultipleConnectors(t *testing.T, updateConfig func(c *Config))
 // newTestServerWithSessions serves one mock connector with sessions always on,
 // regardless of the feature flag.
 func newTestServerWithSessions(t *testing.T, updateConfig func(c *Config)) (*httptest.Server, *Server) {
-	return newTestServerWith(t, []storage.Connector{mockConnector("mock")}, func(c *Config) {
+	httpServer, server := newTestServerWith(t, []storage.Connector{mockConnector("mock")}, func(c *Config) {
 		c.AllowedGrantTypes = []string{
 			oauth2.GrantTypeAuthorizationCode,
 			oauth2.GrantTypeClientCredentials,
@@ -336,4 +336,9 @@ func newTestServerWithSessions(t *testing.T, updateConfig func(c *Config)) (*htt
 			updateConfig(c)
 		}
 	})
+
+	// Back-channel delivery logs its result after the POST, and the test may be over
+	// by then: writing to its output at that point panics.
+	server.backchannel.Logger = slog.New(slog.DiscardHandler)
+	return httpServer, server
 }

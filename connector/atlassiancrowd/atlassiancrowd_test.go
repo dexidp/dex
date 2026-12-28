@@ -222,3 +222,31 @@ func expectEquals(t *testing.T, a interface{}, b interface{}) {
 		t.Errorf("Expected %+v to equal %+v", a, b)
 	}
 }
+
+func TestUsernameIsQueryEscaped(t *testing.T) {
+	const username = "jane+doe&x@example.com"
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("username"); got != username {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		switch r.URL.Path {
+		case "/rest/usermanagement/1/user":
+			json.NewEncoder(w).Encode(crowdUser{Active: true, Name: username, Email: username})
+		case "/rest/usermanagement/1/user/group/nested":
+			json.NewEncoder(w).Encode(crowdGroups{Groups: []struct{ Name string }{{Name: "group1"}}})
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer s.Close()
+
+	c := newTestCrowdConnector(s.URL)
+	user, err := c.user(context.Background(), http.DefaultClient, username)
+	require.NoError(t, err)
+	require.Equal(t, username, user.Name)
+
+	groups, err := c.groups(context.Background(), http.DefaultClient, username)
+	require.NoError(t, err)
+	require.Equal(t, []string{"group1"}, groups)
+}

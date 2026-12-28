@@ -121,7 +121,7 @@ func TestGetNotFound(t *testing.T) {
 	cache, _, calls := newTestCache(t, ctx)
 
 	_, err := cache.Get(ctx, "missing")
-	require.Error(t, err)
+	require.ErrorIs(t, err, storage.ErrNotFound)
 	require.Equal(t, 0, *calls)
 }
 
@@ -133,7 +133,7 @@ func TestOpenResolveErrorNotCached(t *testing.T) {
 	})
 
 	_, err := cache.Open(storage.Connector{ID: "c1"})
-	require.Error(t, err)
+	require.ErrorIs(t, err, ErrConnectorUnavailable)
 
 	_, ok := cache.Cached("c1")
 	require.False(t, ok)
@@ -238,7 +238,7 @@ func TestLifecycleFailedReplacementKeepsOld(t *testing.T) {
 	// Replacing with a connector whose Start fails must leave the old cached
 	// and running instance intact, with no stale entry for the failed one.
 	_, err = cache.Open(storage.Connector{ID: "c1", Type: "mock", ResourceVersion: "2"})
-	require.Error(t, err)
+	require.ErrorIs(t, err, ErrConnectorUnavailable)
 	cached, ok := cache.Cached("c1")
 	require.True(t, ok)
 	require.Same(t, oldStub, cached.Connector)

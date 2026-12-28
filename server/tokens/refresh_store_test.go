@@ -116,7 +116,7 @@ func TestRefreshStoreRevoke(t *testing.T) {
 
 	// RevokeClients is scoped to the named clients and leaves the rest of the user's
 	// tokens alone.
-	rt.RevokeClients(ctx, "u1", "mock", []string{"c1", "unknown"})
+	rt.RevokeClients(ctx, "u1", "mock", "", []string{"c1", "unknown"})
 
 	_, err := store.GetRefresh(ctx, "r1")
 	require.ErrorIs(t, err, storage.ErrNotFound)
@@ -139,6 +139,45 @@ func TestRefreshStoreRevoke(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, sess.Refresh)
 	require.Equal(t, []byte("cd"), sess.ConnectorData)
+}
+
+// A client's token is deleted only with the session it was issued under. A token
+// without a session goes with any of them.
+func TestRefreshStoreRevokeClientsSession(t *testing.T) {
+	tests := []struct {
+		name         string
+		tokenSession string
+		wantRevoked  bool
+	}{
+		{name: "same session", tokenSession: "laptop", wantRevoked: true},
+		{name: "another session", tokenSession: "phone", wantRevoked: false},
+		{name: "no session", tokenSession: "", wantRevoked: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			rt, store := newTestStore(t)
+			auth := testAuthorization()
+			auth.SessionID = tc.tokenSession
+			raw, err := rt.Create(ctx, auth)
+			require.NoError(t, err)
+			var token internal.RefreshToken
+			require.NoError(t, internal.Unmarshal(raw, &token))
+
+			rt.RevokeClients(ctx, "u1", "mock", "laptop", []string{"client-1"})
+
+			_, err = store.GetRefresh(ctx, token.RefreshId)
+			session, sessionErr := store.GetOfflineSessions(ctx, "u1", "mock")
+			require.NoError(t, sessionErr)
+			if tc.wantRevoked {
+				require.ErrorIs(t, err, storage.ErrNotFound)
+				require.Empty(t, session.Refresh)
+				return
+			}
+			require.NoError(t, err)
+			require.Contains(t, session.Refresh, "client-1")
+		})
+	}
 }
 
 // seedRefreshToken stores a refresh token and its offline session with the
@@ -651,7 +690,7 @@ func TestRefreshStoreUpdateOfflineSessionAfterRevoke(t *testing.T) {
 	}))
 
 	// The token is revoked after the caller loaded it, e.g. while a rotation is in flight.
-	rt.RevokeClients(ctx, "u1", "mock", []string{"client-1"})
+	rt.RevokeClients(ctx, "u1", "mock", "", []string{"client-1"})
 
 	var err error
 	require.NotPanics(t, func() {

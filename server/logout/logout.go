@@ -191,7 +191,9 @@ func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 // revokeSessionBoundTokens deletes the refresh tokens of the clients that declared
-// themselves bound to this session, and leaves every other client's token alone.
+// themselves bound to this session, and leaves every other client's token alone. A
+// token such a client got from another session of the user stays too: signing out of
+// the laptop must not sign out the phone.
 //
 // Dex requires offline_access for every refresh token it issues, so a browser proxy
 // and a kubectl credential reach the token endpoint looking identical. The client's
@@ -216,7 +218,7 @@ func (h *Handler) revokeSessionBoundTokens(ctx context.Context, authSession *sto
 		}
 	}
 
-	h.Issuer.Refresh.RevokeClients(ctx, authSession.UserID, authSession.ConnectorID, bound)
+	h.Issuer.Refresh.RevokeClients(ctx, authSession.UserID, authSession.ConnectorID, authSession.ID, bound)
 }
 
 // idTokenHint holds the parts of a verified id_token_hint that logout cares about.
