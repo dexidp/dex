@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/require"
 
 	"github.com/dexidp/dex/connector"
@@ -40,15 +39,15 @@ func testResolveConnector(conn storage.Connector) (connector.Connector, error) {
 	return mock.NewCallbackConnector(nil), nil
 }
 
-// testMux adapts a gorilla router to router.Mux so a Handler can mount its
-// routes (the handlers read path variables with mux.Vars).
-type testMux struct{ r *mux.Router }
+// testMux adapts an http.ServeMux to router.Mux so a Handler can mount its
+// routes (the handlers read path variables with r.PathValue).
+type testMux struct{ r *http.ServeMux }
 
 func (m testMux) Handle(p string, h http.Handler, _ ...string)         { m.r.Handle(p, h) }
 func (m testMux) HandleFunc(p string, h http.HandlerFunc, _ ...string) { m.r.HandleFunc(p, h) }
 func (m testMux) HandleCORS(p string, h http.HandlerFunc, _ ...string) { m.r.HandleFunc(p, h) }
 func (m testMux) HandlePrefix(p string, h http.Handler) {
-	m.r.PathPrefix(p).Handler(http.StripPrefix(p, h))
+	m.r.Handle(p+"/", http.StripPrefix(p, h))
 }
 
 // testServer wraps a Handler with the router it is mounted on so tests can both
@@ -140,7 +139,7 @@ func newTestHandler(t *testing.T, updateConfig func(c *testFlowConfig)) (*httpte
 
 	h := &tc.Handler
 
-	router := mux.NewRouter()
+	router := http.NewServeMux()
 	h.Mount(testMux{router})
 	mfaManager.Mount(testMux{router})
 	consentManager.Mount(testMux{router})

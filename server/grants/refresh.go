@@ -225,7 +225,7 @@ func (g *refresh) sessionID(ctx context.Context, refreshToken *storage.RefreshTo
 		// Through the store, not storage.DeleteRefresh: the token and the offline
 		// session's reference to it have to go together, or the admin API lists a
 		// token that no longer exists and fails trying to revoke it.
-		g.issuer.Refresh.RevokeClients(ctx, refreshToken.Claims.UserID, refreshToken.ConnectorID,
+		g.issuer.Refresh.RevokeClients(ctx, refreshToken.Claims.UserID, refreshToken.ConnectorID, sid,
 			[]string{refreshToken.ClientID})
 
 		g.logger.InfoContext(ctx, "refresh: refused, session ended",
@@ -358,11 +358,11 @@ func rotateError(err error) *oauth2.Error {
 }
 
 // upstreamRejected reports whether the upstream answered the connector's refresh
-// with invalid_grant, or the connector found the user deleted or disabled. That is
-// the expected end of the user's session there, not a server fault, so it is
-// logged at info rather than error.
+// with invalid_grant or never issued a refresh token, or the connector found the
+// user deleted or disabled. That is the expected end of the user's session there,
+// not a server fault, so it is logged at info rather than error.
 func upstreamRejected(err error) bool {
-	if errors.Is(err, connector.ErrUserRevoked) {
+	if errors.Is(err, connector.ErrUserRevoked) || errors.Is(err, connector.ErrNoRefreshToken) {
 		return true
 	}
 	var retrieveErr *xoauth2.RetrieveError

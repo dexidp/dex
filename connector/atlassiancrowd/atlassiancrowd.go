@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -46,6 +47,10 @@ type Config struct {
 	// If unset, the preferred_username field will remain empty.
 	PreferredUsernameField string `json:"preferredUsernameField"`
 
+	// UsernameField sets the Crowd field for the "name" claim: "name" (the login)
+	// or "display-name" (the full name). If unset, "name" is used.
+	UsernameField string `json:"usernameField"`
+
 	// UsernamePrompt allows users to override the username attribute (displayed
 	// in the username/password prompt). If unset, the handler will use.
 	// "Username".
@@ -53,10 +58,11 @@ type Config struct {
 }
 
 type crowdUser struct {
-	Key    string
-	Name   string
-	Active bool
-	Email  string
+	Key         string
+	Name        string
+	DisplayName string `json:"display-name"`
+	Active      bool
+	Email       string
 }
 
 type crowdGroups struct {
@@ -83,6 +89,11 @@ type crowdAuthenticationError struct {
 func (c *Config) Open(id string, logger *slog.Logger) (connector.Connector, error) {
 	if c.BaseURL == "" {
 		return nil, fmt.Errorf("crowd: no baseURL provided for crowd connector")
+	}
+	switch c.UsernameField {
+	case "", "name", "display-name":
+	default:
+		return nil, fmt.Errorf("crowd: invalid usernameField %q, must be \"name\" or \"display-name\"", c.UsernameField)
 	}
 	return &crowdConnector{Config: *c, logger: logger.With(slog.Group("connector", "type", "atlassiancrowd", "id", id))}, nil
 }
@@ -128,7 +139,7 @@ func (c *crowdConnector) Login(ctx context.Context, s connector.Scopes, username
 
 	ident = c.identityFromCrowdUser(user)
 	if s.Groups {
-		userGroups, err := c.getGroups(ctx, client, s.Groups, ident.Username)
+		userGroups, err := c.getGroups(ctx, client, s.Groups, user.Name)
 		if err != nil {
 			return connector.Identity{}, false, fmt.Errorf("crowd: failed to query groups: %v", err)
 		}
@@ -173,7 +184,7 @@ func (c *crowdConnector) Refresh(ctx context.Context, s connector.Scopes, ident 
 	}
 
 	if s.Groups {
-		userGroups, err := c.getGroups(ctx, client, s.Groups, newIdent.Username)
+		userGroups, err := c.getGroups(ctx, client, s.Groups, user.Name)
 		if err != nil {
 			return connector.Identity{}, fmt.Errorf("crowd: failed to query groups: %v", err)
 		}
@@ -292,7 +303,7 @@ func (c *crowdConnector) user(ctx context.Context, client *http.Client, username
 
 	req, err := c.crowdUserManagementRequest(ctx,
 		"GET",
-		fmt.Sprintf("/user?username=%s", username),
+		"/user?username="+url.QueryEscape(username),
 		nil,
 	)
 	if err != nil {
@@ -331,7 +342,7 @@ func (c *crowdConnector) groups(ctx context.Context, client *http.Client, userna
 
 	req, err := c.crowdUserManagementRequest(ctx,
 		"GET",
-		fmt.Sprintf("/user/group/nested?username=%s", username),
+		"/user/group/nested?username="+url.QueryEscape(username),
 		nil,
 	)
 	if err != nil {
@@ -371,6 +382,11 @@ func (c *crowdConnector) identityFromCrowdUser(user crowdUser) connector.Identit
 		UserID:        user.Key,
 		Email:         user.Email,
 		EmailVerified: true,
+	}
+
+	// Crowd doesn't require a display name, so keep the login if it's empty.
+	if c.UsernameField == "display-name" && user.DisplayName != "" {
+		identity.Username = user.DisplayName
 	}
 
 	switch c.PreferredUsernameField {

@@ -2,6 +2,7 @@ package tokens
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -265,12 +266,12 @@ func (rt *RefreshStore) reserve(ctx context.Context, id, token string, strategy 
 			return old, ErrRefreshTokenExpired
 		}
 		if strategy.AllowedToReuse(old.LastUsed) && old.Rotation == nil {
-			if old.Token != token && (old.ObsoleteToken == "" || old.ObsoleteToken != token) {
+			if subtle.ConstantTimeCompare([]byte(old.Token), []byte(token)) != 1 && (old.ObsoleteToken == "" || subtle.ConstantTimeCompare([]byte(old.ObsoleteToken), []byte(token)) != 1) {
 				return old, ErrRefreshTokenInvalid
 			}
 			return old, nil
 		}
-		if old.Token != token {
+		if subtle.ConstantTimeCompare([]byte(old.Token), []byte(token)) != 1 {
 			return old, ErrRefreshTokenInvalid
 		}
 		if op := old.Rotation; op != nil {
@@ -318,7 +319,7 @@ func (rt *RefreshStore) joinAfterConflict(ctx context.Context, attempted storage
 		return storage.RefreshToken{}, false, conflict
 	}
 	if op := current.Rotation; op != nil {
-		if op.ID == attempted.Rotation.ID || current.Token != attempted.Token || !strategy.AllowedToReuse(op.StartedAt) {
+		if op.ID == attempted.Rotation.ID || subtle.ConstantTimeCompare([]byte(current.Token), []byte(attempted.Token)) != 1 || !strategy.AllowedToReuse(op.StartedAt) {
 			return storage.RefreshToken{}, false, conflict
 		}
 		if op.Ready {
@@ -496,8 +497,10 @@ func (rt *RefreshStore) updateOfflineSession(ctx context.Context, refresh *stora
 
 // RevokeClients deletes the refresh tokens issued to the named clients for the
 // user/connector pair, in one pass over the offline session. Every other client's
-// token is left alone. See RevokeAll for the unscoped variant.
-func (rt *RefreshStore) RevokeClients(ctx context.Context, userID, connectorID string, clientIDs []string) {
+// token is left alone, and so is a token issued under a session other than
+// sessionID: it belongs to another browser of the same user. A token without a
+// session is deleted. See RevokeAll for the unscoped variant.
+func (rt *RefreshStore) RevokeClients(ctx context.Context, userID, connectorID, sessionID string, clientIDs []string) {
 	if len(clientIDs) == 0 {
 		return
 	}
@@ -509,9 +512,9 @@ func (rt *RefreshStore) RevokeClients(ctx context.Context, userID, connectorID s
 		}
 	}
 
-	rt.revoke(ctx, userID, connectorID, func(id string) bool {
-		_, ok := revoking[id]
-		return ok
+	rt.revoke(ctx, userID, connectorID, func(clientID string, ref *storage.RefreshTokenRef) bool {
+		_, ok := revoking[clientID]
+		return ok && (ref.SessionID == "" || ref.SessionID == sessionID)
 	})
 }
 
@@ -520,18 +523,18 @@ func (rt *RefreshStore) RevokeClients(ctx context.Context, userID, connectorID s
 // user's sessions or deletes their identity — not something an ordinary RP-initiated
 // logout does.
 func (rt *RefreshStore) RevokeAll(ctx context.Context, userID, connectorID string) {
-	rt.revoke(ctx, userID, connectorID, func(string) bool { return true })
+	rt.revoke(ctx, userID, connectorID, func(string, *storage.RefreshTokenRef) bool { return true })
 }
 
-// revoke deletes the refresh tokens of every client matching the predicate and
-// clears their references in the offline session, keeping the session object.
+// revoke deletes the refresh tokens whose references match the predicate and
+// clears those references in the offline session, keeping the session object.
 // Errors are logged but not returned: revocation is best-effort.
 //
 // To avoid a race where a token issued between the snapshot and the offline
 // session update would have its reference wiped, we snapshot the token IDs,
 // remove only those references (the updater sees the latest state, so a
 // concurrently added reference survives), then delete the tokens.
-func (rt *RefreshStore) revoke(ctx context.Context, userID, connectorID string, match func(clientID string) bool) {
+func (rt *RefreshStore) revoke(ctx context.Context, userID, connectorID string, match func(clientID string, ref *storage.RefreshTokenRef) bool) {
 	offlineSessions, err := rt.storage.GetOfflineSessions(ctx, userID, connectorID)
 	if err != nil {
 		if !errors.Is(err, storage.ErrNotFound) {
@@ -542,7 +545,7 @@ func (rt *RefreshStore) revoke(ctx context.Context, userID, connectorID string, 
 
 	tokenIDs := make(map[string]struct{}, len(offlineSessions.Refresh))
 	for clientID, ref := range offlineSessions.Refresh {
-		if match(clientID) {
+		if match(clientID, ref) {
 			tokenIDs[ref.ID] = struct{}{}
 		}
 	}

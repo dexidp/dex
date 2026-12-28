@@ -321,12 +321,8 @@ func TestIncorrectCredentialsLogin(t *testing.T) {
 		t.Fatal("Incorrect password check")
 	}
 
-	if err == nil {
-		t.Fatal("Error should be returned when invalid password is provided")
-	}
-
-	if !strings.Contains(err.Error(), "401") {
-		t.Fatal("Unrecognized error, expecting 401")
+	if err != nil {
+		t.Fatalf("Invalid password should not be reported as an error: %v", err)
 	}
 }
 
@@ -665,6 +661,37 @@ func TestLoginUserDetailsUnavailable(t *testing.T) {
 	}
 	if validPW {
 		t.Fatal("expected the login not to be reported as valid")
+	}
+}
+
+// TestLoginRejected checks that rejected credentials are reported as an invalid
+// password, so that dex shows the login form again, and other failures as an
+// error. It runs against a stub, so it needs no Keystone instance.
+func TestLoginRejected(t *testing.T) {
+	tests := []struct {
+		status  int
+		wantErr bool
+	}{
+		{status: http.StatusUnauthorized},
+		{status: http.StatusBadRequest, wantErr: true},
+		{status: http.StatusInternalServerError, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+
+			c := conn{client: srv.Client(), Host: srv.URL, Domain: domainKeystone{ID: testDomainID}}
+			_, validPW, err := c.Login(t.Context(), connector.Scopes{}, testUser, invalidPass)
+			if validPW {
+				t.Error("expected the login not to be reported as valid")
+			}
+			if (err != nil) != tc.wantErr {
+				t.Errorf("got error %v, want error: %t", err, tc.wantErr)
+			}
+		})
 	}
 }
 
