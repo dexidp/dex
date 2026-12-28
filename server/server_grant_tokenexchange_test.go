@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -389,6 +390,70 @@ func TestHandleTokenExchangeAllowedConnectors(t *testing.T) {
 				require.Contains(t, rr.Body.String(), "Connector not allowed",
 					"rejection must be for the connector policy, not an unrelated reason")
 			}
+		})
+	}
+}
+
+// createLockedIdentity stores an identity for a user who is locked for an hour.
+func createLockedIdentity(t *testing.T, s *Server, userID, connectorID string) {
+	t.Helper()
+	require.NoError(t, s.storage.CreateUserIdentity(t.Context(), storage.UserIdentity{
+		UserID:              userID,
+		ConnectorID:         connectorID,
+		Claims:              storage.Claims{UserID: userID},
+		Consents:            map[string][]string{},
+		MFASecrets:          map[string]*storage.MFASecret{},
+		WebAuthnCredentials: map[string][]storage.WebAuthnCredential{},
+		CreatedAt:           time.Now(),
+		LastLogin:           time.Now(),
+		BlockedUntil:        time.Now().Add(time.Hour),
+	}))
+}
+
+func unlockIdentity(t *testing.T, s *Server, userID, connectorID string) {
+	t.Helper()
+	require.NoError(t, s.storage.UpdateUserIdentity(t.Context(), userID, connectorID, func(ui storage.UserIdentity) (storage.UserIdentity, error) {
+		ui.BlockedUntil = time.Time{}
+		return ui, nil
+	}))
+}
+
+// TestHandleTokenExchangeLockedAccountDenied verifies token exchange enforces
+// the account lock like the password and refresh grants do.
+func TestHandleTokenExchangeLockedAccountDenied(t *testing.T) {
+	for _, requestedTokenType := range []string{oauth2.TokenTypeAccess, oauth2.TokenTypeID} {
+		t.Run(requestedTokenType, func(t *testing.T) {
+			var logBuf bytes.Buffer
+			httpServer, s := newTestServerWithSessions(t, func(c *Config) {
+				c.Logger = slog.New(slog.NewTextHandler(&logBuf, nil))
+				require.NoError(t, c.Storage.CreateClient(t.Context(), storage.Client{ID: "client_1", Secret: "secret_1"}))
+			})
+			defer httpServer.Close()
+
+			vals := make(url.Values)
+			vals.Set("grant_type", oauth2.GrantTypeTokenExchange)
+			vals.Set("connector_id", "mock")
+			vals.Set("scope", "openid")
+			vals.Set("requested_token_type", requestedTokenType)
+			vals.Set("subject_token_type", oauth2.TokenTypeID)
+			vals.Set("subject_token", "foobar")
+			vals.Set("client_id", "client_1")
+			vals.Set("client_secret", "secret_1")
+
+			// A user with no stored identity has never been locked.
+			rr := postToken(t, s, httpServer, vals)
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+			logBuf.Reset()
+			createLockedIdentity(t, s, "0-385-28089-0", "mock")
+			rr = postToken(t, s, httpServer, vals)
+			require.Equal(t, http.StatusBadRequest, rr.Code, "locked account must not get tokens: %s", rr.Body.String())
+			require.Contains(t, rr.Body.String(), oauth2.InvalidGrant)
+			require.NotContains(t, logBuf.String(), "token exchange successful")
+
+			unlockIdentity(t, s, "0-385-28089-0", "mock")
+			rr = postToken(t, s, httpServer, vals)
+			require.Equal(t, http.StatusOK, rr.Code, "unlocked account should get tokens: %s", rr.Body.String())
 		})
 	}
 }

@@ -6,14 +6,13 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/require"
 )
 
 func TestMethods(t *testing.T) {
 	const origin = "https://app.example"
 
-	r := mux.NewRouter()
+	r := http.NewServeMux()
 	m := New(Config{
 		Router:      r,
 		Headers:     http.Header{"X-Common": {"yes"}},
@@ -60,7 +59,7 @@ func TestMethods(t *testing.T) {
 }
 
 func TestHeadServedAsGet(t *testing.T) {
-	r := mux.NewRouter()
+	r := http.NewServeMux()
 	m := New(Config{
 		Router:     r,
 		Instrument: func(_ string, h http.Handler) http.HandlerFunc { return h.ServeHTTP },
@@ -91,4 +90,55 @@ func TestHeadServedAsGet(t *testing.T) {
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	require.Equal(t, http.StatusMethodNotAllowed, resp.StatusCode)
+}
+
+func TestRoutes(t *testing.T) {
+	for _, issuerPath := range []string{"", "/dex"} {
+		t.Run("issuer="+issuerPath, func(t *testing.T) {
+			r := http.NewServeMux()
+			m := New(Config{
+				Router:     r,
+				IssuerPath: issuerPath,
+				Instrument: func(_ string, h http.Handler) http.HandlerFunc { return h.ServeHTTP },
+			})
+			echo := func(name string) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					io.WriteString(w, name+" "+r.PathValue("connector"))
+				}
+			}
+			m.HandleFunc("/", echo("home"))
+			m.HandleFunc("/auth/{connector}", echo("auth"))
+			m.HandleFunc("/auth/{connector}/login", echo("login"))
+			m.HandlePrefix("/static", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				io.WriteString(w, "static "+r.URL.Path)
+			}))
+
+			root := issuerPath
+			if root == "" {
+				root = "/"
+			}
+			tests := []struct {
+				path, want string
+			}{
+				{root, "home "},
+				{issuerPath + "/nope", ""},
+				{issuerPath + "/auth/mock", "auth mock"},
+				// Connector IDs are path-escaped in links, and may hold slashes.
+				{issuerPath + "/auth/http:%2F%2Fidp.example%2F", "auth http://idp.example/"},
+				{issuerPath + "/auth/a%25b/login", "login a%b"},
+				{issuerPath + "/static/main.css", "static /main.css"},
+				{issuerPath + "/staticx", ""},
+			}
+			for _, tc := range tests {
+				rr := httptest.NewRecorder()
+				r.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, tc.path, nil))
+				if tc.want == "" {
+					require.Equal(t, http.StatusNotFound, rr.Code, tc.path)
+					continue
+				}
+				require.Equal(t, http.StatusOK, rr.Code, tc.path)
+				require.Equal(t, tc.want, rr.Body.String(), tc.path)
+			}
+		})
+	}
 }

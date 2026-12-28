@@ -2,12 +2,16 @@ package connectors
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
 	"github.com/dexidp/dex/connector"
 	"github.com/dexidp/dex/storage"
 )
+
+// ErrConnectorUnavailable reports that a stored connector could not be opened.
+var ErrConnectorUnavailable = errors.New("connector unavailable")
 
 // Connector is a connector with resource version metadata.
 type Connector struct {
@@ -95,14 +99,14 @@ func (c *Cache) Open(conn storage.Connector) (Connector, error) {
 
 	impl, err := c.resolve(conn)
 	if err != nil {
-		return Connector{}, fmt.Errorf("failed to open connector: %v", err)
+		return Connector{}, fmt.Errorf("%w: failed to open connector: %v", ErrConnectorUnavailable, err)
 	}
 
 	// Start the replacement before retiring the cached instance. If Start
 	// fails, the old cached/running state is left fully intact.
 	if lc, ok := impl.(connector.LifecycleConnector); ok {
 		if err := lc.Start(c.ctx); err != nil {
-			return Connector{}, fmt.Errorf("failed to start connector %s: %v", conn.ID, err)
+			return Connector{}, fmt.Errorf("%w: failed to start connector %s: %v", ErrConnectorUnavailable, conn.ID, err)
 		}
 	}
 
@@ -188,7 +192,7 @@ func (c *Cache) Close(id string) {
 func (c *Cache) Get(ctx context.Context, id string) (Connector, error) {
 	storageConnector, err := c.storage.GetConnector(ctx, id)
 	if err != nil {
-		return Connector{}, fmt.Errorf("failed to get connector object from storage: %v", err)
+		return Connector{}, fmt.Errorf("failed to get connector object from storage: %w", err)
 	}
 
 	c.mu.Lock()

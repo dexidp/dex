@@ -187,7 +187,7 @@ func (h *Handler) Mount(m router.Mux) {
 	h.register(h.SupportedGrantTypes,
 		&clientCredentials{issuer: h.Issuer, logger: h.Logger},
 		&password{issuer: h.Issuer, logger: h.Logger, connectorID: h.PasswordConnector, storage: h.Storage, sessionsEnabled: h.SessionsEnabled, now: h.Now},
-		&tokenExchange{issuer: h.Issuer, logger: h.Logger, idJAG: newIDJAG(h.IDJAG, h.Issuer, h.Sessions, h.IDJAGMetrics, h.Logger)},
+		&tokenExchange{issuer: h.Issuer, logger: h.Logger, idJAG: newIDJAG(h.IDJAG, h.Issuer, h.Sessions, h.IDJAGMetrics, h.Logger), storage: h.Storage, sessionsEnabled: h.SessionsEnabled, now: h.Now},
 		&authorizationCode{issuer: h.Issuer, storage: h.Storage, connectors: h.Connectors, now: h.Now, logger: h.Logger},
 		&refresh{storage: h.Storage, issuer: h.Issuer, expiry: h.ExpiryPolicy, sessions: h.Sessions, sessionsEnabled: h.SessionsEnabled, now: h.Now, logger: h.Logger},
 		&deviceCode{storage: h.Storage, now: h.Now, logger: h.Logger},
@@ -337,7 +337,22 @@ func (h *Handler) resolveConnector(ctx context.Context, connID string, client st
 	conn, err := h.Connectors.Get(ctx, connID)
 	if err != nil {
 		h.Logger.ErrorContext(ctx, "failed to get connector", "connector_id", connID, "err", err)
-		return connectors.Connector{}, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Requested connector does not exist.", Status: http.StatusBadRequest}
+		switch {
+		case errors.Is(err, storage.ErrNotFound):
+			return connectors.Connector{}, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Requested connector does not exist.", Status: http.StatusBadRequest}
+		case errors.Is(err, connectors.ErrConnectorUnavailable):
+			// The connector exists but cannot be opened right now, for example
+			// because its provider is down. The client may retry later, and a
+			// refresh token stays valid.
+			return connectors.Connector{}, &oauth2.Error{
+				Type:        oauth2.ServerError,
+				Description: "The connector is temporarily unavailable.",
+				Status:      http.StatusServiceUnavailable,
+				RetryAfter:  30 * time.Second,
+			}
+		default:
+			return connectors.Connector{}, &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
+		}
 	}
 	if !oauth2.GrantTypeAllowed(conn.GrantTypes, grantType) {
 		h.Logger.ErrorContext(ctx, "connector does not allow grant", "connector_id", connID, "grant_type", grantType)

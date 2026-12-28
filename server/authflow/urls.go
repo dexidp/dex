@@ -1,6 +1,8 @@
 package authflow
 
 import (
+	"net/url"
+
 	"github.com/dexidp/dex/server/internal"
 	"github.com/dexidp/dex/storage"
 )
@@ -23,4 +25,12 @@ func (h *Handler) buildMFAURL(authReq storage.AuthRequest) string {
 // dispatcher sends the user when consent is required.
 func (h *Handler) buildApprovalURL(authReq storage.AuthRequest) string {
 	return internal.StepURL(h.IssuerURL.AbsPath("/approval"), authReq, internal.StepApproval, nil)
+}
+
+// connectorLoginURL returns the path that starts a login through the connector,
+// with elem appended. The connector ID stays one path segment even if it holds a
+// slash, so callers must not escape it again.
+func (h *Handler) connectorLoginURL(connID string, elem ...string) *url.URL {
+	auth := url.URL{Path: h.IssuerURL.AbsPath("/auth")}
+	return auth.JoinPath(append([]string{url.PathEscape(connID)}, elem...)...)
 }
