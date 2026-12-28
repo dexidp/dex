@@ -49,6 +49,9 @@ func (h *Handler) handleContinue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if authReq.ConnectorID != "" && !h.checkConnectorClient(w, r, authReq.ConnectorID, authReq.ClientID) {
+		return
+	}
 	h.dispatch(w, r, authReq, consentApproved)
 }
 

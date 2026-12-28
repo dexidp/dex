@@ -59,6 +59,10 @@ func (h *Handler) handleConnectorLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !h.checkClient(w, r, conn, authReq.ClientID) {
+		return
+	}
+
 	// Check if the connector allows the requested grant type.
 	grantTypes := h.grantTypesFromAuthRequest(r)
 	if !oauth2.GrantTypesAllowed(conn.GrantTypes, grantTypes) {

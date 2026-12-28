@@ -64,6 +64,10 @@ func (h *Handler) handleConnectorCallback(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	if !h.checkClient(w, r, conn, authReq.ClientID) {
+		return
+	}
+
 	var identity connector.Identity
 	switch conn := conn.Connector.(type) {
 	case connector.CallbackConnector:

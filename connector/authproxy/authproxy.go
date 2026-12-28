@@ -19,6 +19,9 @@ import (
 // Headers retrieved to fetch user's email and group can be configured
 // with userHeader and groupHeader.
 type Config struct {
+	// AllowedClientsHeader requires the trusted proxy to overwrite this header
+	// on every authorization and callback request with comma-separated client IDs.
+	AllowedClientsHeader string   `json:"allowedClientsHeader"`
 	UserIDHeader         string   `json:"userIDHeader"`
 	UserHeader           string   `json:"userHeader"`
 	UserNameHeader       string   `json:"userNameHeader"`
@@ -56,6 +59,7 @@ func (c *Config) Open(id string, logger *slog.Logger) (connector.Connector, erro
 	}
 
 	return &callback{
+		allowedClientsHeader: c.AllowedClientsHeader,
 		userIDHeader:         userIDHeader,
 		userHeader:           userHeader,
 		userNameHeader:       userNameHeader,
@@ -73,6 +77,7 @@ var _ connector.CallbackConnector = (*callback)(nil)
 // Callback is a connector which returns an identity with the HTTP header
 // X-Remote-User as verified email.
 type callback struct {
+	allowedClientsHeader string
 	userIDHeader         string
 	userNameHeader       string
 	userHeader           string
@@ -132,4 +137,23 @@ func (m *callback) HandleCallback(s connector.Scopes, _ []byte, r *http.Request)
 		EmailVerified:     true,
 		Groups:            groups,
 	}, nil
+}
+
+// AllowsClient checks the entire list, even after a match.
+func (m *callback) AllowsClient(r *http.Request, id string) bool {
+	if m.allowedClientsHeader == "" {
+		return true
+	}
+	values := r.Header.Values(m.allowedClientsHeader)
+	if len(values) != 1 {
+		return false
+	}
+	matched := false
+	for entry := range strings.SplitSeq(values[0], ",") {
+		if entry == "" || strings.ContainsAny(entry, " \t\r\n") {
+			return false
+		}
+		matched = matched || entry == id
+	}
+	return matched
 }
