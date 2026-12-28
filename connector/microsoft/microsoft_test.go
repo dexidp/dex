@@ -108,6 +108,49 @@ func TestUserIdentityFromGraphAPI(t *testing.T) {
 	expectEquals(t, len(identity.Groups), 0)
 }
 
+func TestAllowedDomains(t *testing.T) {
+	tests := []struct {
+		name           string
+		email          string
+		allowedDomains []string
+		allowed        bool
+	}{
+		{"no restriction", "jane.doe@example.com", nil, true},
+		{"domain in list", "jane.doe@example.com", []string{"other.org", "example.com"}, true},
+		{"domain compared case-insensitively", "jane.doe@Example.COM", []string{"example.com"}, true},
+		{"domain not in list", "jane.doe@example.com", []string{"other.org"}, false},
+		{"subdomain is not allowed", "jane.doe@sub.example.com", []string{"example.com"}, false},
+		{"suffix of a domain is not allowed", "jane.doe@notexample.com", []string{"example.com"}, false},
+		{"email without domain", "jane.doe", []string{"example.com"}, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newTestServer(map[string]testResponse{
+				"/v1.0/me?$select=id,displayName,userPrincipalName,mailNickname,onPremisesSamAccountName": {
+					data: user{ID: "S56767889", Name: "Jane Doe", Email: tt.email},
+				},
+				"/" + tenant + "/oauth2/v2.0/token": dummyToken,
+			})
+			defer s.Close()
+
+			req, _ := http.NewRequest("GET", s.URL, nil)
+
+			c := microsoftConnector{apiURL: s.URL, graphURL: s.URL, tenant: tenant, allowedDomains: tt.allowedDomains}
+			identity, err := c.HandleCallback(connector.Scopes{Groups: false}, nil, req)
+			if tt.allowed {
+				expectNil(t, err)
+				expectEquals(t, identity.Email, tt.email)
+				return
+			}
+			if err == nil {
+				t.Fatalf("expected an error for %q with allowed domains %v", tt.email, tt.allowedDomains)
+			}
+			expectEquals(t, identity, connector.Identity{})
+		})
+	}
+}
+
 func TestPreferredUsernameField(t *testing.T) {
 	s := newTestServer(map[string]testResponse{
 		"/v1.0/me?$select=id,displayName,userPrincipalName,mailNickname,onPremisesSamAccountName": {
