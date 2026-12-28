@@ -32,7 +32,7 @@ func toJSON(a interface{}) string {
 	return string(b)
 }
 
-func mockTestStorage(t *testing.T, s storage.Storage) {
+func mockTestStorage(t *testing.T, s storage.Storage, now time.Time) {
 	ctx := t.Context()
 	c := storage.Client{
 		ID:           "test",
@@ -66,8 +66,8 @@ func mockTestStorage(t *testing.T, s storage.Storage) {
 		ClientID:      "test",
 		ConnectorID:   "test",
 		Scopes:        []string{"openid", "email", "profile"},
-		CreatedAt:     time.Now().UTC().Round(time.Millisecond),
-		LastUsed:      time.Now().UTC().Round(time.Millisecond),
+		CreatedAt:     now.UTC().Truncate(time.Millisecond),
+		LastUsed:      now.UTC().Truncate(time.Millisecond),
 		Claims: storage.Claims{
 			UserID:        "1",
 			Username:      "jane",
@@ -87,8 +87,8 @@ func mockTestStorage(t *testing.T, s storage.Storage) {
 		ClientID:      "test",
 		ConnectorID:   "test",
 		Scopes:        []string{"openid", "email", "profile"},
-		CreatedAt:     time.Now().AddDate(-1, 0, 0).UTC().Round(time.Millisecond),
-		LastUsed:      time.Now().AddDate(-1, 0, 0).UTC().Round(time.Millisecond),
+		CreatedAt:     now.AddDate(-1, 0, 0).UTC().Truncate(time.Millisecond),
+		LastUsed:      now.AddDate(-1, 0, 0).UTC().Truncate(time.Millisecond),
 		Claims: storage.Claims{
 			UserID:        "1",
 			Username:      "jane",
@@ -156,7 +156,7 @@ func TestHandleIntrospect(t *testing.T) {
 	})
 	defer httpServer.Close()
 
-	mockTestStorage(t, s.storage)
+	mockTestStorage(t, s.storage, t0)
 
 	activeAccessToken, expiry, err := s.issuer.SignIDToken(ctx, tokens.Authorization{
 		Client: storage.Client{ID: "test"},
@@ -271,7 +271,7 @@ func TestHandleIntrospectAccessTokenDeletedClient(t *testing.T) {
 	})
 	defer httpServer.Close()
 
-	mockTestStorage(t, s.storage)
+	mockTestStorage(t, s.storage, time.Now())
 
 	accessToken, _, err := s.issuer.SignIDToken(ctx, tokens.Authorization{
 		Client: storage.Client{ID: "test"},
@@ -314,7 +314,7 @@ func TestHandleIntrospectRefreshTokenWithoutAbsoluteLifetime(t *testing.T) {
 	httpServer, s := newTestServer(t, nil)
 	defer httpServer.Close()
 
-	mockTestStorage(t, s.storage)
+	mockTestStorage(t, s.storage, time.Now())
 
 	refreshToken, err := internal.Marshal(&internal.RefreshToken{RefreshId: "test", Token: "bar"})
 	require.NoError(t, err)
@@ -350,7 +350,7 @@ func TestHandleIntrospectTypedAccessToken(t *testing.T) {
 	})
 	defer httpServer.Close()
 
-	mockTestStorage(t, s.storage)
+	mockTestStorage(t, s.storage, time.Now())
 
 	accessToken, _, err := s.issuer.SignAccessToken(t.Context(), tokens.Authorization{
 		Client: storage.Client{ID: "test"},
@@ -403,7 +403,7 @@ func TestHandleIntrospectRefreshTokenSessionBinding(t *testing.T) {
 	httpServer, s := newTestServerWithSessions(t, nil)
 	defer httpServer.Close()
 
-	mockTestStorage(t, s.storage)
+	mockTestStorage(t, s.storage, time.Now())
 
 	// The refresh token was issued under a browser session.
 	require.NoError(t, s.storage.UpdateOfflineSessions(ctx, "1", "test",
@@ -505,7 +505,7 @@ func TestHandleIntrospectEdDSA(t *testing.T) {
 	})
 	defer httpServer.Close()
 
-	mockTestStorage(t, s.storage)
+	mockTestStorage(t, s.storage, t0)
 
 	activeAccessToken, expiry, err := s.issuer.SignIDToken(ctx, tokens.Authorization{
 		Client: storage.Client{ID: "test"},

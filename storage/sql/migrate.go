@@ -532,4 +532,9 @@ var migrations = []migration{
 			`alter table refresh_token add column rotation bytea;`,
 		},
 	},
+	{
+		stmts: []string{
+			`alter table client add column initiate_login_uri text not null default '';`,
+		},
+	},
 }

@@ -398,9 +398,10 @@ func (h *Handler) handleLogoutCallback(w http.ResponseWriter, r *http.Request) {
 	// callback must not complete a newer logout attempt that replaced it.
 	consumed := false
 	if err := h.Storage.UpdateAuthSession(ctx, session.ID, func(old storage.AuthSession) (storage.AuthSession, error) {
-		if logoutStatesEqual(old.LogoutState, ls) {
+		// The storage may run the updater again after a conflict.
+		consumed = logoutStatesEqual(old.LogoutState, ls)
+		if consumed {
 			old.LogoutState = nil
-			consumed = true
 		}
 		return old, nil
 	}); err != nil {

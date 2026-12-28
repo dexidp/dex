@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/require"
 
 	"github.com/dexidp/dex/connector"
@@ -23,15 +22,15 @@ import (
 	dexweb "github.com/dexidp/dex/web"
 )
 
-// testMux adapts a gorilla router to router.Mux so the Handler can mount its
+// testMux adapts an http.ServeMux to router.Mux so the Handler can mount its
 // routes.
-type testMux struct{ r *mux.Router }
+type testMux struct{ r *http.ServeMux }
 
 func (m testMux) Handle(p string, h http.Handler, _ ...string)         { m.r.Handle(p, h) }
 func (m testMux) HandleFunc(p string, h http.HandlerFunc, _ ...string) { m.r.HandleFunc(p, h) }
 func (m testMux) HandleCORS(p string, h http.HandlerFunc, _ ...string) { m.r.HandleFunc(p, h) }
 func (m testMux) HandlePrefix(p string, h http.Handler) {
-	m.r.PathPrefix(p).Handler(http.StripPrefix(p, h))
+	m.r.Handle(p+"/", http.StripPrefix(p, h))
 }
 
 func resolveTestConnector(storage.Connector) (connector.Connector, error) {
@@ -75,7 +74,7 @@ func newTestHandler(t *testing.T, providers map[string]Provider, defaultChain []
 		Connectors:      conns,
 	}
 
-	router := mux.NewRouter()
+	router := http.NewServeMux()
 	h.Mount(testMux{router})
 	return h, router, store
 }

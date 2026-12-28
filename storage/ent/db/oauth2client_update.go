@@ -251,6 +251,26 @@ func (_u *OAuth2ClientUpdate) ClearRefreshTokenLifetime() *OAuth2ClientUpdate {
 	return _u
 }
 
+// SetInitiateLoginURI sets the "initiate_login_uri" field.
+func (_u *OAuth2ClientUpdate) SetInitiateLoginURI(v string) *OAuth2ClientUpdate {
+	_u.mutation.SetInitiateLoginURI(v)
+	return _u
+}
+
+// SetNillableInitiateLoginURI sets the "initiate_login_uri" field if the given value is not nil.
+func (_u *OAuth2ClientUpdate) SetNillableInitiateLoginURI(v *string) *OAuth2ClientUpdate {
+	if v != nil {
+		_u.SetInitiateLoginURI(*v)
+	}
+	return _u
+}
+
+// ClearInitiateLoginURI clears the value of the "initiate_login_uri" field.
+func (_u *OAuth2ClientUpdate) ClearInitiateLoginURI() *OAuth2ClientUpdate {
+	_u.mutation.ClearInitiateLoginURI()
+	return _u
+}
+
 // SetClientCredentialsClaims sets the "client_credentials_claims" field.
 func (_u *OAuth2ClientUpdate) SetClientCredentialsClaims(v *storage.ClientCredentialsClaims) *OAuth2ClientUpdate {
 	_u.mutation.SetClientCredentialsClaims(v)
@@ -404,6 +424,12 @@ func (_u *OAuth2ClientUpdate) sqlSave(ctx context.Context) (_node int, err error
 	}
 	if _u.mutation.RefreshTokenLifetimeCleared() {
 		_spec.ClearField(oauth2client.FieldRefreshTokenLifetime, field.TypeString)
+	}
+	if value, ok := _u.mutation.InitiateLoginURI(); ok {
+		_spec.SetField(oauth2client.FieldInitiateLoginURI, field.TypeString, value)
+	}
+	if _u.mutation.InitiateLoginURICleared() {
+		_spec.ClearField(oauth2client.FieldInitiateLoginURI, field.TypeString)
 	}
 	if value, ok := _u.mutation.ClientCredentialsClaims(); ok {
 		_spec.SetField(oauth2client.FieldClientCredentialsClaims, field.TypeJSON, value)
@@ -653,6 +679,26 @@ func (_u *OAuth2ClientUpdateOne) ClearRefreshTokenLifetime() *OAuth2ClientUpdate
 	return _u
 }
 
+// SetInitiateLoginURI sets the "initiate_login_uri" field.
+func (_u *OAuth2ClientUpdateOne) SetInitiateLoginURI(v string) *OAuth2ClientUpdateOne {
+	_u.mutation.SetInitiateLoginURI(v)
+	return _u
+}
+
+// SetNillableInitiateLoginURI sets the "initiate_login_uri" field if the given value is not nil.
+func (_u *OAuth2ClientUpdateOne) SetNillableInitiateLoginURI(v *string) *OAuth2ClientUpdateOne {
+	if v != nil {
+		_u.SetInitiateLoginURI(*v)
+	}
+	return _u
+}
+
+// ClearInitiateLoginURI clears the value of the "initiate_login_uri" field.
+func (_u *OAuth2ClientUpdateOne) ClearInitiateLoginURI() *OAuth2ClientUpdateOne {
+	_u.mutation.ClearInitiateLoginURI()
+	return _u
+}
+
 // SetClientCredentialsClaims sets the "client_credentials_claims" field.
 func (_u *OAuth2ClientUpdateOne) SetClientCredentialsClaims(v *storage.ClientCredentialsClaims) *OAuth2ClientUpdateOne {
 	_u.mutation.SetClientCredentialsClaims(v)
@@ -836,6 +882,12 @@ func (_u *OAuth2ClientUpdateOne) sqlSave(ctx context.Context) (_node *OAuth2Clie
 	}
 	if _u.mutation.RefreshTokenLifetimeCleared() {
 		_spec.ClearField(oauth2client.FieldRefreshTokenLifetime, field.TypeString)
+	}
+	if value, ok := _u.mutation.InitiateLoginURI(); ok {
+		_spec.SetField(oauth2client.FieldInitiateLoginURI, field.TypeString, value)
+	}
+	if _u.mutation.InitiateLoginURICleared() {
+		_spec.ClearField(oauth2client.FieldInitiateLoginURI, field.TypeString)
 	}
 	if value, ok := _u.mutation.ClientCredentialsClaims(); ok {
 		_spec.SetField(oauth2client.FieldClientCredentialsClaims, field.TypeJSON, value)

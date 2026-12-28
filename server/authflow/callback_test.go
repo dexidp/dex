@@ -3,6 +3,7 @@ package authflow
 import (
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -111,6 +112,30 @@ func TestConnectorCallbackErrorStatus(t *testing.T) {
 
 			require.Equal(t, tc.wantStatus, resp.StatusCode)
 			require.Contains(t, string(body), tc.wantInBody)
+		})
+	}
+}
+
+// The callback page names the parameter the identity provider didn't send back.
+func TestConnectorCallbackMissingState(t *testing.T) {
+	tests := []struct {
+		method     string
+		wantInBody string
+	}{
+		{method: http.MethodGet, wantInBody: "The identity provider didn't return the state parameter."},
+		{method: http.MethodPost, wantInBody: "The identity provider didn't return the RelayState parameter."},
+	}
+
+	httpServer, s := newTestHandler(t, nil)
+	defer httpServer.Close()
+
+	for _, tc := range tests {
+		t.Run(tc.method, func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			s.ServeHTTP(rr, httptest.NewRequest(tc.method, "/callback", nil))
+
+			require.Equal(t, http.StatusBadRequest, rr.Code)
+			require.Contains(t, html.UnescapeString(rr.Body.String()), tc.wantInBody)
 		})
 	}
 }

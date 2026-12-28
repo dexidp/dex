@@ -1,11 +1,22 @@
 package mfa
 
 import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-webauthn/webauthn/protocol/webauthncbor"
+	"github.com/go-webauthn/webauthn/protocol/webauthncose"
 	"github.com/stretchr/testify/require"
 
 	"github.com/dexidp/dex/server/internal"
@@ -215,4 +226,164 @@ func TestBuildWebAuthnUser(t *testing.T) {
 	// Unknown authenticator — no credentials.
 	user3 := buildWebAuthnUser(identity, "unknown")
 	require.Empty(t, user3.WebAuthnCredentials())
+}
+
+// identityChangeStorage changes the identity right before the next update of it,
+// like a concurrent API call would.
+type identityChangeStorage struct {
+	storage.Storage
+	change func(*storage.UserIdentity)
+}
+
+func (s *identityChangeStorage) UpdateUserIdentity(ctx context.Context, userID, connectorID string, updater func(storage.UserIdentity) (storage.UserIdentity, error)) error {
+	if change := s.change; change != nil {
+		s.change = nil
+		err := s.Storage.UpdateUserIdentity(ctx, userID, connectorID, func(old storage.UserIdentity) (storage.UserIdentity, error) {
+			change(&old)
+			return old, nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return s.Storage.UpdateUserIdentity(ctx, userID, connectorID, updater)
+}
+
+// signAssertion answers a login challenge the way a security key does.
+func signAssertion(t *testing.T, key *ecdsa.PrivateKey, credentialID []byte, challenge string) string {
+	t.Helper()
+
+	clientData, err := json.Marshal(map[string]string{
+		"type": "webauthn.get", "challenge": challenge, "origin": "http://localhost",
+	})
+	require.NoError(t, err)
+
+	rpIDHash := sha256.Sum256([]byte("localhost"))
+	// Flags: user present and verified. The sign count is 1.
+	authData := append(rpIDHash[:], 0x05, 0, 0, 0, 1)
+
+	clientDataHash := sha256.Sum256(clientData)
+	digest := sha256.Sum256(append(append([]byte{}, authData...), clientDataHash[:]...))
+	signature, err := ecdsa.SignASN1(rand.Reader, key, digest[:])
+	require.NoError(t, err)
+
+	enc := base64.RawURLEncoding.EncodeToString
+	body, err := json.Marshal(map[string]any{
+		"id": enc(credentialID), "rawId": enc(credentialID), "type": "public-key",
+		"response": map[string]string{
+			"clientDataJSON":    enc(clientData),
+			"authenticatorData": enc(authData),
+			"signature":         enc(signature),
+		},
+	})
+	require.NoError(t, err)
+	return string(body)
+}
+
+func TestWebAuthnLoginCredentialRemovedMeanwhile(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	point, err := key.PublicKey.Bytes()
+	require.NoError(t, err)
+	publicKey, err := webauthncbor.Marshal(webauthncose.EC2PublicKeyData{
+		PublicKeyData: webauthncose.PublicKeyData{
+			KeyType:   int64(webauthncose.EllipticKey),
+			Algorithm: int64(webauthncose.AlgES256),
+		},
+		Curve:  int64(webauthncose.P256),
+		XCoord: point[1:33],
+		YCoord: point[33:],
+	})
+	require.NoError(t, err)
+
+	used := storage.WebAuthnCredential{CredentialID: []byte("used"), PublicKey: publicKey}
+	other := storage.WebAuthnCredential{CredentialID: []byte("other"), PublicKey: publicKey}
+
+	tests := []struct {
+		name          string
+		change        func(*storage.UserIdentity)
+		wantCode      int
+		wantValidated bool
+		wantStored    map[string][]storage.WebAuthnCredential
+	}{
+		{
+			name:          "unchanged",
+			wantCode:      http.StatusOK,
+			wantValidated: true,
+			wantStored: map[string][]storage.WebAuthnCredential{"webauthn-1": {
+				{CredentialID: used.CredentialID, PublicKey: publicKey, SignCount: 1}, other,
+			}},
+		},
+		{
+			name:     "all credentials reset",
+			change:   func(u *storage.UserIdentity) { u.WebAuthnCredentials = nil },
+			wantCode: http.StatusUnauthorized,
+		},
+		{
+			name: "used credential deleted",
+			change: func(u *storage.UserIdentity) {
+				u.WebAuthnCredentials = map[string][]storage.WebAuthnCredential{"webauthn-1": {other}}
+			},
+			wantCode:   http.StatusUnauthorized,
+			wantStored: map[string][]storage.WebAuthnCredential{"webauthn-1": {other}},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			provider, err := NewWebAuthnProvider("Test", "", nil, "", "", "http://localhost", nil)
+			require.NoError(t, err)
+			h, router, store := newTestHandler(t, map[string]Provider{"webauthn-1": provider}, []string{"webauthn-1"})
+
+			ctx := t.Context()
+			require.NoError(t, store.CreateClient(ctx, storage.Client{ID: "example-app", Secret: "secret"}))
+			authReq := storage.AuthRequest{
+				ID:          "test-req",
+				ClientID:    "example-app",
+				Expiry:      time.Now().Add(time.Hour),
+				HMACKey:     randomHMACKey(t),
+				LoggedIn:    true,
+				Claims:      storage.Claims{UserID: "user-1"},
+				ConnectorID: "mock",
+			}
+			require.NoError(t, store.CreateAuthRequest(ctx, authReq))
+			require.NoError(t, store.CreateUserIdentity(ctx, storage.UserIdentity{
+				UserID:              "user-1",
+				ConnectorID:         "mock",
+				WebAuthnCredentials: map[string][]storage.WebAuthnCredential{"webauthn-1": {used, other}},
+			}))
+
+			query := url.Values{}
+			query.Set("req", authReq.ID)
+			query.Set("authenticator", "webauthn-1")
+			query.Set("hmac", internal.SignStep(authReq, internal.Authenticator("webauthn-1")))
+
+			rr := httptest.NewRecorder()
+			router.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/mfa/webauthn/login/begin?"+query.Encode(), nil))
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+			var assertion struct {
+				PublicKey struct {
+					Challenge string `json:"challenge"`
+				} `json:"publicKey"`
+			}
+			require.NoError(t, json.NewDecoder(rr.Body).Decode(&assertion))
+
+			h.Storage = &identityChangeStorage{Storage: store, change: tc.change}
+
+			body := signAssertion(t, key, used.CredentialID, assertion.PublicKey.Challenge)
+			req := httptest.NewRequest(http.MethodPost, "/mfa/webauthn/login/finish?"+query.Encode(), strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			rr = httptest.NewRecorder()
+			router.ServeHTTP(rr, req)
+			require.Equal(t, tc.wantCode, rr.Code, rr.Body.String())
+
+			updated, err := store.GetAuthRequest(ctx, authReq.ID)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantValidated, updated.MFAValidated)
+
+			identity, err := store.GetUserIdentity(ctx, "user-1", "mock")
+			require.NoError(t, err)
+			require.Equal(t, tc.wantStored, identity.WebAuthnCredentials)
+		})
+	}
 }

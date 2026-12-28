@@ -299,6 +299,8 @@ type Client struct {
 
 	RefreshTokenLifetime string `json:"refreshTokenLifetime,omitempty"`
 
+	InitiateLoginURI string `json:"initiateLoginURI,omitempty"`
+
 	ClientCredentialsClaims *storage.ClientCredentialsClaims `json:"clientCredentialsClaims,omitempty"`
 }
 
@@ -333,6 +335,7 @@ func (cli *client) fromStorageClient(c storage.Client) Client {
 		SSOSharedWith:           c.SSOSharedWith,
 		BackchannelLogoutURI:    c.BackchannelLogoutURI,
 		RefreshTokenLifetime:    c.RefreshTokenLifetime,
+		InitiateLoginURI:        c.InitiateLoginURI,
 		ClientCredentialsClaims: c.ClientCredentialsClaims,
 	}
 }
@@ -353,6 +356,7 @@ func toStorageClient(c Client) storage.Client {
 		SSOSharedWith:           c.SSOSharedWith,
 		BackchannelLogoutURI:    c.BackchannelLogoutURI,
 		RefreshTokenLifetime:    c.RefreshTokenLifetime,
+		InitiateLoginURI:        c.InitiateLoginURI,
 		ClientCredentialsClaims: c.ClientCredentialsClaims,
 	}
 }

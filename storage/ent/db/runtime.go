@@ -180,6 +180,10 @@ func init() {
 	oauth2clientDescRefreshTokenLifetime := oauth2clientFields[13].Descriptor()
 	// oauth2client.DefaultRefreshTokenLifetime holds the default value on creation for the refresh_token_lifetime field.
 	oauth2client.DefaultRefreshTokenLifetime = oauth2clientDescRefreshTokenLifetime.Default.(string)
+	// oauth2clientDescInitiateLoginURI is the schema descriptor for initiate_login_uri field.
+	oauth2clientDescInitiateLoginURI := oauth2clientFields[14].Descriptor()
+	// oauth2client.DefaultInitiateLoginURI holds the default value on creation for the initiate_login_uri field.
+	oauth2client.DefaultInitiateLoginURI = oauth2clientDescInitiateLoginURI.Default.(string)
 	// oauth2clientDescID is the schema descriptor for id field.
 	oauth2clientDescID := oauth2clientFields[0].Descriptor()
 	// oauth2client.IDValidator is a validator for the "id" field. It is called by the builders before save.
