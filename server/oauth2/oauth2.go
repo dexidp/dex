@@ -5,8 +5,8 @@ import (
 )
 
 // Error codes returned in OAuth2/OIDC error responses (RFC 6749 §5.2, the OIDC
-// Core spec, RFC 6750 for bearer token use, RFC 7662 for token introspection, and RFC 9396
-// for authorization details).
+// Core spec, RFC 6750 for bearer token use, RFC 7009 for token revocation,
+// RFC 7662 for token introspection, and RFC 9396 for authorization details).
 const (
 	InvalidRequest              = "invalid_request"
 	UnauthorizedClient          = "unauthorized_client"
@@ -17,6 +17,7 @@ const (
 	ServerError                 = "server_error"
 	TemporarilyUnavailable      = "temporarily_unavailable"
 	UnsupportedGrantType        = "unsupported_grant_type"
+	UnsupportedTokenType        = "unsupported_token_type"
 	InvalidGrant                = "invalid_grant"
 	InvalidClient               = "invalid_client"
 	InvalidTarget               = "invalid_target"

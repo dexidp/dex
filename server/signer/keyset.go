@@ -30,6 +30,13 @@ func SupportedSigningAlgs() []string {
 	return algs
 }
 
+// IsSignedJWT reports whether a token parses as a signed JWT using an
+// algorithm Dex supports. It does not verify the signature.
+func IsSignedJWT(token string) bool {
+	_, err := jose.ParseSigned(token, signingAlgs)
+	return err == nil
+}
+
 // KeySet implements the oidc.KeySet interface backed by a Dex Signer,
 // verifying a JWT's signature against the signer's current validation keys.
 type KeySet struct {
