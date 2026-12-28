@@ -2,6 +2,7 @@ package tokens
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -265,12 +266,12 @@ func (rt *RefreshStore) reserve(ctx context.Context, id, token string, strategy 
 			return old, ErrRefreshTokenExpired
 		}
 		if strategy.AllowedToReuse(old.LastUsed) && old.Rotation == nil {
-			if old.Token != token && (old.ObsoleteToken == "" || old.ObsoleteToken != token) {
+			if subtle.ConstantTimeCompare([]byte(old.Token), []byte(token)) != 1 && (old.ObsoleteToken == "" || subtle.ConstantTimeCompare([]byte(old.ObsoleteToken), []byte(token)) != 1) {
 				return old, ErrRefreshTokenInvalid
 			}
 			return old, nil
 		}
-		if old.Token != token {
+		if subtle.ConstantTimeCompare([]byte(old.Token), []byte(token)) != 1 {
 			return old, ErrRefreshTokenInvalid
 		}
 		if op := old.Rotation; op != nil {
@@ -318,7 +319,7 @@ func (rt *RefreshStore) joinAfterConflict(ctx context.Context, attempted storage
 		return storage.RefreshToken{}, false, conflict
 	}
 	if op := current.Rotation; op != nil {
-		if op.ID == attempted.Rotation.ID || current.Token != attempted.Token || !strategy.AllowedToReuse(op.StartedAt) {
+		if op.ID == attempted.Rotation.ID || subtle.ConstantTimeCompare([]byte(current.Token), []byte(attempted.Token)) != 1 || !strategy.AllowedToReuse(op.StartedAt) {
 			return storage.RefreshToken{}, false, conflict
 		}
 		if op.Ready {
