@@ -573,7 +573,8 @@ func (c *conn) UpdateKeys(ctx context.Context, updater func(old storage.Keys) (s
 	ctx, cancel := context.WithTimeout(ctx, defaultStorageTimeout)
 	defer cancel()
 	// UpdateKeys does not retry on conflict: a lost compare-and-swap means
-	// another dex instance already rotated the keys.
+	// another dex instance already rotated the keys. It is also the only update
+	// that creates its key when it does not exist yet.
 	return c.txnUpdateOnce(ctx, keysName, func(currentValue []byte) ([]byte, error) {
 		var current storage.Keys
 		if len(currentValue) > 0 {
@@ -586,7 +587,7 @@ func (c *conn) UpdateKeys(ctx context.Context, updater func(old storage.Keys) (s
 			return nil, err
 		}
 		return json.Marshal(updated)
-	})
+	}, true)
 }
 
 func (c *conn) deleteKey(ctx context.Context, key string) error {
@@ -705,11 +706,16 @@ func retryOnConflict(ctx context.Context, action func() error) error {
 
 func (c *conn) txnUpdate(ctx context.Context, key string, update func(current []byte) ([]byte, error)) error {
 	return retryOnConflict(ctx, func() error {
-		return c.txnUpdateOnce(ctx, key, update)
+		return c.txnUpdateOnce(ctx, key, update, false)
 	})
 }
 
-func (c *conn) txnUpdateOnce(ctx context.Context, key string, update func(current []byte) ([]byte, error)) error {
+// txnUpdateOnce reads the current value of the key, runs the update on it and
+// writes the result back with a compare-and-swap on the key's modification
+// revision. When the key does not exist, storage.ErrNotFound is returned
+// unless createIfMissing is set: running the update on an empty value would
+// create the key again, so an object that was deleted stays deleted.
+func (c *conn) txnUpdateOnce(ctx context.Context, key string, update func(current []byte) ([]byte, error), createIfMissing bool) error {
 	getResp, err := c.db.Get(ctx, key)
 	if err != nil {
 		return err
@@ -719,6 +725,8 @@ func (c *conn) txnUpdateOnce(ctx context.Context, key string, update func(curren
 	if len(getResp.Kvs) > 0 {
 		currentValue = getResp.Kvs[0].Value
 		modRev = getResp.Kvs[0].ModRevision
+	} else if !createIfMissing {
+		return storage.ErrNotFound
 	}
 
 	updatedValue, err := update(currentValue)
