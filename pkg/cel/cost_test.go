@@ -135,3 +135,50 @@ func TestCompileTimeCostRejection(t *testing.T) {
 		})
 	}
 }
+
+// The results of the dex.* functions and of other functions that return a
+// list must have a bounded size estimate. Otherwise any operation whose cost
+// depends on the size of the result makes the expression look unbounded, and
+// it is refused at compile time.
+func TestCompileTimeCostOfFunctionResults(t *testing.T) {
+	vars := append(dexcel.IdentityVariables(), dexcel.RequestVariables()...)
+	compiler, err := dexcel.NewCompiler(vars)
+	require.NoError(t, err)
+
+	tests := map[string]string{
+		"method on emailDomain":           `dex.emailDomain(identity.email).lowerAscii() in ['example.com']`,
+		"method on emailLocalPart":        `dex.emailLocalPart(identity.email).lowerAscii() == 'admin'`,
+		"exists over groupMatches":        `dex.groupMatches(identity.groups, 'team:*').exists(g, g == 'team:a')`,
+		"method on a groupMatches item":   `dex.groupMatches(identity.groups, 'team:*').exists(g, g.lowerAscii() == 'team:a')`,
+		"map over groupMatches":           `dex.groupMatches(identity.groups, 'team:*').map(g, g.lowerAscii()).exists(g, g == 'team:a')`,
+		"in over groupFilter":             `'admin' in dex.groupFilter(identity.groups, ['admin', 'dev'])`,
+		"method on a groupFilter item":    `dex.groupFilter(identity.groups, ['admin', 'dev']).all(g, g.upperAscii() == 'ADMIN')`,
+		"method on a split item":          `identity.email.split('@')[1].lowerAscii() == 'example.com'`,
+		"method on every split item":      `identity.email.split('@').exists(p, p.lowerAscii() == 'example.com')`,
+		"emailDomain of a literal":        `dex.emailDomain('user@example.com').upperAscii() == 'EXAMPLE.COM'`,
+		"emailDomain of a lowered email":  `dex.emailDomain(identity.email.lowerAscii()) in ['example.com']`,
+		"size of groupMatches":            `size(dex.groupMatches(identity.groups, 'team:*')) > 0`,
+		"function results in two clauses": `dex.emailDomain(identity.email).lowerAscii() == 'example.com' && dex.groupMatches(identity.groups, 'team:*').exists(g, g.lowerAscii() == 'team:a')`,
+	}
+
+	for name, expr := range tests {
+		t.Run(name, func(t *testing.T) {
+			prog, err := compiler.CompileBool(expr)
+			require.NoError(t, err)
+
+			est, err := compiler.EstimateCost(prog)
+			require.NoError(t, err)
+			assert.LessOrEqual(t, est.Max, dexcel.DefaultCostBudget)
+		})
+	}
+
+	// A bounded estimate must still add up: nested loops over a function
+	// result exceed a small budget.
+	strict, err := dexcel.NewCompiler(vars, dexcel.WithCostBudget(10_000))
+	require.NoError(t, err)
+
+	_, err = strict.CompileBool(`dex.groupMatches(identity.groups, 'team:*').exists(g1,
+		dex.groupMatches(identity.groups, 'team:*').exists(g2, g1.lowerAscii() == g2.lowerAscii()))`)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "exceeds budget")
+}
