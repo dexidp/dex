@@ -297,6 +297,11 @@ func (g *refresh) refreshWithConnector(ctx context.Context, conn connectors.Conn
 	g.logger.DebugContext(ctx, "connector data before refresh", "user_id", ident.UserID, "connector_data_bytes", len(ident.ConnectorData))
 
 	newIdent, err := refreshConn.Refresh(ctx, tokens.ParseScopes(scopes), ident)
+	if err == nil && newIdent.UserID != ident.UserID {
+		// Another account took the user's place upstream, for example under the same
+		// LDAP DN. OpenID Connect Core section 12.2 requires the same subject.
+		err = fmt.Errorf("user ID changed from %q to %q: %w", ident.UserID, newIdent.UserID, connector.ErrUserRevoked)
+	}
 	if err != nil {
 		if upstreamRejected(err) {
 			g.logger.InfoContext(ctx, "failed to refresh identity", "err", err)
