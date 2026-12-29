@@ -140,35 +140,29 @@ and external policy engines.
 
 #### Authentication Policy (Phase 2)
 
-Operators can define global and per-client authentication policies in the Dex config.
-The design of this phase is in the [access policy DEP][dep-access-policy].
+Operators can define global and per-client authentication policies in the Dex config:
 
 ```yaml
-# Global authentication policy. Each expression evaluates to bool and must be true,
-# otherwise the user gets no tokens. Evaluated in order; the first failed rule
-# decides the message.
+# Global authentication policy — each expression evaluates to bool.
+# If true — the request is denied. Evaluated in order; first match wins.
 authPolicy:
-  - expression: "identity.email.endsWith('@example.com')"
-    message: "Login restricted to example.com domain"
-  - expression: "identity.email_verified"
-    message: "Email must be verified"
+  - expression: "!identity.email.endsWith('@example.com')"
+    message: "'Login restricted to example.com domain'"
+  - expression: "!identity.email_verified"
+    message: "'Email must be verified'"
 
 staticClients:
   - id: admin-app
     name: Admin Application
     secret: ...
     redirectURIs: [...]
-    # Per-client policy, same structure as global
+    # Per-client policy — same structure as global
     authPolicy:
-      - expression: "request.connector_id in ['okta', 'ldap']"
-        message: "This application requires Okta or LDAP login"
-      - expression: "'admin' in identity.groups"
-        message: "Admin group membership required"
-      - expression: "request.scopes.all(s, s in ['openid', 'email', 'profile'])"
-        message: "Unsupported scope requested"
+      - expression: "!(request.connector_id in ['okta', 'ldap'])"
+        message: "'This application requires Okta or LDAP login'"
+      - expression: "!('admin' in identity.groups)"
+        message: "'Admin group membership required'"
 ```
-
-[dep-access-policy]: /docs/enhancements/access-policy-2026-12-29-%235137.md
 
 #### Token Policy (Phase 3)
 
@@ -202,6 +196,10 @@ staticClients:
         - key: "'on_call'"
           value: "true"
           condition: "identity.groups.exists(g, g == 'ops')"
+      # Restrict scopes
+      filter:
+        expression: "request.scopes.all(s, s in ['openid', 'email', 'profile'])"
+        message: "'Unsupported scope requested'"
 ```
 
 #### OIDC Connector Claim Mapping (Phase 4)
@@ -458,16 +456,57 @@ result, _ := cel.EvalBool(ctx, prog, map[string]any{
 
 ### Phase 2: Authentication Policies
 
-This phase is designed in the [access policy DEP][dep-access-policy]. In short:
+**Config Model:**
 
-- `authPolicy` is one list of rules that answers "may this identity get tokens for this client".
-  A rule is a requirement: the expression must be `true`. `message` is plain text.
-- The token issuer enforces the rules for every grant. The browser login evaluates the same
-  rules with the same input right after authentication, to show an error page before the
-  consent screen.
-- Available CEL variables: `identity`, `request` (`client_id`, `connector_id`, `scopes`).
-  `request.redirect_uri` is removed from the `request` variable before its first use.
-- Expressions are compiled once at config load time, so syntax and type errors stop the start.
+```go
+// AuthPolicy is a list of deny expressions evaluated after a user
+// authenticates with a connector. Each expression evaluates to bool.
+// If true — the request is denied. Evaluated in order; first match wins.
+type AuthPolicy []PolicyExpression
+
+// PolicyExpression is a CEL expression with an optional human-readable message.
+type PolicyExpression struct {
+    // Expression is a CEL expression that evaluates to bool.
+    Expression string `json:"expression"`
+    // Message is a CEL expression that evaluates to string (displayed to the user on deny).
+    // If empty, a generic message is shown.
+    Message string `json:"message,omitempty"`
+}
+```
+
+**Evaluation point:** After `connector.CallbackConnector.HandleCallback()` or
+`connector.PasswordConnector.Login()` returns an identity, and before the auth request is
+finalized. Implemented in `server/handlers.go` at `handleConnectorCallback`.
+
+**Available CEL variables:** `identity` (from connector), `request` (client_id, connector_id,
+scopes, redirect_uri).
+
+**Compilation:** All policy expressions are compiled once at config load time (in
+`cmd/dex/serve.go`) and stored in the `Server` struct. This ensures:
+- Syntax/type errors are caught at startup, not at runtime.
+- No compilation overhead per request.
+- Cost estimation can warn operators about expensive expressions at startup.
+
+**Evaluation flow:**
+
+```
+User authenticates via connector
+         │
+         v
+connector.HandleCallback() returns Identity
+         │
+         v
+Evaluate global authPolicy (in order)
+  - For each expression: evaluate → bool
+  - If true → deny with message, HTTP 403
+         │
+         v
+Evaluate per-client authPolicy (in order)
+  - Same logic as global
+         │
+         v
+Continue normal flow (approval screen or redirect)
+```
 
 ### Phase 3: Token Policies
 
@@ -478,6 +517,9 @@ This phase is designed in the [access policy DEP][dep-access-policy]. In short:
 type TokenPolicy struct {
     // Claims adds or overrides claims in the issued ID token.
     Claims []ClaimExpression `json:"claims,omitempty"`
+    // Filter validates the token request. If expression evaluates to false,
+    // the request is denied.
+    Filter *PolicyExpression `json:"filter,omitempty"`
 }
 
 type ClaimExpression struct {
@@ -589,7 +631,7 @@ Connector Authentication
   │ upstream claims → connector.Identity
   │
   v
-Authentication Policies (browser login only, same rules, for the error page)
+Authentication Policies
   │
   │  Global authPolicy
   │  Per-client authPolicy
@@ -597,8 +639,8 @@ Authentication Policies (browser login only, same rules, for the error page)
   v
 Token Issuance
   │
-  │  Global authPolicy       (enforced here for every grant)
-  │  Per-client authPolicy
+  │  Global tokenPolicy.filter
+  │  Per-client tokenPolicy.filter
   │
   │  Global tokenPolicy.claims
   │  Per-client tokenPolicy.claims
@@ -611,10 +653,12 @@ Token Response
 
 | Step | Policy | Scope | Action on match |
 |------|--------|-------|-----------------|
-| 2 | `authPolicy` (global) | Global | Expression → `false` = DENY |
-| 3 | `authPolicy` (per-client) | Per-client | Expression → `false` = DENY |
-| 4 | `tokenPolicy.claims` (global) | Global | Adds/overrides claims (with optional condition) |
-| 5 | `tokenPolicy.claims` (per-client) | Per-client | Adds/overrides claims (overrides global) |
+| 2 | `authPolicy` (global) | Global | Expression → `true` = DENY login |
+| 3 | `authPolicy` (per-client) | Per-client | Expression → `true` = DENY login |
+| 4 | `tokenPolicy.filter` (global) | Global | Expression → `false` = DENY token |
+| 5 | `tokenPolicy.filter` (per-client) | Per-client | Expression → `false` = DENY token |
+| 6 | `tokenPolicy.claims` (global) | Global | Adds/overrides claims (with optional condition) |
+| 7 | `tokenPolicy.claims` (per-client) | Per-client | Adds/overrides claims (overrides global) |
 
 ### Risks and Mitigations
 
@@ -626,7 +670,7 @@ Token Response
 | **Breaking changes in `cel-go`** | Pin to semver minor range. Environment versioning ensures existing expressions continue to work across upgrades. |
 | **Security: CEL expression injection** | CEL expressions are defined by operators in the server config, not by end users. No CEL expression is ever constructed from user input at runtime. |
 | **Config migration** | Old config fields (`ClaimMapping`, `ClaimMutations`) continue to work. CEL expressions are opt-in. If both are specified, CEL takes precedence with a config-time warning. |
-| **Error messages exposing internals** | Policy `message` texts are written by the operator. Default messages are generic. Evaluation errors are logged server-side, not exposed to end users. |
+| **Error messages exposing internals** | CEL deny `message` expressions are controlled by the operator. Default messages are generic. Evaluation errors are logged server-side, not exposed to end users. |
 | **Performance** | Expressions are compiled once at startup. Evaluation is sub-millisecond for typical identity operations. Cost budgets prevent pathological cases. Benchmarks will be included in `pkg/cel` tests. |
 
 ### Alternatives
