@@ -2,6 +2,7 @@ package cel
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/google/cel-go/cel"
 	"github.com/google/cel-go/checker"
@@ -50,10 +51,19 @@ type defaultCostEstimator struct {
 	// unsizedItems holds the IDs of the expressions that read an item of a
 	// list returned by a function. See itemsOfFunctionResults.
 	unsizedItems map[int64]bool
+	// itemMaxLength is the size bound for such an item.
+	itemMaxLength uint64
 }
 
 func newCostEstimator(checked *cel.Ast) *defaultCostEstimator {
-	return &defaultCostEstimator{unsizedItems: itemsOfFunctionResults(checked.NativeRep().Expr())}
+	items, longestLiteral := itemsOfFunctionResults(checked.NativeRep().Expr())
+	// A function returns parts of its input: variables, bounded by the
+	// default, or literals. A literal longer than the default raises the
+	// bound, so that the estimate does not fall below the real size.
+	return &defaultCostEstimator{
+		unsizedItems:  items,
+		itemMaxLength: max(DefaultStringMaxLength, longestLiteral),
+	}
 }
 
 func (e defaultCostEstimator) EstimateSize(element checker.AstNode) *checker.SizeEstimate {
@@ -76,9 +86,9 @@ func (e defaultCostEstimator) EstimateSize(element checker.AstNode) *checker.Siz
 		// or the result of a macro the checker derives the size of the items
 		// itself, and an answer from here would replace it. Only the items of
 		// a list returned by a function (dex.groupMatches, split) have no
-		// size at all, so strings among them get the default bound.
+		// size at all, so strings among them get a bound from here.
 		if e.unsizedItems[element.Expr().ID()] && element.Type().Kind() == types.StringKind {
-			return &checker.SizeEstimate{Min: 0, Max: DefaultStringMaxLength}
+			return &checker.SizeEstimate{Min: 0, Max: e.itemMaxLength}
 		}
 		return nil
 	case "identity", "request", "claims":
@@ -149,15 +159,21 @@ func resultSize(args []checker.AstNode, fallback uint64) *checker.SizeEstimate {
 
 // itemsOfFunctionResults returns the IDs of the expressions that read an item
 // of a list returned by a function: an index into such a list, or a use of
-// the variable of a macro that iterates over it.
-func itemsOfFunctionResults(root ast.Expr) map[int64]bool {
+// the variable of a macro that iterates over it. It also returns the length
+// of the longest string literal in the expression.
+func itemsOfFunctionResults(root ast.Expr) (map[int64]bool, uint64) {
 	found := map[int64]bool{}
+	var longestLiteral uint64
 	// vars maps a macro variable in scope to whether it iterates over a
 	// list returned by a function.
 	var walk func(e ast.Expr, vars map[string]bool)
 	walk = func(e ast.Expr, vars map[string]bool) {
 		switch e.Kind() {
-		case ast.UnspecifiedExprKind, ast.LiteralKind:
+		case ast.UnspecifiedExprKind:
+		case ast.LiteralKind:
+			if str, ok := e.AsLiteral().(types.String); ok {
+				longestLiteral = max(longestLiteral, uint64(len(str)))
+			}
 		case ast.IdentKind:
 			if vars[e.AsIdent()] {
 				found[e.ID()] = true
@@ -166,7 +182,7 @@ func itemsOfFunctionResults(root ast.Expr) map[int64]bool {
 			walk(e.AsSelect().Operand(), vars)
 		case ast.CallKind:
 			call := e.AsCall()
-			if call.FunctionName() == operators.Index && len(call.Args()) == 2 && isFunctionResult(call.Args()[0]) {
+			if call.FunctionName() == operators.Index && len(call.Args()) == 2 && hasFunctionResult(call.Args()[0]) {
 				found[e.ID()] = true
 			}
 			if call.IsMemberFunction() {
@@ -201,7 +217,7 @@ func itemsOfFunctionResults(root ast.Expr) map[int64]bool {
 				inner[comp.IterVar()] = false
 				item = comp.IterVar2()
 			}
-			inner[item] = isFunctionResult(comp.IterRange())
+			inner[item] = hasFunctionResult(comp.IterRange())
 			walk(comp.LoopCondition(), inner)
 			walk(comp.LoopStep(), inner)
 
@@ -209,7 +225,7 @@ func itemsOfFunctionResults(root ast.Expr) map[int64]bool {
 		}
 	}
 	walk(root, map[string]bool{})
-	return found
+	return found, longestLiteral
 }
 
 // withVar returns a copy of vars with one more variable in scope.
@@ -222,12 +238,21 @@ func withVar(vars map[string]bool, name string, unsized bool) map[string]bool {
 	return scope
 }
 
-// isFunctionResult reports whether the expression is a call of a function.
-// Operators are left out: for them the checker tracks the size of the items.
-func isFunctionResult(e ast.Expr) bool {
+// hasFunctionResult reports whether the list comes from a call of a function,
+// directly or through a concatenation or a conditional. With one such operand
+// the checker has no size for the items of the whole list.
+func hasFunctionResult(e ast.Expr) bool {
 	if e.Kind() != ast.CallKind {
 		return false
 	}
-	_, isOperator := operators.FindReverse(e.AsCall().FunctionName())
+	call := e.AsCall()
+	switch call.FunctionName() {
+	case operators.Add:
+		return slices.ContainsFunc(call.Args(), hasFunctionResult)
+	case operators.Conditional:
+		return len(call.Args()) == 3 && (hasFunctionResult(call.Args()[1]) || hasFunctionResult(call.Args()[2]))
+	}
+	// For the other operators the checker tracks the size of the items.
+	_, isOperator := operators.FindReverse(call.FunctionName())
 	return !isOperator
 }

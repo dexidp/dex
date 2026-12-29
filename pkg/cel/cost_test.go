@@ -159,6 +159,10 @@ func TestCompileTimeCostOfFunctionResults(t *testing.T) {
 		"emailDomain of a literal":        `dex.emailDomain('user@example.com').upperAscii() == 'EXAMPLE.COM'`,
 		"emailDomain of a lowered email":  `dex.emailDomain(identity.email.lowerAscii()) in ['example.com']`,
 		"size of groupMatches":            `size(dex.groupMatches(identity.groups, 'team:*')) > 0`,
+		"concatenated groupMatches":       `(dex.groupMatches(identity.groups, 'team:*') + []).exists(g, g.lowerAscii() == 'team:a')`,
+		"concatenated with a literal":     `(['admin'] + dex.groupMatches(identity.groups, 'team:*')).exists(g, g.lowerAscii() == 'team:a')`,
+		"conditional groupMatches":        `(identity.email_verified ? dex.groupMatches(identity.groups, 'team:*') : []).exists(g, g.lowerAscii() == 'team:a')`,
+		"index into a concatenation":      `(identity.email.split('@') + ['x'])[1].lowerAscii() == 'example.com'`,
 		"function results in two clauses": `dex.emailDomain(identity.email).lowerAscii() == 'example.com' && dex.groupMatches(identity.groups, 'team:*').exists(g, g.lowerAscii() == 'team:a')`,
 	}
 
@@ -207,6 +211,16 @@ func TestCompileTimeCostKeepsLiteralItemSizes(t *testing.T) {
 		"long literal item is counted in full": {
 			budget:  uint64(len(long)),
 			expr:    `['` + long + `'].exists(g, g.lowerAscii() == 'x')`,
+			wantErr: true,
+		},
+		"long literal passed through a function is counted in full": {
+			budget:  uint64(len(long)),
+			expr:    `dex.groupMatches(['` + long + `'], '*').exists(g, g.lowerAscii() == 'x')`,
+			wantErr: true,
+		},
+		"long literal split by a function is counted in full": {
+			budget:  uint64(len(long)),
+			expr:    `'` + long + `'.split('@').exists(g, g.lowerAscii() == 'x')`,
 			wantErr: true,
 		},
 		"literal list inside a loop over a function result": {
