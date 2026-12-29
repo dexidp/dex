@@ -740,6 +740,9 @@ type Keys struct {
 	//
 	// For caching purposes, implementations MUST NOT update keys before this time.
 	NextRotation time.Time `json:"nextRotation"`
+
+	// The longest ID token lifetime configured on the instances that use the signing key, in nanoseconds.
+	IDTokensValidFor time.Duration `json:"idTokensValidFor,omitempty"`
 }
 
 func (cli *client) fromStorageKeys(keys storage.Keys) Keys {
@@ -756,6 +759,7 @@ func (cli *client) fromStorageKeys(keys storage.Keys) Keys {
 		SigningKeyPub:    keys.SigningKeyPub,
 		VerificationKeys: keys.VerificationKeys,
 		NextRotation:     keys.NextRotation,
+		IDTokensValidFor: keys.IDTokensValidFor,
 	}
 }
 
@@ -765,6 +769,7 @@ func toStorageKeys(keys Keys) storage.Keys {
 		SigningKeyPub:    keys.SigningKeyPub,
 		VerificationKeys: keys.VerificationKeys,
 		NextRotation:     keys.NextRotation,
+		IDTokensValidFor: keys.IDTokensValidFor,
 	}
 }
 

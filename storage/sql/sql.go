@@ -2,7 +2,9 @@
 package sql
 
 import (
+	"context"
 	"database/sql"
+	"fmt"
 	"log/slog"
 	"math/rand"
 	"regexp"
@@ -215,7 +217,8 @@ var txRetryWaits = []time.Duration{
 
 // execTxWithRetry is ExecTx, run again if the database aborts the transaction
 // because of a concurrent one. fn must be safe to run more than once.
-func (c *conn) execTxWithRetry(fn func(tx *trans) error) error {
+// It stops waiting for the next run when ctx is canceled.
+func (c *conn) execTxWithRetry(ctx context.Context, fn func(tx *trans) error) error {
 	for retry := 0; ; retry++ {
 		err := c.ExecTx(fn)
 		if err == nil || c.flavor.retryable == nil || !c.flavor.retryable(err) || retry == maxTxRetries {
@@ -226,7 +229,11 @@ func (c *conn) execTxWithRetry(fn func(tx *trans) error) error {
 
 		// The jitter keeps transactions that collided from colliding again.
 		wait := txRetryWaits[min(retry, len(txRetryWaits)-1)]
-		time.Sleep(wait + time.Duration(rand.Int63n(int64(wait)+1)))
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%w, last attempt: %w", ctx.Err(), err)
+		case <-time.After(wait + time.Duration(rand.Int63n(int64(wait)+1))):
+		}
 	}
 }
 

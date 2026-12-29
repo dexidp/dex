@@ -220,6 +220,34 @@ func TestStaticClientInitiateLoginURI(t *testing.T) {
 	}
 }
 
+func TestStaticClientURIs(t *testing.T) {
+	for _, testCase := range []struct {
+		name    string
+		client  string
+		wantErr string
+	}{
+		{name: "valid", client: `{"id": "app", "redirectURIs": ["/device/callback", "https://app.example.com/#/callback"]}`},
+		{name: "redirect", client: `{"id": "app", "redirectURIs": ["https://app.example.com/?state=1"]}`, wantErr: "invalid redirect URI"},
+		{name: "post-logout", client: `{"id": "app", "postLogoutRedirectURIs": ["ftp://app.example.com/"]}`, wantErr: "invalid post-logout redirect URI"},
+		{name: "back-channel", client: `{"id": "app", "backchannelLogoutURI": "/logout"}`, wantErr: "invalid back-channel logout URI"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			configuration := Config{
+				Issuer:  "http://127.0.0.1:5556/dex",
+				Storage: Storage{Type: "sqlite3", Config: &sql.SQLite3{File: "examples/dex.db"}},
+				Web:     Web{HTTP: "127.0.0.1:5556"},
+			}
+			require.NoError(t, yaml.Unmarshal([]byte(`{"staticClients": [`+testCase.client+`]}`), &configuration))
+			err := configuration.Validate()
+			if testCase.wantErr != "" {
+				require.ErrorContains(t, err, `client "app": `+testCase.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
 // TestInvalidTLSPreferences: bad cipher suite and curve names must be reported
 // alongside the other config errors instead of hiding them.
 func TestInvalidTLSPreferences(t *testing.T) {

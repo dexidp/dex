@@ -166,6 +166,10 @@ func init() {
 	devicetoken.DefaultCodeChallengeMethod = devicetokenDescCodeChallengeMethod.Default.(string)
 	keysFields := schema.Keys{}.Fields()
 	_ = keysFields
+	// keysDescIDTokensValidFor is the schema descriptor for id_tokens_valid_for field.
+	keysDescIDTokensValidFor := keysFields[5].Descriptor()
+	// keys.DefaultIDTokensValidFor holds the default value on creation for the id_tokens_valid_for field.
+	keys.DefaultIDTokensValidFor = time.Duration(keysDescIDTokensValidFor.Default.(int64))
 	// keysDescID is the schema descriptor for id field.
 	keysDescID := keysFields[0].Descriptor()
 	// keys.IDValidator is a validator for the "id" field. It is called by the builders before save.

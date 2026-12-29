@@ -283,6 +283,9 @@ func (c *googleConnector) Refresh(ctx context.Context, s connector.Scopes, ident
 		RefreshToken: string(identity.ConnectorData),
 		Expiry:       time.Now().Add(-time.Hour),
 	}
+	if err := connector.CheckRefreshable(t); err != nil {
+		return identity, fmt.Errorf("google: %w", err)
+	}
 	token, err := c.oauth2Config.TokenSource(ctx, t).Token()
 	if err != nil {
 		return identity, fmt.Errorf("google: failed to get token: %w", err)
@@ -630,34 +633,121 @@ func createServiceWithMetadataServer(ctx context.Context, adminEmail string, log
 // createDirectoryService sets up super user impersonation and creates an admin client for calling
 // the google admin api. If no serviceAccountFilePath is defined, the application default credential
 // is used. Both the token requests and the Directory API calls go through httpClient.
-func createDirectoryService(httpClient *http.Client, serviceAccountFilePath, email string, logger *slog.Logger) (service *admin.Service, err error) {
+func createDirectoryService(httpClient *http.Client, serviceAccountFilePath, email string, logger *slog.Logger) (*admin.Service, error) {
 	var jsonCredentials []byte
 
 	ctx := context.WithValue(context.Background(), oauth2.HTTPClient, httpClient)
 	if serviceAccountFilePath == "" {
 		logger.Warn("the application default credential is used since the service account file path is not used")
+		var service *admin.Service
+		var err error
 		jsonCredentials, service, err = getCredentialsFromDefault(ctx, email, logger)
 		if err != nil {
-			return
+			return nil, err
 		}
 		if service != nil {
-			return
+			return service, nil
 		}
 	} else {
+		var err error
 		jsonCredentials, err = getCredentialsFromFilePath(serviceAccountFilePath)
 		if err != nil {
-			return
+			return nil, err
 		}
 	}
-	config, err := google.JWTConfigFromJSON(jsonCredentials, admin.AdminDirectoryGroupReadonlyScope)
+	var cred struct {
+		Type                           string `json:"type"`
+		ServiceAccountImpersonationURL string `json:"service_account_impersonation_url"`
+	}
+	if err := json.Unmarshal(jsonCredentials, &cred); err != nil {
+		return nil, fmt.Errorf("unable to parse credentials: %v", err)
+	}
+
+	switch cred.Type {
+	case string(google.ServiceAccount):
+		config, err := google.JWTConfigFromJSON(jsonCredentials, admin.AdminDirectoryGroupReadonlyScope)
+		if err != nil {
+			return nil, fmt.Errorf("unable to parse client secret file to config: %v", err)
+		}
+
+		// Only attempt impersonation when there is a user configured
+		if email != "" {
+			config.Subject = email
+		}
+
+		return admin.NewService(ctx, option.WithHTTPClient(config.Client(ctx)))
+
+	case string(google.ExternalAccount):
+		return createServiceWithExternalAccount(ctx, jsonCredentials, cred.ServiceAccountImpersonationURL, email, logger)
+
+	default:
+		return nil, fmt.Errorf("unsupported credential type %q (expected %q or %q)", cred.Type, google.ServiceAccount, google.ExternalAccount)
+	}
+}
+
+// createServiceWithExternalAccount creates a directory service using Workload Identity Federation
+// (external_account) credentials.
+func createServiceWithExternalAccount(ctx context.Context, jsonCredentials []byte, impersonationURL, email string, logger *slog.Logger) (*admin.Service, error) {
+	if email == "" {
+		logger.Info("using workload identity federation without admin impersonation")
+		creds, err := google.CredentialsFromJSONWithType(ctx, jsonCredentials, google.ExternalAccount, admin.AdminDirectoryGroupReadonlyScope)
+		if err != nil {
+			return nil, fmt.Errorf("unable to parse external account credentials: %v", err)
+		}
+		return admin.NewService(ctx, option.WithHTTPClient(oauth2.NewClient(ctx, creds.TokenSource)))
+	}
+
+	targetPrincipal, err := extractServiceAccountEmail(impersonationURL)
 	if err != nil {
-		return nil, fmt.Errorf("unable to parse client secret file to config: %v", err)
+		return nil, fmt.Errorf("unable to extract service account from credentials: %v", err)
 	}
 
-	// Only attempt impersonation when there is a user configured
-	if email != "" {
-		config.Subject = email
+	logger.Info("using workload identity federation", "targetPrincipal", targetPrincipal)
+
+	// The external_account credential exchanges external cloud credentials for a token
+	// impersonating targetPrincipal, and impersonate.CredentialsTokenSource then calls
+	// IAM Credentials signJwt on targetPrincipal for domain-wide delegation. Because of
+	// this, targetPrincipal needs the Service Account Token Creator role
+	// (roles/iam.serviceAccountTokenCreator) on itself; without it Dex starts normally
+	// and logins that request groups fail with 403.
+	creds, err := google.CredentialsFromJSONWithType(ctx, jsonCredentials, google.ExternalAccount, "https://www.googleapis.com/auth/cloud-platform")
+	if err != nil {
+		return nil, fmt.Errorf("unable to parse external account credentials: %v", err)
 	}
 
-	return admin.NewService(ctx, option.WithHTTPClient(config.Client(ctx)))
+	impConfig := impersonate.CredentialsConfig{
+		TargetPrincipal: targetPrincipal,
+		Scopes:          []string{admin.AdminDirectoryGroupReadonlyScope},
+		Subject:         email,
+	}
+
+	tokenSource, err := impersonate.CredentialsTokenSource(ctx, impConfig, option.WithHTTPClient(oauth2.NewClient(ctx, creds.TokenSource)))
+	if err != nil {
+		return nil, fmt.Errorf("unable to create impersonated token source: %v", err)
+	}
+
+	return admin.NewService(ctx, option.WithHTTPClient(oauth2.NewClient(ctx, tokenSource)))
+}
+
+// extractServiceAccountEmail extracts the service account email from a service account impersonation URL.
+// The URL format is: https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/EMAIL:generateAccessToken
+func extractServiceAccountEmail(impersonationURL string) (string, error) {
+	if impersonationURL == "" {
+		return "", errors.New("service_account_impersonation_url is empty in credentials")
+	}
+
+	u, err := url.Parse(impersonationURL)
+	if err != nil {
+		return "", fmt.Errorf("unable to parse service_account_impersonation_url: %w", err)
+	}
+
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) >= 2 && parts[len(parts)-2] == "serviceAccounts" {
+		sa, _, _ := strings.Cut(parts[len(parts)-1], ":")
+		if sa != "" {
+			return sa, nil
+		}
+	}
+
+	return "", fmt.Errorf("unable to extract service account email from URL: %q", impersonationURL)
 }

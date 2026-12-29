@@ -278,12 +278,21 @@ func (h *Handler) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reque
 	// Update sign count and clone warning for the matched credential. The
 	// CloneWarning flag is persisted even when we reject below so it is visible
 	// to admins (e.g. via ListMFADevices).
+	cloned := false
 	if err := h.Storage.UpdateUserIdentity(ctx, mfa.authReq.Claims.UserID, mfa.authReq.ConnectorID, func(old storage.UserIdentity) (storage.UserIdentity, error) {
 		creds := old.WebAuthnCredentials[mfa.authenticatorID]
 		for i := range creds {
 			if bytes.Equal(creds[i].CredentialID, credential.ID) {
-				creds[i].SignCount = credential.Authenticator.SignCount
-				creds[i].CloneWarning = credential.Authenticator.CloneWarning
+				// Another login may have stored a newer count since FinishLogin
+				// checked it, so check again against the stored value.
+				auth := webauthn.Authenticator{
+					SignCount:    creds[i].SignCount,
+					CloneWarning: credential.Authenticator.CloneWarning,
+				}
+				auth.UpdateCounter(credential.Authenticator.SignCount)
+				creds[i].SignCount = auth.SignCount
+				creds[i].CloneWarning = auth.CloneWarning
+				cloned = auth.CloneWarning
 				return old, nil
 			}
 		}
@@ -302,7 +311,7 @@ func (h *Handler) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reque
 	// go-webauthn sets CloneWarning when the presented signature counter did not
 	// advance past the stored value, which indicates a cloned authenticator (or a
 	// replayed assertion). Reject the assertion instead of completing the MFA step.
-	if credential.Authenticator.CloneWarning {
+	if cloned {
 		h.Logger.ErrorContext(ctx, "webauthn: signature counter regression, possible cloned authenticator — rejecting",
 			"user_id", mfa.authReq.Claims.UserID, "connector_id", mfa.authReq.ConnectorID, "authenticator_id", mfa.authenticatorID)
 		writeJSONError(w, http.StatusUnauthorized, "Authentication failed.")

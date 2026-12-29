@@ -64,7 +64,7 @@ func (c *Config) Open(id string, logger *slog.Logger) (connector.Connector, erro
 		groupHeaderSeparator: groupHeaderSeparator,
 		groups:               c.Groups,
 		logger:               logger.With(slog.Group("connector", "type", "authproxy", "id", id)),
-		pathSuffix:           "/" + id,
+		pathSuffix:           url.PathEscape(id),
 	}, nil
 }
 
@@ -90,7 +90,7 @@ func (m *callback) LoginURL(s connector.Scopes, callbackURL, state string) (stri
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to parse callbackURL %q: %v", callbackURL, err)
 	}
-	u.Path += m.pathSuffix
+	u = u.JoinPath(m.pathSuffix)
 	v := u.Query()
 	v.Set("state", state)
 	u.RawQuery = v.Encode()

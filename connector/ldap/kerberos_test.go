@@ -2,17 +2,28 @@ package ldap
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	ldaplib "github.com/go-ldap/ldap/v3"
 	"github.com/jcmturner/goidentity/v6"
+	"github.com/jcmturner/gokrb5/v8/client"
+	"github.com/jcmturner/gokrb5/v8/config"
 	"github.com/jcmturner/gokrb5/v8/credentials"
+	"github.com/jcmturner/gokrb5/v8/iana/nametype"
+	"github.com/jcmturner/gokrb5/v8/keytab"
+	"github.com/jcmturner/gokrb5/v8/messages"
+	"github.com/jcmturner/gokrb5/v8/spnego"
+	"github.com/jcmturner/gokrb5/v8/types"
 
 	"github.com/dexidp/dex/connector"
 )
@@ -598,5 +609,127 @@ func TestKerberos_mapPrincipal(t *testing.T) {
 		if got != c.want {
 			t.Fatalf("mapPrincipal(%q,%q,%q)=%q; want %q", c.username, c.realm, c.mode, got, c.want)
 		}
+	}
+}
+
+// TestKerberos_ClientRealm sends real Kerberos tokens through the gokrb5
+// middleware.
+func TestKerberos_ClientRealm(t *testing.T) {
+	const (
+		spn     = "HTTP/dex.example.com"
+		realm   = "EXAMPLE.COM"
+		foreign = "OTHER.COM"
+		aes256  = 18
+	)
+	now := time.Now().UTC()
+	kt := keytab.New()
+	if err := kt.AddEntry(spn, realm, "service-password", now, 1, aes256); err != nil {
+		t.Fatal(err)
+	}
+	ktBytes, err := kt.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ktPath := filepath.Join(t.TempDir(), "dex.keytab")
+	if err := os.WriteFile(ktPath, ktBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	krb, err := loadKerberosState(kerberosConfig{KeytabPath: ktPath, SPN: spn}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name               string
+		principal          string
+		ticketRealm        string
+		authenticatorRealm string
+		expectedRealm      string
+		mapping            string
+		rawToken           bool
+		wantUser           string // empty means refused
+	}{
+		{name: "same realm", principal: "jdoe", ticketRealm: realm, authenticatorRealm: realm, expectedRealm: realm, wantUser: "jdoe"},
+		{name: "same realm, raw token", principal: "jdoe", ticketRealm: realm, authenticatorRealm: realm, expectedRealm: realm, rawToken: true, wantUser: "jdoe"},
+		{name: "other realm", principal: "jdoe", ticketRealm: foreign, authenticatorRealm: foreign, expectedRealm: realm},
+		{name: "other realm is allowed without expectedRealm", principal: "jdoe", ticketRealm: foreign, authenticatorRealm: foreign, mapping: "userPrincipalName", wantUser: "jdoe@OTHER.COM"},
+		{name: "authenticator realm differs", principal: "jdoe", ticketRealm: foreign, authenticatorRealm: realm, expectedRealm: realm},
+		{name: "authenticator realm differs, raw token", principal: "jdoe", ticketRealm: foreign, authenticatorRealm: realm, expectedRealm: realm, rawToken: true},
+		{name: "authenticator realm differs, userPrincipalName", principal: "jdoe", ticketRealm: foreign, authenticatorRealm: realm, mapping: "userPrincipalName"},
+		{name: "name with the client realm", principal: "jdoe@example.com", ticketRealm: realm, authenticatorRealm: realm, expectedRealm: realm, wantUser: "jdoe"},
+		{name: "name with another suffix", principal: "jdoe@other.com", ticketRealm: realm, authenticatorRealm: realm, expectedRealm: realm},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cname := types.PrincipalName{NameType: nametype.KRB_NT_PRINCIPAL, NameString: []string{tc.principal}}
+			ticket, sessionKey, err := messages.NewTicket(cname, tc.ticketRealm,
+				types.NewPrincipalName(nametype.KRB_NT_SRV_INST, spn), realm,
+				types.NewKrbFlags(), kt, aes256, 1, now, now, now.Add(time.Hour), now.Add(time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cl := client.NewWithKeytab("", tc.authenticatorRealm, keytab.New(), config.New())
+			cl.Credentials.SetCName(cname)
+
+			var token []byte
+			if tc.rawToken {
+				krb5Token, err := spnego.NewKRB5TokenAPREQ(cl, ticket, sessionKey, nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				token, err = krb5Token.Marshal()
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				init, err := spnego.NewNegTokenInitKRB5(cl, ticket, sessionKey)
+				if err != nil {
+					t.Fatal(err)
+				}
+				token, err = (&spnego.SPNEGOToken{Init: true, NegTokenInit: init}).Marshal()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			lc := &ldapConnector{
+				logger:  slog.New(slog.DiscardHandler),
+				krbConf: kerberosConfig{ExpectedRealm: tc.expectedRealm, UsernameFromPrincipal: tc.mapping},
+				krb:     krb,
+			}
+			lc.UserSearch.IDAttr = "uid"
+			lc.UserSearch.EmailAttr = "mail"
+			lc.UserSearch.NameAttr = "cn"
+			lc.krbLookupUserHook = func(_ context.Context, _ *ldapConnector, username string) (ldaplib.Entry, error) {
+				return *ldaplib.NewEntry("cn=user", map[string][]string{
+					"uid": {username}, "mail": {"user@example.com"}, "cn": {"User"},
+				}), nil
+			}
+
+			r := httptest.NewRequest(http.MethodGet, "/auth/ldap/login", nil)
+			r.Header.Set("Authorization", "Negotiate "+base64.StdEncoding.EncodeToString(token))
+			w := httptest.NewRecorder()
+			ident, handled, err := lc.TrySPNEGO(r.Context(), connector.Scopes{}, w, r)
+			if err != nil {
+				t.Fatalf("unexpected err: %v", err)
+			}
+			if !bool(handled) {
+				t.Fatal("expected the request to be handled")
+			}
+			if tc.wantUser == "" {
+				if ident != nil {
+					t.Fatalf("expected no identity, got %+v", *ident)
+				}
+				if w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") != "Negotiate" {
+					t.Fatalf("expected a 401 Negotiate challenge, got %d %q", w.Code, w.Header().Get("WWW-Authenticate"))
+				}
+				return
+			}
+			if ident == nil {
+				t.Fatalf("expected user %q, got status %d", tc.wantUser, w.Code)
+			}
+			if ident.UserID != tc.wantUser {
+				t.Fatalf("expected user %q, got %q", tc.wantUser, ident.UserID)
+			}
+		})
 	}
 }

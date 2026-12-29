@@ -148,6 +148,12 @@ func (p *conn) Login(ctx context.Context, scopes connector.Scopes, username, pas
 	if err != nil {
 		return identity, false, fmt.Errorf("keystone: error %v", err)
 	}
+	defer resp.Body.Close()
+
+	// Keystone answers 401 if it rejects the username or password.
+	if resp.StatusCode == http.StatusUnauthorized {
+		return identity, false, nil
+	}
 	if resp.StatusCode/100 != 2 {
 		return identity, false, fmt.Errorf("keystone login: error %v", resp.StatusCode)
 	}
@@ -159,7 +165,6 @@ func (p *conn) Login(ctx context.Context, scopes connector.Scopes, username, pas
 	if err != nil {
 		return identity, false, err
 	}
-	defer resp.Body.Close()
 	tokenResp := new(tokenResponse)
 	err = json.Unmarshal(data, &tokenResp)
 	if err != nil {

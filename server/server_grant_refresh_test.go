@@ -23,6 +23,7 @@ import (
 	xoauth2 "golang.org/x/oauth2"
 
 	"github.com/dexidp/dex/connector"
+	"github.com/dexidp/dex/connector/mock"
 	"github.com/dexidp/dex/server/connectors"
 	"github.com/dexidp/dex/server/internal"
 	"github.com/dexidp/dex/server/session"
@@ -66,7 +67,7 @@ func mockRefreshTokenTestStorage(t *testing.T, s storage.Storage, useObsolete bo
 		CreatedAt:     time.Now().UTC().Round(time.Millisecond),
 		LastUsed:      time.Now().UTC().Round(time.Millisecond),
 		Claims: storage.Claims{
-			UserID:        "1",
+			UserID:        "0-385-28089-0",
 			Username:      "jane",
 			Email:         "jane.doe@example.com",
 			EmailVerified: true,
@@ -84,7 +85,7 @@ func mockRefreshTokenTestStorage(t *testing.T, s storage.Storage, useObsolete bo
 	require.NoError(t, err)
 
 	offlineSessions := storage.OfflineSessions{
-		UserID:        "1",
+		UserID:        "0-385-28089-0",
 		ConnID:        "test",
 		Refresh:       map[string]*storage.RefreshTokenRef{"test": {ID: "test", ClientID: "test"}},
 		ConnectorData: nil,
@@ -92,6 +93,45 @@ func mockRefreshTokenTestStorage(t *testing.T, s storage.Storage, useObsolete bo
 
 	err = s.CreateOfflineSessions(ctx, offlineSessions)
 	require.NoError(t, err)
+}
+
+// TestRefreshWithUnavailableConnector checks that a refresh through a connector
+// that exists but fails to open is answered as a temporary failure, and keeps the
+// refresh token, while a deleted connector is still a bad request.
+func TestRefreshWithUnavailableConnector(t *testing.T) {
+	httpServer, s := newTestServer(t, nil)
+	defer httpServer.Close()
+	mockRefreshTokenTestStorage(t, s.storage, false)
+	ctx := t.Context()
+	tokenData, err := internal.Marshal(&internal.RefreshToken{RefreshId: "test", Token: "bar"})
+	require.NoError(t, err)
+
+	oauth2Error := func(rr *httptest.ResponseRecorder) string {
+		var resp struct {
+			Error string `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp), rr.Body.String())
+		return resp.Error
+	}
+
+	// A connector type that cannot be resolved fails to open, as a connector
+	// whose provider is down does.
+	require.NoError(t, s.storage.UpdateConnector(ctx, "test", func(c storage.Connector) (storage.Connector, error) {
+		c.Type = "unknown"
+		c.ResourceVersion = "2"
+		return c, nil
+	}))
+	rr := doRefreshGrant(t, s, tokenData, 0)
+	require.Equal(t, http.StatusServiceUnavailable, rr.Code, rr.Body.String())
+	require.Equal(t, "server_error", oauth2Error(rr))
+	require.Equal(t, "30", rr.Header().Get("Retry-After"))
+	_, err = s.storage.GetRefresh(ctx, "test")
+	require.NoError(t, err, "the refresh token must be kept for a later retry")
+
+	require.NoError(t, s.storage.DeleteConnector(ctx, "test"))
+	rr = doRefreshGrant(t, s, tokenData, 0)
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	require.Equal(t, "invalid_request", oauth2Error(rr))
 }
 
 func TestRefreshTokenExpirationScenarios(t *testing.T) {
@@ -274,13 +314,13 @@ func TestRefreshTokenAuthTime(t *testing.T) {
 			mockRefreshTokenTestStorage(t, s.storage, false)
 
 			if tc.createUserIdentity {
-				// UserIdentity must match the refresh token's Claims.UserID ("1")
+				// UserIdentity must match the refresh token's Claims.UserID
 				// because updateRefreshToken looks it up by that ID.
 				err := s.storage.CreateUserIdentity(t.Context(), storage.UserIdentity{
-					UserID:      "1",
+					UserID:      "0-385-28089-0",
 					ConnectorID: "test",
 					Claims: storage.Claims{
-						UserID:        "1",
+						UserID:        "0-385-28089-0",
 						Username:      "jane",
 						Email:         "jane.doe@example.com",
 						EmailVerified: true,
@@ -453,6 +493,12 @@ func TestRefreshUpstreamRejection(t *testing.T) {
 			wantError:  "invalid_grant",
 		},
 		{
+			name:       "upstream issued no refresh token",
+			err:        fmt.Errorf("oidc: %w", connector.ErrNoRefreshToken),
+			wantStatus: http.StatusBadRequest,
+			wantError:  "invalid_grant",
+		},
+		{
 			name:       "upstream rejects the client",
 			err:        fmt.Errorf("oidc: failed to get refresh token: %w", &xoauth2.RetrieveError{ErrorCode: "invalid_client"}),
 			wantStatus: http.StatusInternalServerError,
@@ -567,10 +613,10 @@ func TestRefreshDisconnectsUpstreamWhenSessionsEnabled(t *testing.T) {
 
 			if tc.createUserIdentity {
 				err := s.storage.CreateUserIdentity(t.Context(), storage.UserIdentity{
-					UserID:      "1",
+					UserID:      "0-385-28089-0",
 					ConnectorID: "test",
 					Claims: storage.Claims{
-						UserID:        "1",
+						UserID:        "0-385-28089-0",
 						Username:      "jane",
 						Email:         "jane.doe@example.com",
 						EmailVerified: true,
@@ -767,7 +813,7 @@ func TestRefreshTokenSID(t *testing.T) {
 			ctx := t.Context()
 			mockRefreshTokenTestStorage(t, s.storage, false)
 
-			require.NoError(t, s.storage.UpdateOfflineSessions(ctx, "1", "test",
+			require.NoError(t, s.storage.UpdateOfflineSessions(ctx, "0-385-28089-0", "test",
 				func(old storage.OfflineSessions) (storage.OfflineSessions, error) {
 					old.Refresh["test"].SessionID = tc.origin
 					return old, nil
@@ -782,15 +828,15 @@ func TestRefreshTokenSID(t *testing.T) {
 			}
 
 			require.NoError(t, s.storage.CreateUserIdentity(ctx, storage.UserIdentity{
-				UserID: "1", ConnectorID: "test",
-				Claims:    storage.Claims{UserID: "1", Username: "jane"},
+				UserID: "0-385-28089-0", ConnectorID: "test",
+				Claims:    storage.Claims{UserID: "0-385-28089-0", Username: "jane"},
 				LastLogin: time.Now(),
 			}))
 
 			if tc.live != "" {
 				require.NoError(t, s.storage.CreateAuthSession(ctx, storage.AuthSession{
 					ID: tc.live, Secret: testSessionSecret(tc.live),
-					UserID: "1", ConnectorID: "test",
+					UserID: "0-385-28089-0", ConnectorID: "test",
 					CreatedAt: time.Now(), LastActivity: time.Now(),
 				}))
 			}
@@ -1151,4 +1197,21 @@ func TestTokenRequestsDoNotReadSigningKeys(t *testing.T) {
 		refreshToken = resp.RefreshToken
 	}
 	assert.Zero(t, keys.reads.Load()-before, "refresh grants read the signing keys")
+}
+
+// A refresh token must not start returning tokens for another user, for example
+// when an LDAP account was replaced under the same DN.
+func TestRefreshRefusesChangedUser(t *testing.T) {
+	httpServer, s := newTestServer(t, nil)
+	defer httpServer.Close()
+	mockRefreshTokenTestStorage(t, s.storage, false)
+	s.connectors.Set("test", connectors.Connector{
+		Connector: &mock.Callback{Identity: connector.Identity{UserID: "another-user", Email: "jane.doe@example.com"}},
+	})
+	token, err := internal.Marshal(&internal.RefreshToken{RefreshId: "test", Token: "bar"})
+	require.NoError(t, err)
+
+	rr := doRefreshGrant(t, s, token, 0)
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "invalid_grant")
 }

@@ -69,6 +69,23 @@ func (e *UpstreamUnavailableError) Unwrap() error {
 // invalid_grant, so the client starts a new login instead of retrying.
 var ErrUserRevoked = errors.New("user was deleted or disabled upstream")
 
+// ErrNoRefreshToken is returned by a RefreshConnector when the user's upstream
+// session cannot be renewed because the upstream never issued a refresh token,
+// for example because the connector does not request the offline_access scope.
+// The refresh grant answers it with invalid_grant, like ErrUserRevoked, because
+// only a new login helps.
+var ErrNoRefreshToken = errors.New("upstream issued no refresh token")
+
+// CheckRefreshable returns ErrNoRefreshToken when the stored upstream token has
+// expired and has no refresh token to renew it with. golang.org/x/oauth2 fails
+// for such a token too, but with an error that callers cannot recognize.
+func CheckRefreshable(tok *oauth2.Token) error {
+	if !tok.Valid() && tok.RefreshToken == "" {
+		return ErrNoRefreshToken
+	}
+	return nil
+}
+
 // OAuth2Error is an error an OAuth2-style provider returned during the
 // callback flow: the RFC 6749 error code with the provider's description.
 // The callback renders it as a 500 unless a more specific type applies.

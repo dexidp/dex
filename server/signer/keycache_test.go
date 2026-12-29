@@ -2,7 +2,9 @@ package signer
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,7 +21,21 @@ import (
 type countingStorage struct {
 	storage.Storage
 
-	reads atomic.Int64
+	reads  atomic.Int64
+	writes atomic.Int64
+	// failWrites is the number of next writes that fail.
+	failWrites atomic.Int64
+}
+
+func (s *countingStorage) UpdateKeys(ctx context.Context, updater func(storage.Keys) (storage.Keys, error)) error {
+	if s.failWrites.Add(-1) >= 0 {
+		return errors.New("conflict")
+	}
+	err := s.Storage.UpdateKeys(ctx, updater)
+	if err == nil {
+		s.writes.Add(1)
+	}
+	return err
 }
 
 func (s *countingStorage) GetKeys(ctx context.Context) (storage.Keys, error) {
@@ -126,4 +142,73 @@ func TestLocalSignerDoesNotCacheMissingKeys(t *testing.T) {
 		require.Error(t, err)
 	}
 	assert.Equal(t, int64(2), s.reads.Load())
+}
+
+// A key created by an instance with a shorter ID token lifetime must not be used
+// before this instance's own lifetime is stored with it.
+func TestKeyCacheRecordsLifetimeOfAdoptedKey(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 11, 26, 18, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	setup := func(t *testing.T) *countingStorage {
+		s := &countingStorage{Storage: memory.New(slog.New(slog.DiscardHandler))}
+		strategy, err := rotationStrategyForAlgorithm(6*time.Hour, time.Hour, jose.ES256)
+		require.NoError(t, err)
+		require.NoError(t, keyRotator{s, strategy, clock, slog.New(slog.DiscardHandler)}.rotate(false))
+		s.writes.Store(0)
+		return s
+	}
+	recorded := func(t *testing.T, s storage.Storage) time.Duration {
+		keys, err := s.GetKeys(ctx)
+		require.NoError(t, err)
+		return keys.IDTokensValidFor
+	}
+
+	t.Run("longer lifetime is stored once", func(t *testing.T) {
+		s := setup(t)
+		c := newKeyCache(s, 24*time.Hour, clock)
+
+		var wg sync.WaitGroup
+		for range 20 {
+			wg.Go(func() {
+				keys, err := c.get(ctx)
+				assert.NoError(t, err)
+				assert.Equal(t, 24*time.Hour, keys.IDTokensValidFor)
+			})
+		}
+		wg.Wait()
+		_, err := c.refresh(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), s.writes.Load())
+		assert.Equal(t, 24*time.Hour, recorded(t, s))
+	})
+
+	t.Run("same or shorter lifetime writes nothing", func(t *testing.T) {
+		s := setup(t)
+		for _, validFor := range []time.Duration{time.Hour, time.Minute} {
+			_, err := newKeyCache(s, validFor, clock).get(ctx)
+			require.NoError(t, err)
+		}
+		assert.Zero(t, s.writes.Load())
+		assert.Equal(t, time.Hour, recorded(t, s))
+	})
+
+	t.Run("conflict with another instance is retried", func(t *testing.T) {
+		s := setup(t)
+		s.failWrites.Store(maxRecordAttempts - 1)
+		_, err := newKeyCache(s, 24*time.Hour, clock).get(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, 24*time.Hour, recorded(t, s))
+	})
+
+	t.Run("key is not used if the lifetime cannot be stored", func(t *testing.T) {
+		s := setup(t)
+		s.failWrites.Store(maxRecordAttempts)
+		c := newKeyCache(s, 24*time.Hour, clock)
+		keys, err := c.get(ctx)
+		require.Error(t, err)
+		assert.Nil(t, keys.SigningKey)
+		assert.Nil(t, c.keys.Load())
+	})
 }

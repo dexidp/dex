@@ -1,6 +1,7 @@
 package google
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -10,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -586,6 +589,15 @@ func TestRefreshUpstreamRejection(t *testing.T) {
 	require.Equal(t, "invalid_grant", retrieveErr.ErrorCode)
 }
 
+// TestRefreshWithoutRefreshToken verifies that a refresh is refused with
+// connector.ErrNoRefreshToken when Google issued no refresh token at login.
+func TestRefreshWithoutRefreshToken(t *testing.T) {
+	conn := &googleConnector{oauth2Config: &oauth2.Config{}, logger: slog.New(slog.DiscardHandler)}
+
+	_, err := conn.Refresh(t.Context(), connector.Scopes{OfflineAccess: true}, connector.Identity{})
+	require.ErrorIs(t, err, connector.ErrNoRefreshToken)
+}
+
 func TestCreateIdentityNotInRequiredGroups(t *testing.T) {
 	ts := testSetup()
 	defer ts.Close()
@@ -651,7 +663,8 @@ func requireTimeout(t *testing.T, call func() error) {
 
 	select {
 	case err := <-errCh:
-		require.ErrorContains(t, err, "Client.Timeout exceeded")
+		// The client doesn't always add "Client.Timeout exceeded" to the message.
+		require.ErrorContains(t, err, "context deadline exceeded")
 	case <-time.After(5 * time.Second):
 		t.Fatal("the request has no timeout")
 	}
@@ -1183,4 +1196,378 @@ func TestMatchHostedDomain(t *testing.T) {
 			assert.Equal(t, tc.want, matchHostedDomain(tc.claim, tc.allowed))
 		})
 	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func jsonResponse(body any) (*http.Response, error) {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(bytes.NewReader(b)),
+	}, nil
+}
+
+func tempExternalAccountCredential(t *testing.T, impersonationURL string) string {
+	t.Helper()
+
+	dir := t.TempDir()
+	subjectTokenPath := filepath.Join(dir, "subject-token")
+	require.NoError(t, os.WriteFile(subjectTokenPath, []byte("fake-subject-token"), 0o600))
+
+	cred := map[string]any{
+		"type":                              "external_account",
+		"audience":                          "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/pool/providers/provider",
+		"subject_token_type":                "urn:ietf:params:oauth:token-type:jwt",
+		"service_account_impersonation_url": impersonationURL,
+		"token_url":                         "https://sts.googleapis.com/v1/token",
+		"credential_source": map[string]any{
+			"file": subjectTokenPath,
+		},
+	}
+	b, err := json.Marshal(cred)
+	require.NoError(t, err)
+
+	credPath := filepath.Join(dir, "external-account.json")
+	require.NoError(t, os.WriteFile(credPath, b, 0o600))
+	return credPath
+}
+
+func TestExtractServiceAccountEmail(t *testing.T) {
+	cases := []struct {
+		name        string
+		url         string
+		expected    string
+		expectedErr string
+	}{
+		{
+			name:     "valid URL",
+			url:      "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/sa@my-project.iam.gserviceaccount.com:generateAccessToken",
+			expected: "sa@my-project.iam.gserviceaccount.com",
+		},
+		{
+			name:        "empty URL",
+			url:         "",
+			expectedErr: "service_account_impersonation_url is empty",
+		},
+		{
+			name:        "URL without serviceAccounts segment",
+			url:         "https://iamcredentials.googleapis.com/v1/projects/-/something/else",
+			expectedErr: "unable to extract service account email",
+		},
+		{
+			name:     "URL without generateAccessToken suffix",
+			url:      "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/sa@proj.iam.gserviceaccount.com",
+			expected: "sa@proj.iam.gserviceaccount.com",
+		},
+		{
+			name:     "URL with percent-encoded email",
+			url:      "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/sa%40my-project.iam.gserviceaccount.com:generateAccessToken",
+			expected: "sa@my-project.iam.gserviceaccount.com",
+		},
+		{
+			name:     "URL with query string",
+			url:      "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/sa@proj.iam.gserviceaccount.com?alt=json",
+			expected: "sa@proj.iam.gserviceaccount.com",
+		},
+		{
+			name:        "URL with trailing path segment",
+			url:         "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/sa@proj.iam.gserviceaccount.com/extra",
+			expectedErr: "unable to extract service account email",
+		},
+		{
+			name:        "URL with empty service account before colon",
+			url:         "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/:generateAccessToken",
+			expectedErr: "unable to extract service account email",
+		},
+		{
+			name:        "URL with trailing slash after serviceAccounts",
+			url:         "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/",
+			expectedErr: "unable to extract service account email",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			email, err := extractServiceAccountEmail(tc.url)
+			if tc.expectedErr != "" {
+				assert.ErrorContains(t, err, tc.expectedErr)
+			} else {
+				assert.NoError(t, err)
+				assert.Equal(t, tc.expected, email)
+			}
+		})
+	}
+}
+
+func TestOpenWithExternalAccount(t *testing.T) {
+	ts := testSetup()
+	defer ts.Close()
+
+	impersonationURL := "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/sa@my-project.iam.gserviceaccount.com:generateAccessToken"
+	credPath := tempExternalAccountCredential(t, impersonationURL)
+
+	t.Run("via ADC", func(t *testing.T) {
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", credPath)
+		conn, err := newConnector(&Config{
+			ClientID:           "testClient",
+			ClientSecret:       "testSecret",
+			RedirectURI:        ts.URL + "/callback",
+			Scopes:             []string{"openid", "groups"},
+			DomainToAdminEmail: map[string]string{"*": "admin@example.com"},
+		})
+		require.NoError(t, err)
+		require.NotNil(t, conn)
+		defer conn.Close()
+	})
+
+	t.Run("via serviceAccountFilePath", func(t *testing.T) {
+		conn, err := newConnector(&Config{
+			ClientID:               "testClient",
+			ClientSecret:           "testSecret",
+			RedirectURI:            ts.URL + "/callback",
+			Scopes:                 []string{"openid", "groups"},
+			DomainToAdminEmail:     map[string]string{"*": "admin@example.com"},
+			ServiceAccountFilePath: credPath,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, conn)
+		defer conn.Close()
+	})
+}
+
+func TestCreateDirectoryServiceUnsupportedCredentialType(t *testing.T) {
+	cases := []struct {
+		name     string
+		credType string
+	}{
+		{name: "authorized_user", credType: "authorized_user"},
+		{name: "unknown type", credType: "impersonated_service_account"},
+		{name: "empty type", credType: ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b, err := json.Marshal(map[string]string{"type": tc.credType})
+			require.NoError(t, err)
+
+			path := filepath.Join(t.TempDir(), "cred.json")
+			require.NoError(t, os.WriteFile(path, b, 0o600))
+
+			_, err = createDirectoryService(http.DefaultClient, path, "admin@example.com", slog.New(slog.DiscardHandler))
+			require.ErrorContains(t, err, fmt.Sprintf("unsupported credential type %q", tc.credType))
+		})
+	}
+}
+
+func TestExternalAccountGetGroups(t *testing.T) {
+	const (
+		saEmail          = "sa@my-project.iam.gserviceaccount.com"
+		impersonationURL = "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/" + saEmail + ":generateAccessToken"
+		adminEmail       = "admin@dexidp.com"
+	)
+
+	t.Run("with admin impersonation", func(t *testing.T) {
+		credPath := tempExternalAccountCredential(t, impersonationURL)
+
+		var signJWTClaims struct {
+			Iss   string `json:"iss"`
+			Sub   string `json:"sub"`
+			Scope string `json:"scope"`
+			Aud   string `json:"aud"`
+		}
+		var signJWTCalled bool
+		var generateAccessTokenScopes []string
+
+		client := &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				switch {
+				case r.URL.Host == "sts.googleapis.com" && r.URL.Path == "/v1/token":
+					return jsonResponse(map[string]any{
+						"access_token": "sts-access-token",
+						"token_type":   "Bearer",
+						"expires_in":   3600,
+					})
+
+				case r.URL.Host == "iamcredentials.googleapis.com" &&
+					r.URL.Path == "/v1/projects/-/serviceAccounts/"+saEmail+":generateAccessToken":
+					assert.Equal(t, "Bearer sts-access-token", r.Header.Get("Authorization"))
+					var body struct {
+						Scope []string `json:"scope"`
+					}
+					require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+					generateAccessTokenScopes = body.Scope
+					return jsonResponse(map[string]any{
+						"accessToken": "sa-access-token",
+						"expireTime":  time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+					})
+
+				case r.URL.Host == "iamcredentials.googleapis.com" &&
+					r.URL.Path == "/v1/projects/-/serviceAccounts/"+saEmail+":signJwt":
+					assert.Equal(t, "Bearer sa-access-token", r.Header.Get("Authorization"))
+					var body struct {
+						Payload string `json:"payload"`
+					}
+					require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+					require.NoError(t, json.Unmarshal([]byte(body.Payload), &signJWTClaims))
+					signJWTCalled = true
+					return jsonResponse(map[string]any{
+						"keyId":     "test-key-id",
+						"signedJwt": "fake-signed-jwt",
+					})
+
+				case r.URL.Host == "oauth2.googleapis.com" && r.URL.Path == "/token":
+					require.NoError(t, r.ParseForm())
+					assert.Equal(t, "fake-signed-jwt", r.PostForm.Get("assertion"))
+					return jsonResponse(map[string]any{
+						"access_token": "dwd-access-token",
+						"token_type":   "Bearer",
+						"expires_in":   3600,
+					})
+
+				case r.URL.Host == "admin.googleapis.com" && r.URL.Path == "/admin/directory/v1/groups":
+					assert.Equal(t, "Bearer dwd-access-token", r.Header.Get("Authorization"))
+					userKey := r.URL.Query().Get("userKey")
+					return jsonResponse(admin.Groups{Groups: testGroups[userKey]})
+
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.String())
+					return nil, fmt.Errorf("unexpected request: %s", r.URL.String())
+				}
+			}),
+		}
+
+		logger := slog.New(slog.DiscardHandler)
+		srv, err := createDirectoryService(client, credPath, adminEmail, logger)
+		require.NoError(t, err)
+
+		conn := &googleConnector{
+			adminSrv:           map[string]*admin.Service{wildcardDomainToAdminEmail: srv},
+			domainToAdminEmail: map[string]string{wildcardDomainToAdminEmail: adminEmail},
+			logger:             logger,
+		}
+
+		groups, err := conn.getGroups("user_2@dexidp.com", false, make(map[string]struct{}))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"groups_1@dexidp.com"}, groups)
+		assert.Equal(t, []string{"https://www.googleapis.com/auth/cloud-platform"}, generateAccessTokenScopes)
+		require.True(t, signJWTCalled, "expected IAM signJwt to be called")
+		assert.Equal(t, adminEmail, signJWTClaims.Sub)
+		assert.Equal(t, saEmail, signJWTClaims.Iss)
+		assert.Equal(t, admin.AdminDirectoryGroupReadonlyScope, signJWTClaims.Scope)
+		assert.Equal(t, "https://oauth2.googleapis.com/token", signJWTClaims.Aud)
+	})
+
+	t.Run("without admin impersonation", func(t *testing.T) {
+		credPath := tempExternalAccountCredential(t, impersonationURL)
+
+		var generateAccessTokenScopes []string
+
+		client := &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				switch {
+				case r.URL.Host == "sts.googleapis.com" && r.URL.Path == "/v1/token":
+					return jsonResponse(map[string]any{
+						"access_token": "sts-access-token",
+						"token_type":   "Bearer",
+						"expires_in":   3600,
+					})
+
+				case r.URL.Host == "iamcredentials.googleapis.com" &&
+					r.URL.Path == "/v1/projects/-/serviceAccounts/"+saEmail+":generateAccessToken":
+					assert.Equal(t, "Bearer sts-access-token", r.Header.Get("Authorization"))
+					var body struct {
+						Scope []string `json:"scope"`
+					}
+					require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+					generateAccessTokenScopes = body.Scope
+					return jsonResponse(map[string]any{
+						"accessToken": "direct-sa-token",
+						"expireTime":  time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+					})
+
+				case r.URL.Host == "admin.googleapis.com" && r.URL.Path == "/admin/directory/v1/groups":
+					assert.Equal(t, "Bearer direct-sa-token", r.Header.Get("Authorization"))
+					assert.Equal(t, "dexidp.com", r.URL.Query().Get("domain"))
+					userKey := r.URL.Query().Get("userKey")
+					return jsonResponse(admin.Groups{Groups: testGroups[userKey]})
+
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.String())
+					return nil, fmt.Errorf("unexpected request: %s", r.URL.String())
+				}
+			}),
+		}
+
+		logger := slog.New(slog.DiscardHandler)
+		srv, err := createDirectoryService(client, credPath, "", logger)
+		require.NoError(t, err)
+
+		conn := &googleConnector{
+			adminSrv:           map[string]*admin.Service{wildcardDomainToAdminEmail: srv},
+			domainToAdminEmail: map[string]string{wildcardDomainToAdminEmail: ""},
+			logger:             logger,
+		}
+
+		groups, err := conn.getGroups("user_2@dexidp.com", false, make(map[string]struct{}))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"groups_1@dexidp.com"}, groups)
+		assert.Equal(t, []string{admin.AdminDirectoryGroupReadonlyScope}, generateAccessTokenScopes)
+	})
+}
+
+func TestSilentDirectoryAPIExternalAccount(t *testing.T) {
+	const (
+		saEmail          = "sa@my-project.iam.gserviceaccount.com"
+		impersonationURL = "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/" + saEmail + ":generateAccessToken"
+	)
+
+	credPath := tempExternalAccountCredential(t, impersonationURL)
+	var signJWTCalled atomic.Bool
+	client := &http.Client{
+		Timeout: 100 * time.Millisecond,
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch {
+			case r.URL.Host == "sts.googleapis.com" && r.URL.Path == "/v1/token":
+				return jsonResponse(map[string]any{
+					"access_token": "sts-access-token",
+					"token_type":   "Bearer",
+					"expires_in":   3600,
+				})
+
+			case r.URL.Host == "iamcredentials.googleapis.com" &&
+				r.URL.Path == "/v1/projects/-/serviceAccounts/"+saEmail+":generateAccessToken":
+				return jsonResponse(map[string]any{
+					"accessToken": "sa-access-token",
+					"expireTime":  time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+				})
+
+			case r.URL.Host == "iamcredentials.googleapis.com" &&
+				r.URL.Path == "/v1/projects/-/serviceAccounts/"+saEmail+":signJwt":
+				signJWTCalled.Store(true)
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+
+			default:
+				return nil, fmt.Errorf("unexpected request: %s", r.URL.String())
+			}
+		}),
+	}
+
+	srv, err := createDirectoryService(client, credPath, "admin@example.com", slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+
+	requireTimeout(t, func() error {
+		_, err := srv.Groups.List().UserKey("user@example.com").Do()
+		return err
+	})
+	require.True(t, signJWTCalled.Load(), "expected IAM signJwt to be called")
 }

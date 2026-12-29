@@ -3,6 +3,7 @@ package tokens
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -116,7 +117,7 @@ func TestRefreshStoreRevoke(t *testing.T) {
 
 	// RevokeClients is scoped to the named clients and leaves the rest of the user's
 	// tokens alone.
-	rt.RevokeClients(ctx, "u1", "mock", []string{"c1", "unknown"})
+	rt.RevokeClients(ctx, "u1", "mock", "", []string{"c1", "unknown"})
 
 	_, err := store.GetRefresh(ctx, "r1")
 	require.ErrorIs(t, err, storage.ErrNotFound)
@@ -139,6 +140,45 @@ func TestRefreshStoreRevoke(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, sess.Refresh)
 	require.Equal(t, []byte("cd"), sess.ConnectorData)
+}
+
+// A client's token is deleted only with the session it was issued under. A token
+// without a session goes with any of them.
+func TestRefreshStoreRevokeClientsSession(t *testing.T) {
+	tests := []struct {
+		name         string
+		tokenSession string
+		wantRevoked  bool
+	}{
+		{name: "same session", tokenSession: "laptop", wantRevoked: true},
+		{name: "another session", tokenSession: "phone", wantRevoked: false},
+		{name: "no session", tokenSession: "", wantRevoked: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			rt, store := newTestStore(t)
+			auth := testAuthorization()
+			auth.SessionID = tc.tokenSession
+			raw, err := rt.Create(ctx, auth)
+			require.NoError(t, err)
+			var token internal.RefreshToken
+			require.NoError(t, internal.Unmarshal(raw, &token))
+
+			rt.RevokeClients(ctx, "u1", "mock", "laptop", []string{"client-1"})
+
+			_, err = store.GetRefresh(ctx, token.RefreshId)
+			session, sessionErr := store.GetOfflineSessions(ctx, "u1", "mock")
+			require.NoError(t, sessionErr)
+			if tc.wantRevoked {
+				require.ErrorIs(t, err, storage.ErrNotFound)
+				require.Empty(t, session.Refresh)
+				return
+			}
+			require.NoError(t, err)
+			require.Contains(t, session.Refresh, "client-1")
+		})
+	}
 }
 
 // seedRefreshToken stores a refresh token and its offline session with the
@@ -651,7 +691,7 @@ func TestRefreshStoreUpdateOfflineSessionAfterRevoke(t *testing.T) {
 	}))
 
 	// The token is revoked after the caller loaded it, e.g. while a rotation is in flight.
-	rt.RevokeClients(ctx, "u1", "mock", []string{"client-1"})
+	rt.RevokeClients(ctx, "u1", "mock", "", []string{"client-1"})
 
 	var err error
 	require.NotPanics(t, func() {
@@ -770,4 +810,98 @@ func TestRefreshStoreCreateConcurrent(t *testing.T) {
 	session, err := store.GetOfflineSessions(ctx, "user", "conn")
 	require.NoError(t, err)
 	require.Equal(t, refreshTokens[0].ID, session.Refresh["client"].ID)
+}
+
+// canceledRequestStorage cancels the request during one storage call. Like an
+// HTTP client, it applies the write but reports the cancellation of its context.
+type canceledRequestStorage struct {
+	storage.Storage
+	cancel context.CancelFunc
+	during string
+}
+
+func (s *canceledRequestStorage) call(ctx context.Context, name string, write func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := write(); err != nil {
+		return err
+	}
+	if s.during == name {
+		s.cancel()
+	}
+	return ctx.Err()
+}
+
+func (s *canceledRequestStorage) CreateRefresh(ctx context.Context, r storage.RefreshToken) error {
+	return s.call(ctx, "CreateRefresh", func() error { return s.Storage.CreateRefresh(ctx, r) })
+}
+
+func (s *canceledRequestStorage) CreateOfflineSessions(ctx context.Context, o storage.OfflineSessions) error {
+	return s.call(ctx, "CreateOfflineSessions", func() error { return s.Storage.CreateOfflineSessions(ctx, o) })
+}
+
+func (s *canceledRequestStorage) UpdateOfflineSessions(ctx context.Context, userID, connID string, updater func(storage.OfflineSessions) (storage.OfflineSessions, error)) error {
+	return s.call(ctx, "UpdateOfflineSessions", func() error { return s.Storage.UpdateOfflineSessions(ctx, userID, connID, updater) })
+}
+
+func (s *canceledRequestStorage) DeleteRefresh(ctx context.Context, id string) error {
+	return s.call(ctx, "DeleteRefresh", func() error { return s.Storage.DeleteRefresh(ctx, id) })
+}
+
+func TestRefreshStoreCreateWhenCanceled(t *testing.T) {
+	for _, tc := range []struct {
+		during   string
+		existing bool // the user already has a token for the client
+	}{
+		{during: "CreateRefresh"},
+		{during: "CreateOfflineSessions"},
+		{during: "CreateRefresh", existing: true},
+		{during: "UpdateOfflineSessions", existing: true},
+		{during: "DeleteRefresh", existing: true},
+	} {
+		t.Run(fmt.Sprintf("%s existing=%t", tc.during, tc.existing), func(t *testing.T) {
+			rt, store := newTestStore(t)
+			if tc.existing {
+				_, err := rt.Create(t.Context(), testAuthorization())
+				require.NoError(t, err)
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			rt.storage = &canceledRequestStorage{Storage: store, cancel: cancel, during: tc.during}
+			raw, err := rt.Create(ctx, testAuthorization())
+			require.NoError(t, err)
+			require.Error(t, ctx.Err())
+			var token internal.RefreshToken
+			require.NoError(t, internal.Unmarshal(raw, &token))
+
+			refreshTokens, err := store.ListRefreshTokens(t.Context())
+			require.NoError(t, err)
+			require.Len(t, refreshTokens, 1)
+			require.Equal(t, token.RefreshId, refreshTokens[0].ID)
+			session, err := store.GetOfflineSessions(t.Context(), "u1", "mock")
+			require.NoError(t, err)
+			require.Equal(t, token.RefreshId, session.Refresh["client-1"].ID)
+
+			_, err = rt.Create(ctx, testAuthorization())
+			require.ErrorIs(t, err, context.Canceled, "nothing is written for a request that is already canceled")
+		})
+	}
+}
+
+func TestRefreshStoreRevokeWhenCanceled(t *testing.T) {
+	rt, store := newTestStore(t)
+	_, err := rt.Create(t.Context(), testAuthorization())
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	rt.storage = &canceledRequestStorage{Storage: store, cancel: cancel, during: "UpdateOfflineSessions"}
+	rt.RevokeAll(ctx, "u1", "mock")
+	require.Error(t, ctx.Err())
+
+	refreshTokens, err := store.ListRefreshTokens(t.Context())
+	require.NoError(t, err)
+	require.Empty(t, refreshTokens)
 }

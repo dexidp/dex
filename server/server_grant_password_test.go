@@ -2,7 +2,9 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -17,7 +19,31 @@ import (
 
 	"github.com/dexidp/dex/server/connectors"
 	"github.com/dexidp/dex/storage"
+	"github.com/dexidp/dex/storage/memory"
 )
+
+type failingConnectorStorage struct{ storage.Storage }
+
+func (failingConnectorStorage) GetConnector(context.Context, string) (storage.Connector, error) {
+	return storage.Connector{}, errors.New("storage unavailable")
+}
+
+func TestPasswordGrantConnectorStorageFailure(t *testing.T) {
+	httpServer, s := newTestServer(t, func(c *Config) {
+		c.PasswordConnector = "test"
+		c.Storage = failingConnectorStorage{Storage: memory.New(newLogger(t))}
+	})
+	defer httpServer.Close()
+	mockConnectorDataTestStorage(t, s.storage)
+
+	req := httptest.NewRequest(http.MethodPost, "/token", bytes.NewBufferString("grant_type=password&scope=openid"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.SetBasicAuth("test", "barfoo")
+	rr := httptest.NewRecorder()
+	s.ServeHTTP(rr, req)
+	require.Equal(t, http.StatusInternalServerError, rr.Code)
+	require.JSONEq(t, `{"error":"server_error"}`, rr.Body.String())
+}
 
 func TestHandlePassword(t *testing.T) {
 	ctx := t.Context()

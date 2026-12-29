@@ -148,7 +148,7 @@ func (c Config) Validate() error {
 		if err := storage.ValidateGrantTypes(client.GrantTypes); err != nil {
 			return fmt.Errorf("staticClients: client %q: %w", client.ID, err)
 		}
-		if err := storage.ValidateInitiateLoginURI(client.InitiateLoginURI); err != nil {
+		if err := client.ValidateURIs(); err != nil {
 			return fmt.Errorf("staticClients: client %q: %w", client.ID, err)
 		}
 		if err := storage.ValidateDefaultScopes(client.DefaultScopes); err != nil {

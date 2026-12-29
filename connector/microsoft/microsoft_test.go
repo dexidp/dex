@@ -401,6 +401,25 @@ func TestRefreshUpstreamRejection(t *testing.T) {
 	}
 }
 
+// TestRefreshWithoutRefreshToken verifies that a refresh is refused with
+// connector.ErrNoRefreshToken when the stored access token has expired and Microsoft
+// issued no refresh token.
+func TestRefreshWithoutRefreshToken(t *testing.T) {
+	c := microsoftConnector{}
+	connData, err := json.Marshal(connectorData{
+		AccessToken: "access-token",
+		Expiry:      time.Now().Add(-time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = c.Refresh(t.Context(), connector.Scopes{OfflineAccess: true}, connector.Identity{ConnectorData: connData})
+	if !errors.Is(err, connector.ErrNoRefreshToken) {
+		t.Fatalf("expected connector.ErrNoRefreshToken, got %v", err)
+	}
+}
+
 func TestHandleCallbackWithEmailToLowercase(t *testing.T) {
 	s := newTestServer(map[string]testResponse{
 		"/v1.0/me?$select=id,displayName,userPrincipalName,mailNickname,onPremisesSamAccountName": {
@@ -460,4 +479,69 @@ func TestRefreshWithEmailToLowercase(t *testing.T) {
 	expectEquals(t, identity.Email, "jane.doe@example.com")
 	expectEquals(t, identity.EmailVerified, true)
 	expectEquals(t, len(identity.Groups), 0)
+}
+
+// The provider's error response on the callback redirect maps to the typed
+// error the server renders with a matching status.
+func TestHandleCallbackErrorParam(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		query  string
+		target any
+	}{
+		{"access denied", "error=access_denied&error_description=the+user+denied+access", new(*connector.AccessDeniedError)},
+		{"provider server error", "error=server_error", new(*connector.UpstreamUnavailableError)},
+		{"provider temporarily unavailable", "error=temporarily_unavailable", new(*connector.UpstreamUnavailableError)},
+		{"other error code", "error=invalid_request", new(*connector.OAuth2Error)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest("GET", "/?"+tc.query, nil)
+			expectNil(t, err)
+
+			c := microsoftConnector{}
+			_, err = c.HandleCallback(connector.Scopes{}, nil, req)
+			if err == nil {
+				t.Fatal("expected HandleCallback to fail")
+			}
+			if !errors.As(err, tc.target) {
+				t.Fatalf("expected error matching %T, got %T: %v", tc.target, err, err)
+			}
+		})
+	}
+}
+
+// A failed code exchange keeps its upstream error classified: a rejected
+// authorization code is an InvalidGrantError and a provider outage is an
+// UpstreamUnavailableError.
+func TestHandleCallbackExchangeErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		statusCode int
+		body       interface{}
+		target     any
+	}{
+		{"invalid grant", http.StatusBadRequest, map[string]string{"error": "invalid_grant"}, new(*connector.InvalidGrantError)},
+		{"provider 5xx", http.StatusBadGateway, nil, new(*connector.UpstreamUnavailableError)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.statusCode)
+				json.NewEncoder(w).Encode(tc.body)
+			}))
+			defer s.Close()
+
+			req, err := http.NewRequest("GET", "/?code=some-code", nil)
+			expectNil(t, err)
+
+			c := microsoftConnector{apiURL: s.URL, tenant: "test-tenant"}
+			_, err = c.HandleCallback(connector.Scopes{}, nil, req)
+			if err == nil {
+				t.Fatal("expected HandleCallback to fail")
+			}
+			if !errors.As(err, tc.target) {
+				t.Fatalf("expected error matching %T, got %T: %v", tc.target, err, err)
+			}
+		})
+	}
 }

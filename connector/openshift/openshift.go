@@ -210,6 +210,9 @@ func (c *openshiftConnector) Refresh(ctx context.Context, s connector.Scopes,
 	if err != nil {
 		return connector.Identity{}, fmt.Errorf("parsing token: %w", err)
 	}
+	if err := connector.CheckRefreshable(&token); err != nil {
+		return connector.Identity{}, fmt.Errorf("openshift: %w", err)
+	}
 	if c.httpClient != nil {
 		ctx = context.WithValue(ctx, oauth2.HTTPClient, c.httpClient)
 	}

@@ -27,7 +27,10 @@ import (
 // special case.
 func ParseRealIP(header string, trusted []netip.Prefix) func(*http.Request) (string, error) {
 	isTrusted := func(ip netip.Addr) bool {
-		return slices.ContainsFunc(trusted, func(n netip.Prefix) bool { return n.Contains(ip) })
+		unmapped := ip.Unmap()
+		return slices.ContainsFunc(trusted, func(n netip.Prefix) bool {
+			return n.Contains(ip) || n.Contains(unmapped)
+		})
 	}
 
 	return func(r *http.Request) (string, error) {
@@ -45,16 +48,20 @@ func ParseRealIP(header string, trusted []netip.Prefix) func(*http.Request) (str
 			return remoteAddr, nil
 		}
 
-		hops := strings.Split(r.Header.Get(header), ",")
-		for _, hop := range slices.Backward(hops) {
-			ip, err := netip.ParseAddr(strings.TrimSpace(hop))
-			if err != nil {
-				// A malformed hop breaks the chain: nothing to its left can be
-				// attributed to a trusted proxy, so stop and fall back.
-				break
-			}
-			if !isTrusted(ip) {
-				return ip.String(), nil
+		// A header may be repeated across multiple field lines (RFC 9110 §5.3),
+		// ordered oldest-to-newest like comma-separated hops on a single line.
+	hops:
+		for _, line := range slices.Backward(r.Header.Values(header)) {
+			for _, hop := range slices.Backward(strings.Split(line, ",")) {
+				ip, err := netip.ParseAddr(strings.TrimSpace(hop))
+				if err != nil {
+					// A malformed hop breaks the chain: nothing to its left can be
+					// attributed to a trusted proxy, so stop and fall back.
+					break hops
+				}
+				if !isTrusted(ip) {
+					return ip.String(), nil
+				}
 			}
 		}
 
