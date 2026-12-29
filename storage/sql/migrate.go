@@ -546,13 +546,13 @@ var migrations = []migration{
 		// MySQL commits before each ALTER, so an interrupted migration starts over on
 		// partly converted tables. Every statement here is safe to repeat.
 		stmts: slices.Concat(
+			// Rows may hold another spelling of the connector ID. Take the
+			// connector's own while they still compare equal.
+			mysqlConnectorSpelling("offline_session", "conn_id"),
+			mysqlConnectorSpelling("user_identity", "connector_id"),
+			mysqlConnectorSpelling("auth_session", "connector_id"),
+			mysqlConnectorSpelling("refresh_token", "connector_id"),
 			[]string{
-				// Rows may hold another spelling of the connector ID. Take the
-				// connector's own while they still compare equal.
-				mysqlConnectorSpelling("offline_session", "conn_id"),
-				mysqlConnectorSpelling("user_identity", "connector_id"),
-				mysqlConnectorSpelling("auth_session", "connector_id"),
-				mysqlConnectorSpelling("refresh_token", "connector_id"),
 				// Strict mode refuses to copy zero dates written without it.
 				`update user_identity set blocked_until = '1970-01-01' where blocked_until < '1000-01-01';`,
 			},
@@ -565,10 +565,26 @@ var migrations = []migration{
 	},
 }
 
-// mysqlConnectorSpelling compares with the collation of the columns, so connectors
-// that the database already keeps apart, like "ldap" and "LDAP", stay apart.
-func mysqlConnectorSpelling(table, column string) string {
-	return fmt.Sprintf("update %[1]s x join connector c on x.%[2]s = c.id set x.%[2]s = c.id;", table, column)
+// mysqlConnectorSpelling compares with the collation of connector.id, so connectors
+// that the database already keeps apart, like "ldap" and "LDAP", stay apart. The
+// collation is named because MySQL refuses to compare columns that have different
+// ones, which happens when tables were created under different database defaults.
+// A row whose new key is already taken keeps its spelling.
+func mysqlConnectorSpelling(table, column string) []string {
+	return mysqlPrepared(fmt.Sprintf(`select if(character_set_name is null, 'do 0', concat(
+				'update ignore %[1]s x join connector c on convert(x.%[2]s using ', character_set_name, ') collate ', collation_name, ' = c.id set x.%[2]s = c.id'))
+			from information_schema.columns
+			where table_schema = database() and table_name = 'connector' and column_name = 'id'`, table, column))
+}
+
+// mysqlPrepared returns the statements that run the statement selected by query.
+func mysqlPrepared(query string) []string {
+	return []string{
+		"set @dex_stmt = (" + query + ");",
+		`prepare dex_stmt from @dex_stmt;`,
+		`execute dex_stmt;`,
+		`deallocate prepare dex_stmt;`,
+	}
 }
 
 // mysqlExactKeys returns the statements that turn key columns into varbinary. The
@@ -584,15 +600,11 @@ func mysqlExactKeys(table string, columns ...string) []string {
 		}
 		return stmt
 	}
-	return []string{
-		fmt.Sprintf(`set @dex_stmt = (
-			select if(character_set_name is null or character_set_name like 'utf8%%', 'do 0', '%s')
+	return append(
+		mysqlPrepared(fmt.Sprintf(`select if(character_set_name is null or character_set_name like 'utf8%%', 'do 0', '%s')
 			from information_schema.columns
-			where table_schema = database() and table_name = '%s' and column_name = '%s');`,
-			alter("varchar(384) character set utf8mb4 collate utf8mb4_bin"), table, columns[0]),
-		`prepare dex_stmt from @dex_stmt;`,
-		`execute dex_stmt;`,
-		`deallocate prepare dex_stmt;`,
-		alter("varbinary(1536)") + ";",
-	}
+			where table_schema = database() and table_name = '%s' and column_name = '%s'`,
+			alter("varchar(384) character set utf8mb4 collate utf8mb4_bin"), table, columns[0])),
+		alter("varbinary(1536)")+";",
+	)
 }

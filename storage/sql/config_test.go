@@ -328,8 +328,11 @@ func TestMySQL(t *testing.T) {
 		},
 	}
 	testDB(t, s, true, false)
-	t.Run("KeyMigration", func(t *testing.T) { testMySQLKeyMigration(t, *s, "latin1") })
-	t.Run("KeyMigrationBinary", func(t *testing.T) { testMySQLKeyMigration(t, *s, "utf8mb4 collate utf8mb4_bin") })
+	t.Run("KeyMigration", func(t *testing.T) { testMySQLKeyMigration(t, *s, "latin1", "") })
+	t.Run("KeyMigrationBinary", func(t *testing.T) { testMySQLKeyMigration(t, *s, "utf8mb4 collate utf8mb4_bin", "") })
+	t.Run("KeyMigrationMixed", func(t *testing.T) {
+		testMySQLKeyMigration(t, *s, "utf8mb4 collate utf8mb4_unicode_ci", "utf8mb4_general_ci")
+	})
 }
 
 const testMySQL8Env = "DEX_MYSQL8_HOST"
@@ -367,13 +370,17 @@ func TestMySQL8(t *testing.T) {
 		},
 	}
 	testDB(t, s, true, false)
-	t.Run("KeyMigration", func(t *testing.T) { testMySQLKeyMigration(t, *s, "latin1") })
-	t.Run("KeyMigrationBinary", func(t *testing.T) { testMySQLKeyMigration(t, *s, "utf8mb4 collate utf8mb4_bin") })
+	t.Run("KeyMigration", func(t *testing.T) { testMySQLKeyMigration(t, *s, "latin1", "") })
+	t.Run("KeyMigrationBinary", func(t *testing.T) { testMySQLKeyMigration(t, *s, "utf8mb4 collate utf8mb4_bin", "") })
+	t.Run("KeyMigrationMixed", func(t *testing.T) {
+		testMySQLKeyMigration(t, *s, "utf8mb4 collate utf8mb4_unicode_ci", "utf8mb4_general_ci")
+	})
 }
 
 // testMySQLKeyMigration checks that the migration to binary keys keeps the rows
-// wherever a previous attempt was interrupted.
-func testMySQLKeyMigration(t *testing.T, s MySQL, charset string) {
+// wherever a previous attempt was interrupted. If tableCollation is set, the older
+// tables use it instead of the default of the database.
+func testMySQLKeyMigration(t *testing.T, s MySQL, charset, tableCollation string) {
 	ctx := t.Context()
 	logger := slog.New(slog.DiscardHandler)
 	const database, userID = "dex_key_migration", "ren\u00e9"
@@ -405,6 +412,13 @@ func testMySQLKeyMigration(t *testing.T, s MySQL, charset string) {
 
 	// "LDAP" is another spelling of "ldap", or with a binary collation another connector.
 	conns := map[string]string{"LDAP": "ldap"}
+	if tableCollation != "" {
+		for _, table := range []string{"connector", "offline_session", "refresh_token"} {
+			if _, err := old.Exec("alter table " + table + " convert to character set utf8mb4 collate " + tableCollation); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	if strings.HasSuffix(charset, "_bin") {
 		conns = map[string]string{"LDAP": "LDAP", "ldap": "ldap"}
 	}
