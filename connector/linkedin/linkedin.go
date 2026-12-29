@@ -73,13 +73,13 @@ func (c *linkedInConnector) LoginURL(scopes connector.Scopes, callbackURL, state
 func (c *linkedInConnector) HandleCallback(s connector.Scopes, connData []byte, r *http.Request) (identity connector.Identity, err error) {
 	q := r.URL.Query()
 	if errType := q.Get("error"); errType != "" {
-		return identity, &oauth2Error{errType, q.Get("error_description")}
+		return identity, connector.CallbackError(errType, q.Get("error_description"))
 	}
 
 	ctx := r.Context()
 	token, err := c.oauth2Config.Exchange(ctx, q.Get("code"))
 	if err != nil {
-		return identity, fmt.Errorf("linkedin: get token: %v", err)
+		return identity, connector.ExchangeError("linkedin", err)
 	}
 
 	client := c.oauth2Config.Client(ctx, token)
@@ -225,16 +225,4 @@ func (c *linkedInConnector) profile(ctx context.Context, client *http.Client) (p
 	p.Email = email
 
 	return p, err
-}
-
-type oauth2Error struct {
-	error            string
-	errorDescription string
-}
-
-func (e *oauth2Error) Error() string {
-	if e.errorDescription == "" {
-		return e.error
-	}
-	return e.error + ": " + e.errorDescription
 }
