@@ -738,7 +738,7 @@ type Keys struct {
 	// For caching purposes, implementations MUST NOT update keys before this time.
 	NextRotation time.Time `json:"nextRotation"`
 
-	// The ID token lifetime configured on the instance that created the signing key, in nanoseconds.
+	// The longest ID token lifetime configured on the instances that use the signing key, in nanoseconds.
 	IDTokensValidFor time.Duration `json:"idTokensValidFor,omitempty"`
 }
 

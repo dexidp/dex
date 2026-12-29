@@ -174,7 +174,7 @@ func TestKeyRotatorIDTokenLifetimeChange(t *testing.T) {
 		{name: "unchanged", lifetimes: []time.Duration{time.Hour}, wantKept: time.Hour},
 		{name: "lowered", lifetimes: []time.Duration{24 * time.Hour, time.Hour}, wantKept: 24 * time.Hour},
 		{name: "raised", lifetimes: []time.Duration{time.Hour, 24 * time.Hour}, wantKept: 24 * time.Hour},
-		{name: "raised and lowered", lifetimes: []time.Duration{time.Hour, 24 * time.Hour, time.Hour}, wantKept: time.Hour},
+		{name: "raised and lowered", lifetimes: []time.Duration{time.Hour, 24 * time.Hour, time.Hour}, wantKept: 24 * time.Hour},
 		{name: "legacy key", lifetimes: []time.Duration{24 * time.Hour, time.Hour}, legacy: true, wantKept: time.Hour},
 	}
 
@@ -191,6 +191,8 @@ func TestKeyRotatorIDTokenLifetimeChange(t *testing.T) {
 				require.NoError(t, err)
 				r := &keyRotator{Storage: s, strategy: strategy, now: func() time.Time { return now }, logger: l}
 				require.NoError(t, r.rotate(true))
+				_, err = newKeyCache(s, validFor, r.now).get(t.Context())
+				require.NoError(t, err)
 			}
 
 			var firstKey string
@@ -199,15 +201,11 @@ func TestKeyRotatorIDTokenLifetimeChange(t *testing.T) {
 				if i == 0 {
 					firstKey = signingKeyID(t, s)
 				}
-				if tc.legacy {
+				if tc.legacy && i == 0 {
 					require.NoError(t, s.UpdateKeys(t.Context(), func(keys storage.Keys) (storage.Keys, error) {
 						keys.IDTokensValidFor = 0
 						return keys, nil
 					}))
-					rotate(validFor)
-					keys, err := s.GetKeys(t.Context())
-					require.NoError(t, err)
-					require.Zero(t, keys.IDTokensValidFor, "the lifetime is only recorded by the next rotation")
 				}
 			}
 			require.Equal(t, firstKey, signingKeyID(t, s), "changing the lifetime must not rotate the key")

@@ -764,9 +764,9 @@ type Keys struct {
 	// For caching purposes, implementations MUST NOT update keys before this time.
 	NextRotation time.Time
 
-	// IDTokensValidFor is the ID token lifetime configured on the instance that
-	// created SigningKey. After a rotation the public key is kept at least this long.
-	// Zero means unknown: the key was created before this field existed.
+	// IDTokensValidFor is the longest ID token lifetime configured on the instances
+	// that sign with SigningKey. After a rotation the public key is kept at least this
+	// long. Zero means unknown: the key was created before this field existed.
 	IDTokensValidFor time.Duration
 }
 
