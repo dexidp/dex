@@ -393,10 +393,10 @@ type failingRefreshConnector struct {
 	err error
 }
 
-func (f *failingRefreshConnector) LoginURL(_ connector.Scopes, callbackURL, state string) (string, []byte, error) {
-	u, _ := url.Parse(callbackURL)
+func (f *failingRefreshConnector) LoginURL(req connector.LoginRequest) (string, []byte, error) {
+	u, _ := url.Parse(req.CallbackURL)
 	v := u.Query()
-	v.Set("state", state)
+	v.Set("state", req.State)
 	u.RawQuery = v.Encode()
 	return u.String(), nil, nil
 }

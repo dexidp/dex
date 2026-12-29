@@ -768,3 +768,72 @@ func TestConnectorDataPersistence(t *testing.T) {
 	require.Equal(t, connectorData, storedSession.ConnectorData,
 		"ConnectorData should be persisted in offline session storage")
 }
+
+// recordingCallbackConnector is a callback connector which records the login
+// request it is given.
+type recordingCallbackConnector struct {
+	req *connector.LoginRequest
+}
+
+func (c *recordingCallbackConnector) LoginURL(req connector.LoginRequest) (string, []byte, error) {
+	c.req = &req
+	return "https://upstream.example.com/auth", nil, nil
+}
+
+func (c *recordingCallbackConnector) HandleCallback(s connector.Scopes, connData []byte, r *http.Request) (connector.Identity, error) {
+	return connector.Identity{}, errors.New("not used")
+}
+
+func TestHandleConnectorLoginPassesRequest(t *testing.T) {
+	tests := []struct {
+		name          string
+		query         string
+		wantLoginHint string
+		wantPrompt    string
+	}{
+		{
+			name:          "login hint and prompt",
+			query:         "&login_hint=jane%40example.com&prompt=select_account",
+			wantLoginHint: "jane@example.com",
+			wantPrompt:    "select_account",
+		},
+		{
+			name:       "prompt in canonical order",
+			query:      "&prompt=select_account+consent",
+			wantPrompt: "consent select_account",
+		},
+		{
+			name:  "no hints",
+			query: "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			httpServer, s := newTestServer(t, nil)
+			defer httpServer.Close()
+
+			require.NoError(t, s.storage.CreateClient(ctx, storage.Client{
+				ID:           "test-client",
+				Secret:       "secret",
+				RedirectURIs: []string{"http://example.com/callback"},
+			}))
+			conn := &recordingCallbackConnector{}
+			registerTestConnector(t, s, "hints", conn)
+
+			rr := httptest.NewRecorder()
+			reqURL := httpServer.URL + "/auth/hints?response_type=code&client_id=test-client&redirect_uri=http://example.com/callback&scope=openid+groups+offline_access" + tc.query
+			s.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, reqURL, nil))
+
+			require.Equal(t, http.StatusFound, rr.Code)
+			require.Equal(t, "https://upstream.example.com/auth", rr.Header().Get("Location"))
+			require.NotNil(t, conn.req)
+			require.Equal(t, httpServer.URL+"/callback", conn.req.CallbackURL)
+			require.NotEmpty(t, conn.req.State)
+			require.Equal(t, connector.Scopes{OfflineAccess: true, Groups: true}, conn.req.Scopes)
+			require.Equal(t, tc.wantLoginHint, conn.req.LoginHint)
+			require.Equal(t, tc.wantPrompt, conn.req.Prompt)
+		})
+	}
+}

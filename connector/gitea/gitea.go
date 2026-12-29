@@ -102,11 +102,11 @@ func (c *giteaConnector) oauth2Config(_ connector.Scopes) *oauth2.Config {
 	}
 }
 
-func (c *giteaConnector) LoginURL(scopes connector.Scopes, callbackURL, state string) (string, []byte, error) {
-	if c.redirectURI != callbackURL {
-		return "", nil, fmt.Errorf("expected callback URL %q did not match the URL in the config %q", c.redirectURI, callbackURL)
+func (c *giteaConnector) LoginURL(req connector.LoginRequest) (string, []byte, error) {
+	if c.redirectURI != req.CallbackURL {
+		return "", nil, fmt.Errorf("expected callback URL %q did not match the URL in the config %q", c.redirectURI, req.CallbackURL)
 	}
-	return c.oauth2Config(scopes).AuthCodeURL(state), nil, nil
+	return c.oauth2Config(req.Scopes).AuthCodeURL(req.State), nil, nil
 }
 
 func (c *giteaConnector) HandleCallback(s connector.Scopes, connData []byte, r *http.Request) (identity connector.Identity, err error) {

@@ -542,7 +542,7 @@ func TestPromptTypeConfig(t *testing.T) {
 			assert.Nil(t, err)
 			assert.Equal(t, test.expectedPromptTypeValue, conn.promptType)
 
-			loginURL, _, err := conn.LoginURL(connector.Scopes{OfflineAccess: true}, ts.URL+"/callback", "state")
+			loginURL, _, err := conn.LoginURL(connector.LoginRequest{Scopes: connector.Scopes{OfflineAccess: true}, CallbackURL: ts.URL + "/callback", State: "state"})
 			assert.Nil(t, err)
 
 			urlp, err := url.Parse(loginURL)
@@ -1190,6 +1190,126 @@ func TestMatchHostedDomain(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, matchHostedDomain(tc.claim, tc.allowed))
+		})
+	}
+}
+
+func TestLoginURLHints(t *testing.T) {
+	promptTypeSelectAccount := "select_account"
+	cases := []struct {
+		name              string
+		promptType        *string
+		scopes            connector.Scopes
+		loginHint         string
+		prompt            string
+		expectedLoginHint string
+		expectedPrompt    string
+		expectPrompt      bool
+	}{
+		{
+			name:   "no hints without offline access",
+			scopes: connector.Scopes{},
+		},
+		{
+			name:           "no hints with offline access keeps the configured prompt type",
+			scopes:         connector.Scopes{OfflineAccess: true},
+			expectedPrompt: "consent",
+			expectPrompt:   true,
+		},
+		{
+			name:              "login hint is passed on",
+			scopes:            connector.Scopes{},
+			loginHint:         "jane@example.com",
+			expectedLoginHint: "jane@example.com",
+		},
+		{
+			name:           "requested prompt without offline access",
+			scopes:         connector.Scopes{},
+			prompt:         "select_account",
+			expectedPrompt: "select_account",
+			expectPrompt:   true,
+		},
+		{
+			name:           "requested prompt is added to the configured prompt type with offline access",
+			scopes:         connector.Scopes{OfflineAccess: true},
+			prompt:         "select_account",
+			expectedPrompt: "consent select_account",
+			expectPrompt:   true,
+		},
+		{
+			name:           "requested prompt already in the configured prompt type",
+			scopes:         connector.Scopes{OfflineAccess: true},
+			prompt:         "consent",
+			expectedPrompt: "consent",
+			expectPrompt:   true,
+		},
+		{
+			name:           "login has no equivalent at Google",
+			scopes:         connector.Scopes{},
+			prompt:         "login",
+			expectedPrompt: "",
+		},
+		{
+			name:           "login is dropped from the other values",
+			scopes:         connector.Scopes{},
+			prompt:         "login consent",
+			expectedPrompt: "consent",
+			expectPrompt:   true,
+		},
+		{
+			name:           "requested prompt with a configured prompt type",
+			promptType:     &promptTypeSelectAccount,
+			scopes:         connector.Scopes{OfflineAccess: true},
+			prompt:         "consent",
+			expectedPrompt: "select_account consent",
+			expectPrompt:   true,
+		},
+		{
+			name:           "requested prompt with an empty prompt type",
+			promptType:     new(string),
+			scopes:         connector.Scopes{OfflineAccess: true},
+			prompt:         "select_account",
+			expectedPrompt: "select_account",
+			expectPrompt:   true,
+		},
+	}
+
+	ts := testSetup()
+	defer ts.Close()
+
+	serviceAccountFilePath, err := tempServiceAccountKey()
+	assert.Nil(t, err)
+
+	os.Setenv("GOOGLE_APPLICATION_CREDENTIALS", serviceAccountFilePath)
+
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			conn, err := newConnector(&Config{
+				ClientID:           "testClient",
+				ClientSecret:       "testSecret",
+				RedirectURI:        ts.URL + "/callback",
+				Scopes:             []string{"openid", "groups", "offline_access"},
+				DomainToAdminEmail: map[string]string{"dexidp.com": "admin@dexidp.com"},
+				PromptType:         test.promptType,
+			})
+			assert.Nil(t, err)
+
+			loginURL, _, err := conn.LoginURL(connector.LoginRequest{
+				Scopes:      test.scopes,
+				CallbackURL: ts.URL + "/callback",
+				State:       "state",
+				LoginHint:   test.loginHint,
+				Prompt:      test.prompt,
+			})
+			assert.Nil(t, err)
+
+			urlp, err := url.Parse(loginURL)
+			assert.Nil(t, err)
+
+			query := urlp.Query()
+			assert.Equal(t, test.expectedLoginHint, query.Get("login_hint"))
+			assert.Equal(t, test.expectPrompt, query.Has("prompt"))
+			assert.Equal(t, test.expectedPrompt, query.Get("prompt"))
 		})
 	}
 }

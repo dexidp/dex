@@ -113,12 +113,12 @@ func (b *bitbucketConnector) oauth2Config(scopes connector.Scopes) *oauth2.Confi
 	}
 }
 
-func (b *bitbucketConnector) LoginURL(scopes connector.Scopes, callbackURL, state string) (string, []byte, error) {
-	if b.redirectURI != callbackURL {
-		return "", nil, fmt.Errorf("expected callback URL %q did not match the URL in the config %q", callbackURL, b.redirectURI)
+func (b *bitbucketConnector) LoginURL(req connector.LoginRequest) (string, []byte, error) {
+	if b.redirectURI != req.CallbackURL {
+		return "", nil, fmt.Errorf("expected callback URL %q did not match the URL in the config %q", req.CallbackURL, b.redirectURI)
 	}
 
-	return b.oauth2Config(scopes).AuthCodeURL(state), nil, nil
+	return b.oauth2Config(req.Scopes).AuthCodeURL(req.State), nil, nil
 }
 
 func (b *bitbucketConnector) HandleCallback(s connector.Scopes, connData []byte, r *http.Request) (identity connector.Identity, err error) {

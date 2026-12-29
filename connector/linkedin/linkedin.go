@@ -60,13 +60,13 @@ type linkedInConnector struct {
 }
 
 // LoginURL returns an access token request URL
-func (c *linkedInConnector) LoginURL(scopes connector.Scopes, callbackURL, state string) (string, []byte, error) {
-	if c.oauth2Config.RedirectURL != callbackURL {
+func (c *linkedInConnector) LoginURL(req connector.LoginRequest) (string, []byte, error) {
+	if c.oauth2Config.RedirectURL != req.CallbackURL {
 		return "", nil, fmt.Errorf("expected callback URL %q did not match the URL in the config %q",
-			callbackURL, c.oauth2Config.RedirectURL)
+			req.CallbackURL, c.oauth2Config.RedirectURL)
 	}
 
-	return c.oauth2Config.AuthCodeURL(state), nil, nil
+	return c.oauth2Config.AuthCodeURL(req.State), nil, nil
 }
 
 // HandleCallback handles HTTP redirect from LinkedIn

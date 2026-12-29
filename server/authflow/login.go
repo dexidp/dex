@@ -135,7 +135,13 @@ func (h *Handler) handleConnectorLogin(w http.ResponseWriter, r *http.Request) {
 			// Use the auth request ID as the "state" token.
 			//
 			// TODO(ericchiang): Is this appropriate or should we also be using a nonce?
-			callbackURL, connData, err := conn.LoginURL(scopes, h.IssuerURL.AbsURL("/callback"), authReq.ID)
+			callbackURL, connData, err := conn.LoginURL(connector.LoginRequest{
+				Scopes:      scopes,
+				CallbackURL: h.IssuerURL.AbsURL("/callback"),
+				State:       authReq.ID,
+				LoginHint:   r.Form.Get("login_hint"),
+				Prompt:      authReq.Prompt,
+			})
 			if err != nil {
 				h.Logger.ErrorContext(r.Context(), "connector returned error when creating callback", "connector_id", connID, "err", err)
 				h.renderError(r, w, http.StatusInternalServerError, "Login error.")

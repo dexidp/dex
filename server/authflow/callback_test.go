@@ -21,7 +21,7 @@ import (
 // returns the same error.
 type failingCallbackConnector struct{ err error }
 
-func (c failingCallbackConnector) LoginURL(connector.Scopes, string, string) (string, []byte, error) {
+func (c failingCallbackConnector) LoginURL(connector.LoginRequest) (string, []byte, error) {
 	return "", nil, nil
 }
 

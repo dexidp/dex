@@ -160,11 +160,11 @@ func (c *gitlabConnector) oauth2Config(scopes connector.Scopes) *oauth2.Config {
 }
 
 // LoginURL returns the GitLab authorization URL for the requested scopes.
-func (c *gitlabConnector) LoginURL(scopes connector.Scopes, callbackURL, state string) (string, []byte, error) {
-	if c.redirectURI != callbackURL {
-		return "", nil, fmt.Errorf("expected callback URL %q did not match the URL in the config %q", c.redirectURI, callbackURL)
+func (c *gitlabConnector) LoginURL(req connector.LoginRequest) (string, []byte, error) {
+	if c.redirectURI != req.CallbackURL {
+		return "", nil, fmt.Errorf("expected callback URL %q did not match the URL in the config %q", c.redirectURI, req.CallbackURL)
 	}
-	return c.oauth2Config(scopes).AuthCodeURL(state), nil, nil
+	return c.oauth2Config(req.Scopes).AuthCodeURL(req.State), nil, nil
 }
 
 // HandleCallback exchanges the authorization code and resolves the authenticated identity.
