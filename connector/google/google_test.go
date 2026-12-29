@@ -663,7 +663,8 @@ func requireTimeout(t *testing.T, call func() error) {
 
 	select {
 	case err := <-errCh:
-		require.ErrorContains(t, err, "Client.Timeout exceeded")
+		// The client doesn't always add "Client.Timeout exceeded" to the message.
+		require.ErrorContains(t, err, "context deadline exceeded")
 	case <-time.After(5 * time.Second):
 		t.Fatal("the request has no timeout")
 	}
