@@ -138,9 +138,13 @@ func TestSessionCookieValueEncryptedRoundtrip(t *testing.T) {
 	_, _, err = internal.ParseSessionCookie(value, wrongKey)
 	assert.Error(t, err)
 
-	// No key must fail (encrypted value isn't valid protobuf).
-	_, _, err = internal.ParseSessionCookie(value, nil)
-	assert.Error(t, err)
+	// Without the key the value is random bytes. They rarely parse as protobuf, and
+	// then the result must be garbage.
+	gotID, gotSecret, err = internal.ParseSessionCookie(value, nil)
+	if err == nil {
+		assert.NotEqual(t, "session1", gotID)
+		assert.NotEqual(t, "secret1", gotSecret)
+	}
 }
 
 func TestParseSessionCookie_Invalid(t *testing.T) {
