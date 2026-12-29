@@ -83,23 +83,54 @@ func (defaultCostEstimator) EstimateSize(element checker.AstNode) *checker.SizeE
 }
 
 func (defaultCostEstimator) EstimateCallCost(function, overloadID string, target *checker.AstNode, args []checker.AstNode) *checker.CallEstimate {
+	// Every estimate carries the size of the result. Without it the checker
+	// treats the result as unbounded, and any operation whose cost depends on
+	// that size (lowerAscii, exists, in) pushes the expression over the budget.
 	switch function {
 	case "dex.emailDomain", "dex.emailLocalPart":
 		// Simple string split — O(n) where n is string length, bounded.
+		// The result is a part of the email, so it is never longer than it.
 		return &checker.CallEstimate{
 			CostEstimate: checker.CostEstimate{Min: 1, Max: 2},
+			ResultSize:   resultSize(args),
 		}
 	case "dex.groupMatches":
 		// Iterates over groups list and matches each against a pattern.
+		// The result is a subset of the groups.
 		return &checker.CallEstimate{
 			CostEstimate: checker.CostEstimate{Min: 1, Max: DefaultListMaxLength},
+			ResultSize:   resultSize(args),
 		}
 	case "dex.groupFilter":
 		// Builds a set from allowed list, then iterates groups.
+		// The result is a subset of the groups.
 		return &checker.CallEstimate{
 			CostEstimate: checker.CostEstimate{Min: 1, Max: 2 * DefaultListMaxLength},
+			ResultSize:   resultSize(args),
 		}
 	}
 
 	return nil
+}
+
+// resultSize bounds the result of a function that returns a part of its first
+// argument: it is at most as large as that argument. When the size of the
+// argument is not known, the size of the result stays unknown as well.
+//
+// The bound covers the result itself, not the items of a returned list: an
+// estimator does not see the items of the argument, so it has no bound to
+// give for the items of the result. So a
+// string method on an item, as in
+// dex.groupMatches(...).exists(g, g.lowerAscii() == 'x'), still counts as
+// unbounded and is refused. Such a rule has to change the groups first:
+// dex.groupMatches(identity.groups.map(g, g.lowerAscii()), ...).
+func resultSize(args []checker.AstNode) *checker.SizeEstimate {
+	if len(args) == 0 {
+		return nil
+	}
+	size := args[0].ComputedSize()
+	if size == nil {
+		return nil
+	}
+	return &checker.SizeEstimate{Min: 0, Max: size.Max}
 }
