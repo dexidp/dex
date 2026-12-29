@@ -1,6 +1,7 @@
 package kubernetes
 
 import (
+	"context"
 	"hash"
 	"hash/fnv"
 	"io"
@@ -112,7 +113,7 @@ func TestInClusterTransport(t *testing.T) {
 				base: cli.client.Transport,
 			}
 
-			_ = cli.isCRDReady("test")
+			_ = cli.isCRDReady(t.Context(), "test")
 			require.Equal(t, tc.expected, helper.info.Token)
 		})
 	}
@@ -364,22 +365,26 @@ func TestClientRetriesThrottledRequests(t *testing.T) {
 		{
 			name:   "get",
 			status: http.StatusOK,
-			send:   func(cli *client) error { return cli.get(resourceAuthRequest, "a", &AuthRequest{}) },
+			send:   func(cli *client) error { return cli.get(t.Context(), resourceAuthRequest, "a", &AuthRequest{}) },
 		},
 		{
 			name:   "create",
 			status: http.StatusCreated,
-			send:   func(cli *client) error { return cli.post(resourceAuthRequest, AuthRequest{ClientID: "client"}) },
+			send: func(cli *client) error {
+				return cli.post(t.Context(), resourceAuthRequest, AuthRequest{ClientID: "client"})
+			},
 		},
 		{
 			name:   "update",
 			status: http.StatusOK,
-			send:   func(cli *client) error { return cli.put(resourceAuthRequest, "a", AuthRequest{ClientID: "client"}) },
+			send: func(cli *client) error {
+				return cli.put(t.Context(), resourceAuthRequest, "a", AuthRequest{ClientID: "client"})
+			},
 		},
 		{
 			name:   "delete",
 			status: http.StatusOK,
-			send:   func(cli *client) error { return cli.delete(resourceAuthRequest, "a") },
+			send:   func(cli *client) error { return cli.delete(t.Context(), resourceAuthRequest, "a") },
 		},
 	}
 	for _, tt := range tests {
@@ -416,7 +421,7 @@ func TestClientRetriesWhenRetryAfterExceedsBudget(t *testing.T) {
 	cli := &client{client: server.Client(), baseURL: server.URL, apiVersion: "dex.coreos.com/v1", namespace: "default"}
 
 	start := time.Now()
-	require.NoError(t, cli.post(resourceAuthRequest, AuthRequest{ClientID: "client"}))
+	require.NoError(t, cli.post(t.Context(), resourceAuthRequest, AuthRequest{ClientID: "client"}))
 	require.Equal(t, 2, s.requests, "one throttled attempt and one that succeeds")
 	require.Less(t, time.Since(start), 5*time.Second, "the pause must not follow a Retry-After longer than the budget")
 }
@@ -431,7 +436,7 @@ func TestClientReturnsThrottlingPastBudget(t *testing.T) {
 	cli := &client{client: server.Client(), baseURL: server.URL, apiVersion: "dex.coreos.com/v1", namespace: "default"}
 
 	start := time.Now()
-	err := cli.post(resourceAuthRequest, AuthRequest{ClientID: "client"})
+	err := cli.post(t.Context(), resourceAuthRequest, AuthRequest{ClientID: "client"})
 	var httpError httpError
 	require.ErrorAs(t, err, &httpError)
 	require.Equal(t, http.StatusTooManyRequests, httpError.StatusCode())
@@ -512,4 +517,99 @@ func TestThrottlePause(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestClientStopsWhenRequestIsCanceled(t *testing.T) {
+	received := make(chan struct{}, 1)
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received <- struct{}{}
+		<-release
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+	cli := &client{client: server.Client(), baseURL: server.URL, apiVersion: "dex.coreos.com/v1", namespace: "default", hash: func() hash.Hash { return fnv.New64() }}
+
+	tests := []struct {
+		name string
+		call func(ctx context.Context) error
+	}{
+		{"get", func(ctx context.Context) error { _, err := cli.GetAuthRequest(ctx, "a"); return err }},
+		{"list", func(ctx context.Context) error { _, err := cli.ListPasswords(ctx); return err }},
+		{"create", func(ctx context.Context) error { return cli.CreateAuthCode(ctx, storage.AuthCode{ID: "a"}) }},
+		{"update", func(ctx context.Context) error {
+			return cli.UpdateClient(ctx, "a", func(old storage.Client) (storage.Client, error) { return old, nil })
+		}},
+		{"delete", func(ctx context.Context) error { return cli.DeleteAuthCode(ctx, "a") }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			result := make(chan error, 1)
+			go func() { result <- tt.call(ctx) }()
+			<-received
+			cancel()
+
+			select {
+			case err := <-result:
+				require.Error(t, err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("the request goes on after the cancellation")
+			}
+		})
+	}
+}
+
+func TestClientStopsThrottlePauseWhenCanceled(t *testing.T) {
+	setThrottleRetryBudget(t, time.Minute)
+	s := &throttlingServer{throttled: 100, retryAfter: "60", status: http.StatusOK}
+	server := httptest.NewServer(s)
+	t.Cleanup(server.Close)
+	cli := &client{client: server.Client(), baseURL: server.URL, apiVersion: "dex.coreos.com/v1", namespace: "default"}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	require.ErrorIs(t, cli.get(ctx, resourceAuthRequest, "a", &AuthRequest{}), context.DeadlineExceeded)
+	require.Less(t, time.Since(start), 5*time.Second)
+}
+
+// A refresh token row whose lock outlives the request blocks every other
+// refresh of the token until the lock expires.
+func TestRefreshTokenLockIsReleasedAfterCancellation(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		token = []byte(`{"metadata":{"name":"a"}}`)
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodPut {
+			token, _ = io.ReadAll(r.Body)
+		}
+		w.Write(token)
+	}))
+	t.Cleanup(server.Close)
+	cli := &client{
+		client: server.Client(), baseURL: server.URL, apiVersion: "dex.coreos.com/v1", namespace: "default",
+		logger: slog.New(slog.DiscardHandler),
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err := cli.UpdateRefreshToken(ctx, "a", func(old storage.RefreshToken) (storage.RefreshToken, error) {
+		row, err := cli.getRefreshToken(t.Context(), "a")
+		require.NoError(t, err)
+		require.Contains(t, row.Annotations, lockAnnotation)
+		cancel()
+		return old, nil
+	})
+	require.ErrorIs(t, err, context.Canceled)
+
+	row, err := cli.getRefreshToken(t.Context(), "a")
+	require.NoError(t, err)
+	require.NotContains(t, row.Annotations, lockAnnotation)
 }
