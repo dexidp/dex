@@ -608,6 +608,25 @@ func TestTrySessionLogin(t *testing.T) {
 		assert.True(t, ok)
 	})
 
+	t.Run("locked account", func(t *testing.T) {
+		s := newTestSessionServer(t)
+		authReq := setupSessionLoginFixture(t, s)
+		session, err := s.Storage.GetAuthSession(ctx, "test-nonce")
+		require.NoError(t, err)
+		lock := func(until time.Time) {
+			require.NoError(t, s.Storage.UpdateUserIdentity(ctx, session.UserID, session.ConnectorID, func(u storage.UserIdentity) (storage.UserIdentity, error) {
+				u.BlockedUntil = until
+				return u, nil
+			}))
+		}
+
+		lock(s.Now().Add(time.Hour))
+		assert.False(t, s.trySessionLogin(ctx, sessionCookieRequest("test-nonce"), httptest.NewRecorder(), &authReq))
+
+		lock(s.Now().Add(-time.Hour))
+		assert.True(t, s.trySessionLogin(ctx, sessionCookieRequest("test-nonce"), httptest.NewRecorder(), &authReq))
+	})
+
 	t.Run("connector mismatch returns false", func(t *testing.T) {
 		s := newTestSessionServer(t)
 		authReq := setupSessionLoginFixture(t, s)
