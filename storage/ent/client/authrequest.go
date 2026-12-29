@@ -69,7 +69,7 @@ func (d *Database) UpdateAuthRequest(ctx context.Context, id string, updater fun
 		return fmt.Errorf("update auth request tx: %w", err)
 	}
 
-	authRequest, err := tx.AuthRequest.Get(context.TODO(), id)
+	authRequest, err := tx.AuthRequest.Get(ctx, id)
 	if err != nil {
 		return rollback(tx, "update auth request database: %w", err)
 	}
@@ -106,7 +106,7 @@ func (d *Database) UpdateAuthRequest(ctx context.Context, id string, updater fun
 		SetPrompt(newAuthRequest.Prompt).
 		SetMaxAge(newAuthRequest.MaxAge).
 		SetNillableAuthTime(nonZeroTime(newAuthRequest.AuthTime)).
-		Save(context.TODO())
+		Save(ctx)
 	if err != nil {
 		return rollback(tx, "update auth request uploading: %w", err)
 	}

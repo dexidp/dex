@@ -925,17 +925,19 @@ func testKeysCRUD(t *testing.T, s storage.Storage) {
 		{
 			name: "es256 signing key",
 			keys: storage.Keys{
-				SigningKey:    jsonWebKeys[5].Private,
-				SigningKeyPub: jsonWebKeys[5].Public,
-				NextRotation:  n.Add(time.Hour),
+				SigningKey:       jsonWebKeys[5].Private,
+				SigningKeyPub:    jsonWebKeys[5].Public,
+				NextRotation:     n.Add(time.Hour),
+				IDTokensValidFor: 24 * time.Hour,
 			},
 		},
 		{
 			name: "ml-dsa signing key",
 			keys: storage.Keys{
-				SigningKey:    mldsaPriv,
-				SigningKeyPub: mldsaPub,
-				NextRotation:  n.Add(time.Hour),
+				SigningKey:       mldsaPriv,
+				SigningKeyPub:    mldsaPub,
+				NextRotation:     n.Add(time.Hour),
+				IDTokensValidFor: 90 * time.Minute,
 				VerificationKeys: []storage.VerificationKey{
 					{
 						PublicKey: jsonWebKeys[5].Public,

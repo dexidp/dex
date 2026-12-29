@@ -185,7 +185,7 @@ func (c *conn) CreateAuthRequest(ctx context.Context, a storage.AuthRequest) err
 }
 
 func (c *conn) UpdateAuthRequest(ctx context.Context, id string, updater func(a storage.AuthRequest) (storage.AuthRequest, error)) error {
-	return c.execTxWithRetry(func(tx *trans) error {
+	return c.execTxWithRetry(ctx, func(tx *trans) error {
 		r, err := getAuthRequest(ctx, tx, id)
 		if err != nil {
 			return err
@@ -494,12 +494,12 @@ func (c *conn) UpdateKeys(ctx context.Context, updater func(old storage.Keys) (s
 		if firstUpdate {
 			_, err = tx.Exec(`
 				insert into keys (
-					id, verification_keys, signing_key, signing_key_pub, next_rotation
+					id, verification_keys, signing_key, signing_key_pub, next_rotation, id_tokens_valid_for
 				)
-				values ($1, $2, $3, $4, $5);
+				values ($1, $2, $3, $4, $5, $6);
 			`,
 				keysRowID, encoder(nk.VerificationKeys), encoder(nk.SigningKey),
-				encoder(nk.SigningKeyPub), nk.NextRotation,
+				encoder(nk.SigningKeyPub), nk.NextRotation, nk.IDTokensValidFor,
 			)
 			if err != nil {
 				return fmt.Errorf("insert: %v", err)
@@ -511,11 +511,12 @@ func (c *conn) UpdateKeys(ctx context.Context, updater func(old storage.Keys) (s
 				    verification_keys = $1,
 					signing_key = $2,
 					signing_key_pub = $3,
-					next_rotation = $4
-				where id = $5;
+					next_rotation = $4,
+					id_tokens_valid_for = $5
+				where id = $6;
 			`,
 				encoder(nk.VerificationKeys), encoder(nk.SigningKey),
-				encoder(nk.SigningKeyPub), nk.NextRotation, keysRowID,
+				encoder(nk.SigningKeyPub), nk.NextRotation, nk.IDTokensValidFor, keysRowID,
 			)
 			if err != nil {
 				return fmt.Errorf("update: %v", err)
@@ -532,12 +533,12 @@ func (c *conn) GetKeys(ctx context.Context) (keys storage.Keys, err error) {
 func getKeys(ctx context.Context, q querier) (keys storage.Keys, err error) {
 	err = q.QueryRow(`
 		select
-			verification_keys, signing_key, signing_key_pub, next_rotation
+			verification_keys, signing_key, signing_key_pub, next_rotation, id_tokens_valid_for
 		from keys
 		where id=$1
 	`, keysRowID).Scan(
 		decoder(&keys.VerificationKeys), decoder(&keys.SigningKey),
-		decoder(&keys.SigningKeyPub), &keys.NextRotation,
+		decoder(&keys.SigningKeyPub), &keys.NextRotation, &keys.IDTokensValidFor,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -549,7 +550,7 @@ func getKeys(ctx context.Context, q querier) (keys storage.Keys, err error) {
 }
 
 func (c *conn) UpdateClient(ctx context.Context, id string, updater func(old storage.Client) (storage.Client, error)) error {
-	return c.ExecTx(func(tx *trans) error {
+	return c.execTxWithRetry(ctx, func(tx *trans) error {
 		cli, err := getClient(ctx, tx, id)
 		if err != nil {
 			return err
@@ -581,7 +582,7 @@ func (c *conn) UpdateClient(ctx context.Context, id string, updater func(old sto
 		`, nc.Secret, encoder(nc.RedirectURIs), encoder(nc.TrustedPeers), nc.Public, nc.Name, nc.LogoURL, encoder(nc.AllowedConnectors), encoder(nc.MFAChain), encoder(nc.PostLogoutRedirectURIs), encoder(nc.SSOSharedWith), nc.BackchannelLogoutURI, nc.RefreshTokenLifetime, encoder(nc.ClientCredentialsClaims), encoder(nc.GrantTypes), nc.InitiateLoginURI, id,
 		)
 		if err != nil {
-			return fmt.Errorf("update client: %v", err)
+			return fmt.Errorf("update client: %w", err)
 		}
 		return nil
 	})
@@ -658,7 +659,7 @@ func scanClient(s scanner) (cli storage.Client, err error) {
 		if err == sql.ErrNoRows {
 			return cli, storage.ErrNotFound
 		}
-		return cli, fmt.Errorf("get client: %v", err)
+		return cli, fmt.Errorf("get client: %w", err)
 	}
 	if len(allowedConnectors) > 0 {
 		if err := json.Unmarshal(allowedConnectors, &cli.AllowedConnectors); err != nil {
@@ -715,7 +716,7 @@ func (c *conn) CreatePassword(ctx context.Context, p storage.Password) error {
 }
 
 func (c *conn) UpdatePassword(ctx context.Context, email string, updater func(p storage.Password) (storage.Password, error)) error {
-	return c.ExecTx(func(tx *trans) error {
+	return c.execTxWithRetry(ctx, func(tx *trans) error {
 		p, err := getPassword(ctx, tx, email)
 		if err != nil {
 			return err
@@ -734,7 +735,7 @@ func (c *conn) UpdatePassword(ctx context.Context, email string, updater func(p 
 			np.Hash, np.Username, np.PreferredUsername, np.UserID, encoder(np.Groups), np.Name, np.EmailVerified, p.Email,
 		)
 		if err != nil {
-			return fmt.Errorf("update password: %v", err)
+			return fmt.Errorf("update password: %w", err)
 		}
 		return nil
 	})
@@ -786,7 +787,7 @@ func scanPassword(s scanner) (p storage.Password, err error) {
 		if err == sql.ErrNoRows {
 			return p, storage.ErrNotFound
 		}
-		return p, fmt.Errorf("select password: %v", err)
+		return p, fmt.Errorf("select password: %w", err)
 	}
 	if emailVerified.Valid {
 		p.EmailVerified = &emailVerified.Bool
@@ -896,7 +897,7 @@ func (c *conn) CreateUserIdentity(ctx context.Context, u storage.UserIdentity) e
 }
 
 func (c *conn) UpdateUserIdentity(ctx context.Context, userID, connectorID string, updater func(u storage.UserIdentity) (storage.UserIdentity, error)) error {
-	return c.ExecTx(func(tx *trans) error {
+	return c.execTxWithRetry(ctx, func(tx *trans) error {
 		u, err := getUserIdentity(ctx, tx, userID, connectorID)
 		if err != nil {
 			return err
@@ -930,7 +931,7 @@ func (c *conn) UpdateUserIdentity(ctx context.Context, userID, connectorID strin
 			u.UserID, u.ConnectorID,
 		)
 		if err != nil {
-			return fmt.Errorf("update user identity: %v", err)
+			return fmt.Errorf("update user identity: %w", err)
 		}
 		return nil
 	})
@@ -995,7 +996,7 @@ func scanUserIdentity(s scanner) (u storage.UserIdentity, err error) {
 		if err == sql.ErrNoRows {
 			return u, storage.ErrNotFound
 		}
-		return u, fmt.Errorf("select user identity: %v", err)
+		return u, fmt.Errorf("select user identity: %w", err)
 	}
 	if u.Consents == nil {
 		u.Consents = make(map[string][]string)
@@ -1060,7 +1061,7 @@ func (c *conn) CreateAuthSession(ctx context.Context, s storage.AuthSession) err
 }
 
 func (c *conn) UpdateAuthSession(ctx context.Context, id string, updater func(s storage.AuthSession) (storage.AuthSession, error)) error {
-	return c.ExecTx(func(tx *trans) error {
+	return c.execTxWithRetry(ctx, func(tx *trans) error {
 		s, err := getAuthSession(ctx, tx, id)
 		if err != nil {
 			return err
@@ -1091,7 +1092,7 @@ func (c *conn) UpdateAuthSession(ctx context.Context, id string, updater func(s 
 			id,
 		)
 		if err != nil {
-			return fmt.Errorf("update auth session: %v", err)
+			return fmt.Errorf("update auth session: %w", err)
 		}
 		return nil
 	})
@@ -1132,7 +1133,7 @@ func scanAuthSession(s scanner) (session storage.AuthSession, err error) {
 		if err == sql.ErrNoRows {
 			return session, storage.ErrNotFound
 		}
-		return session, fmt.Errorf("select auth session: %v", err)
+		return session, fmt.Errorf("select auth session: %w", err)
 	}
 	if session.ClientStates == nil {
 		session.ClientStates = make(map[string]*storage.ClientAuthState)
@@ -1215,7 +1216,7 @@ func (c *conn) CreateConnector(ctx context.Context, connector storage.Connector)
 }
 
 func (c *conn) UpdateConnector(ctx context.Context, id string, updater func(s storage.Connector) (storage.Connector, error)) error {
-	return c.ExecTx(func(tx *trans) error {
+	return c.execTxWithRetry(ctx, func(tx *trans) error {
 		connector, err := getConnector(ctx, tx, id)
 		if err != nil {
 			return err
@@ -1250,7 +1251,7 @@ func (c *conn) UpdateConnector(ctx context.Context, id string, updater func(s st
 			newConn.Type, newConn.Name, newConn.ResourceVersion, newConn.Config, grantTypes, expiry, connector.ID,
 		)
 		if err != nil {
-			return fmt.Errorf("update connector: %v", err)
+			return fmt.Errorf("update connector: %w", err)
 		}
 		return nil
 	})
@@ -1278,7 +1279,7 @@ func scanConnector(s scanner) (c storage.Connector, err error) {
 		if err == sql.ErrNoRows {
 			return c, storage.ErrNotFound
 		}
-		return c, fmt.Errorf("select connector: %v", err)
+		return c, fmt.Errorf("select connector: %w", err)
 	}
 	if len(grantTypes) > 0 {
 		if err := json.Unmarshal(grantTypes, &c.GrantTypes); err != nil {
@@ -1459,14 +1460,14 @@ func getDeviceToken(ctx context.Context, q querier, deviceCode string) (a storag
 		if err == sql.ErrNoRows {
 			return a, storage.ErrNotFound
 		}
-		return a, fmt.Errorf("select device token: %v", err)
+		return a, fmt.Errorf("select device token: %w", err)
 	}
 	a.DeviceCode = deviceCode
 	return a, nil
 }
 
 func (c *conn) UpdateDeviceToken(ctx context.Context, deviceCode string, updater func(old storage.DeviceToken) (storage.DeviceToken, error)) error {
-	return c.ExecTx(func(tx *trans) error {
+	return c.execTxWithRetry(ctx, func(tx *trans) error {
 		r, err := getDeviceToken(ctx, tx, deviceCode)
 		if err != nil {
 			return err
@@ -1489,7 +1490,7 @@ func (c *conn) UpdateDeviceToken(ctx context.Context, deviceCode string, updater
 			r.Status, r.Token, r.LastRequestTime, r.PollIntervalSeconds, r.PKCE.CodeChallenge, r.PKCE.CodeChallengeMethod, r.DeviceCode,
 		)
 		if err != nil {
-			return fmt.Errorf("update device token: %v", err)
+			return fmt.Errorf("update device token: %w", err)
 		}
 		return nil
 	})

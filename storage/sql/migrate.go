@@ -539,6 +539,11 @@ var migrations = []migration{
 		},
 	},
 	{
+		stmts: []string{
+			`alter table keys add column id_tokens_valid_for bigint not null default 0;`,
+		},
+	},
+	{
 		// The default MySQL collation ignores case and accents, so users whose IDs
 		// differ only in those shared one row. Compare the keys byte by byte. A binary
 		// collation would not do: it ignores trailing spaces.
