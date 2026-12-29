@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/dexidp/dex/api/v2"
 	"github.com/dexidp/dex/pkg/featureflags"
@@ -176,4 +177,64 @@ func (d dexAPI) DeleteUserIdentity(ctx context.Context, req *api.DeleteUserIdent
 
 	d.logger.Info("api: purged user identity", "user_id", req.UserId, "connector_id", req.ConnectorId)
 	return &api.DeleteUserIdentityResp{}, nil
+}
+
+func (d dexAPI) LockUserIdentity(ctx context.Context, req *api.LockUserIdentityReq) (*api.LockUserIdentityResp, error) {
+	if !featureflags.APISessionsIdentitiesCRUD.Enabled() {
+		return nil, fmt.Errorf("%s feature flag is not enabled", featureflags.APISessionsIdentitiesCRUD.Name)
+	}
+
+	until := time.Unix(req.BlockedUntil, 0).UTC()
+	if !until.After(time.Now()) {
+		return nil, errors.New("blocked_until must be in the future")
+	}
+
+	found, err := d.setBlockedUntil(ctx, req.UserId, req.ConnectorId, until)
+	if err != nil {
+		return nil, err
+	}
+	return &api.LockUserIdentityResp{NotFound: !found}, nil
+}
+
+func (d dexAPI) UnlockUserIdentity(ctx context.Context, req *api.UnlockUserIdentityReq) (*api.UnlockUserIdentityResp, error) {
+	if !featureflags.APISessionsIdentitiesCRUD.Enabled() {
+		return nil, fmt.Errorf("%s feature flag is not enabled", featureflags.APISessionsIdentitiesCRUD.Name)
+	}
+
+	found, err := d.setBlockedUntil(ctx, req.UserId, req.ConnectorId, time.Time{})
+	if err != nil {
+		return nil, err
+	}
+	return &api.UnlockUserIdentityResp{NotFound: !found}, nil
+}
+
+// setBlockedUntil stores the end of the account lock, a zero time removes the
+// lock. It returns false if the identity doesn't exist.
+func (d dexAPI) setBlockedUntil(ctx context.Context, userID, connectorID string, until time.Time) (bool, error) {
+	if userID == "" {
+		return false, errors.New("no user_id supplied")
+	}
+	if connectorID == "" {
+		return false, errors.New("no connector_id supplied")
+	}
+
+	err := d.s.UpdateUserIdentity(ctx, userID, connectorID, func(old storage.UserIdentity) (storage.UserIdentity, error) {
+		if old.BlockedUntil.Equal(until) {
+			return old, errIdentityUnchanged
+		}
+		old.BlockedUntil = until
+		return old, nil
+	})
+	switch {
+	case errors.Is(err, storage.ErrNotFound):
+		return false, nil
+	case errors.Is(err, errIdentityUnchanged):
+		return true, nil
+	case err != nil:
+		d.logger.Error("api: failed to change the account lock", "err", err)
+		return false, fmt.Errorf("change the account lock: %v", err)
+	}
+
+	d.logger.Info("api: changed the account lock", "user_id", userID, "connector_id", connectorID, "blocked_until", unixOrZero(until))
+	return true, nil
 }
