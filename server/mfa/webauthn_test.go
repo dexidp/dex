@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -250,7 +251,7 @@ func (s *identityChangeStorage) UpdateUserIdentity(ctx context.Context, userID, 
 }
 
 // signAssertion answers a login challenge the way a security key does.
-func signAssertion(t *testing.T, key *ecdsa.PrivateKey, credentialID []byte, challenge string) string {
+func signAssertion(t *testing.T, key *ecdsa.PrivateKey, credentialID []byte, challenge string, signCount uint32) string {
 	t.Helper()
 
 	clientData, err := json.Marshal(map[string]string{
@@ -259,8 +260,8 @@ func signAssertion(t *testing.T, key *ecdsa.PrivateKey, credentialID []byte, cha
 	require.NoError(t, err)
 
 	rpIDHash := sha256.Sum256([]byte("localhost"))
-	// Flags: user present and verified. The sign count is 1.
-	authData := append(rpIDHash[:], 0x05, 0, 0, 0, 1)
+	// Flags: user present and verified.
+	authData := binary.BigEndian.AppendUint32(append(rpIDHash[:], 0x05), signCount)
 
 	clientDataHash := sha256.Sum256(clientData)
 	digest := sha256.Sum256(append(append([]byte{}, authData...), clientDataHash[:]...))
@@ -280,7 +281,7 @@ func signAssertion(t *testing.T, key *ecdsa.PrivateKey, credentialID []byte, cha
 	return string(body)
 }
 
-func TestWebAuthnLoginCredentialRemovedMeanwhile(t *testing.T) {
+func TestWebAuthnLoginCredentialChangedMeanwhile(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	point, err := key.PublicKey.Bytes()
@@ -301,6 +302,7 @@ func TestWebAuthnLoginCredentialRemovedMeanwhile(t *testing.T) {
 
 	tests := []struct {
 		name          string
+		signCount     uint32
 		change        func(*storage.UserIdentity)
 		wantCode      int
 		wantValidated bool
@@ -308,6 +310,7 @@ func TestWebAuthnLoginCredentialRemovedMeanwhile(t *testing.T) {
 	}{
 		{
 			name:          "unchanged",
+			signCount:     1,
 			wantCode:      http.StatusOK,
 			wantValidated: true,
 			wantStored: map[string][]storage.WebAuthnCredential{"webauthn-1": {
@@ -315,12 +318,42 @@ func TestWebAuthnLoginCredentialRemovedMeanwhile(t *testing.T) {
 			}},
 		},
 		{
-			name:     "all credentials reset",
-			change:   func(u *storage.UserIdentity) { u.WebAuthnCredentials = nil },
-			wantCode: http.StatusUnauthorized,
+			name:          "authenticator without a sign count",
+			wantCode:      http.StatusOK,
+			wantValidated: true,
+			wantStored:    map[string][]storage.WebAuthnCredential{"webauthn-1": {used, other}},
 		},
 		{
-			name: "used credential deleted",
+			name:      "newer sign count stored",
+			signCount: 6,
+			change: func(u *storage.UserIdentity) {
+				u.WebAuthnCredentials["webauthn-1"][0].SignCount = 7
+			},
+			wantCode: http.StatusUnauthorized,
+			wantStored: map[string][]storage.WebAuthnCredential{"webauthn-1": {
+				{CredentialID: used.CredentialID, PublicKey: publicKey, SignCount: 7, CloneWarning: true}, other,
+			}},
+		},
+		{
+			name:      "same sign count stored",
+			signCount: 6,
+			change: func(u *storage.UserIdentity) {
+				u.WebAuthnCredentials["webauthn-1"][0].SignCount = 6
+			},
+			wantCode: http.StatusUnauthorized,
+			wantStored: map[string][]storage.WebAuthnCredential{"webauthn-1": {
+				{CredentialID: used.CredentialID, PublicKey: publicKey, SignCount: 6, CloneWarning: true}, other,
+			}},
+		},
+		{
+			name:      "all credentials reset",
+			signCount: 1,
+			change:    func(u *storage.UserIdentity) { u.WebAuthnCredentials = nil },
+			wantCode:  http.StatusUnauthorized,
+		},
+		{
+			name:      "used credential deleted",
+			signCount: 1,
 			change: func(u *storage.UserIdentity) {
 				u.WebAuthnCredentials = map[string][]storage.WebAuthnCredential{"webauthn-1": {other}}
 			},
@@ -370,7 +403,7 @@ func TestWebAuthnLoginCredentialRemovedMeanwhile(t *testing.T) {
 
 			h.Storage = &identityChangeStorage{Storage: store, change: tc.change}
 
-			body := signAssertion(t, key, used.CredentialID, assertion.PublicKey.Challenge)
+			body := signAssertion(t, key, used.CredentialID, assertion.PublicKey.Challenge, tc.signCount)
 			req := httptest.NewRequest(http.MethodPost, "/mfa/webauthn/login/finish?"+query.Encode(), strings.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
 			rr = httptest.NewRecorder()
