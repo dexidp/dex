@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
 
 	"github.com/dexidp/dex/connector"
@@ -853,6 +854,119 @@ func TestGroupsForOrgs_FetchesTeamsOnce(t *testing.T) {
 	expectNil(t, err)
 	expectEquals(t, groups, []string{"org-1:team-1", "Org-2:team-2"})
 	expectEquals(t, teamCalls.Load(), int32(1))
+}
+
+// sre is nested as company > platform > sre, db is a second child of platform.
+func newNestedTeamsServer(t *testing.T, requests map[string]int) *httptest.Server {
+	org1, other := org{Login: "org-1"}, org{Login: "other"}
+	responses := map[string]any{
+		"/user/orgs": []org{org1, other},
+		"/user/teams": []team{
+			{Name: "SRE", Slug: "sre", Org: org1, Parent: &team{Name: "Platform", Slug: "platform"}},
+			{Name: "DB", Slug: "db", Org: org1, Parent: &team{Name: "Platform", Slug: "platform"}},
+			{Name: "Child", Slug: "child", Org: other, Parent: &team{Name: "Hidden", Slug: "hidden"}},
+		},
+		"/orgs/org-1/members/user":   nil,
+		"/orgs/org-1/teams/platform": team{Name: "Platform", Slug: "platform", Parent: &team{Name: "Company", Slug: "company"}},
+		"/orgs/org-1/teams/company":  team{Name: "Company", Slug: "company"},
+	}
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests[r.URL.Path]++
+		response, ok := responses[r.URL.Path]
+		switch {
+		case !ok:
+			w.WriteHeader(http.StatusForbidden)
+		case response == nil:
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			json.NewEncoder(w).Encode(response)
+		}
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+func TestInheritedTeams(t *testing.T) {
+	tests := []struct {
+		name          string
+		inherited     bool
+		teams         []string
+		teamNameField string
+		want          []string
+		wantDenied    bool
+	}{
+		{
+			name: "off by default",
+			want: []string{"org-1:SRE", "org-1:DB"},
+		},
+		{
+			name:      "every level, each team once",
+			inherited: true,
+			want:      []string{"org-1:SRE", "org-1:DB", "org-1:Platform", "org-1:Company"},
+		},
+		{
+			name:          "slug",
+			inherited:     true,
+			teamNameField: "slug",
+			want:          []string{"org-1:sre", "org-1:db", "org-1:platform", "org-1:company"},
+		},
+		{
+			name:      "filter by the top team",
+			inherited: true,
+			teams:     []string{"Company"},
+			want:      []string{"org-1:Company"},
+		},
+		{
+			name:       "filter by the top team, off",
+			teams:      []string{"Company"},
+			wantDenied: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := map[string]int{}
+			s := newNestedTeamsServer(t, requests)
+			c := githubConnector{
+				apiURL:         s.URL,
+				orgs:           []Org{{Name: "org-1", Teams: tc.teams}},
+				teamNameField:  tc.teamNameField,
+				inheritedTeams: tc.inherited,
+				logger:         slog.New(slog.DiscardHandler),
+			}
+
+			groups, err := c.groupsForOrgs(t.Context(), http.DefaultClient, "user")
+			if tc.wantDenied {
+				var denied *connector.UserNotInRequiredGroupsError
+				require.ErrorAs(t, err, &denied)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, groups)
+
+			// One request per parent, and none for an org that isn't configured.
+			wantRequests := 0
+			if tc.inherited {
+				wantRequests = 1
+			}
+			require.Equal(t, wantRequests, requests["/orgs/org-1/teams/platform"])
+			require.Equal(t, wantRequests, requests["/orgs/org-1/teams/company"])
+			require.Zero(t, requests["/orgs/other/teams/hidden"])
+		})
+	}
+}
+
+func TestOpenInheritedTeams(t *testing.T) {
+	c, err := (&Config{InheritedTeams: true}).Open("github", slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	require.True(t, c.(*githubConnector).inheritedTeams)
+}
+
+func TestInheritedTeamsParentError(t *testing.T) {
+	// Without configured orgs all teams count, and the parent in "other" returns 403.
+	s := newNestedTeamsServer(t, map[string]int{})
+	c := githubConnector{apiURL: s.URL, inheritedTeams: true, logger: slog.New(slog.DiscardHandler)}
+	_, err := c.userGroups(t.Context(), http.DefaultClient)
+	require.ErrorContains(t, err, `parent team "hidden"`)
 }
 
 func newTestServer(responses map[string]testResponse) *httptest.Server {
