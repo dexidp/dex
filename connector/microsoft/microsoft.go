@@ -265,7 +265,7 @@ func (t *assertionTransport) RoundTrip(req *http.Request) (*http.Response, error
 func (c *microsoftConnector) HandleCallback(s connector.Scopes, connData []byte, r *http.Request) (identity connector.Identity, err error) {
 	q := r.URL.Query()
 	if errType := q.Get("error"); errType != "" {
-		return identity, &oauth2Error{errType, q.Get("error_description")}
+		return identity, connector.CallbackError(errType, q.Get("error_description"))
 	}
 
 	oauth2Config := c.oauth2Config(s)
@@ -292,7 +292,7 @@ func (c *microsoftConnector) HandleCallback(s connector.Scopes, connData []byte,
 
 	token, err := oauth2Config.Exchange(ctx, q.Get("code"))
 	if err != nil {
-		return identity, fmt.Errorf("microsoft: failed to get token: %v", err)
+		return identity, connector.ExchangeError("microsoft", err)
 	}
 
 	client := oauth2Config.Client(ctx, token)
@@ -687,16 +687,4 @@ func newGraphError(r io.Reader) error {
 		return fmt.Errorf("JSON error decode: %v", err)
 	}
 	return &ge
-}
-
-type oauth2Error struct {
-	error            string
-	errorDescription string
-}
-
-func (e *oauth2Error) Error() string {
-	if e.errorDescription == "" {
-		return e.error
-	}
-	return e.error + ": " + e.errorDescription
 }
