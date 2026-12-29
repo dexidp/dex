@@ -184,6 +184,7 @@ func TestUserIdentityLock(t *testing.T) {
 		"no connector": {UserId: userID, BlockedUntil: until},
 		"no time":      {UserId: userID, ConnectorId: connID},
 		"past time":    {UserId: userID, ConnectorId: connID, BlockedUntil: time.Now().Add(-time.Minute).Unix()},
+		"milliseconds": {UserId: userID, ConnectorId: connID, BlockedUntil: time.Now().Add(time.Hour).UnixMilli()},
 	} {
 		_, err := client.LockUserIdentity(ctx, req)
 		require.Error(t, err, name)

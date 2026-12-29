@@ -188,6 +188,11 @@ func (d dexAPI) LockUserIdentity(ctx context.Context, req *api.LockUserIdentityR
 	if !until.After(time.Now()) {
 		return nil, errors.New("blocked_until must be in the future")
 	}
+	// Storages can't keep a later year, and SQLite loses the lock without an error.
+	// Usually it means milliseconds.
+	if until.Year() > 9999 {
+		return nil, errors.New("blocked_until must be Unix time in seconds, before the year 10000")
+	}
 
 	found, err := d.setBlockedUntil(ctx, req.UserId, req.ConnectorId, until)
 	if err != nil {
