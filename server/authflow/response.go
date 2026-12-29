@@ -23,12 +23,16 @@ import (
 // it mints the code (and, for implicit/hybrid flows, the tokens) and redirects
 // the browser back to the client, or renders the out-of-band page.
 func (h *Handler) writeResponse(w http.ResponseWriter, r *http.Request, authReq storage.AuthRequest) {
+	// Only the implicit and hybrid flows sign tokens here, and only they need the
+	// client. The code flow reads it again at the token endpoint.
+	client := storage.Client{ID: authReq.ClientID}
 	if slices.Contains(authReq.ResponseTypes, oauth2.ResponseTypeIDToken) || slices.Contains(authReq.ResponseTypes, oauth2.ResponseTypeToken) {
-		client, authError := h.getClientWithAuthError(r.Context(), authReq.ClientID)
+		c, authError := h.getClientWithAuthError(r.Context(), authReq.ClientID)
 		if authError != nil {
 			h.renderError(r, w, authError.Status, authError.Error())
 			return
 		}
+		client = c
 		if !oauth2.GrantTypesAllowed(client.GrantTypes, oauth2.AuthorizationGrantTypes(h.IssuerURL.IsDeviceCallback(authReq.RedirectURI), authReq.ResponseTypes)) {
 			h.renderError(r, w, http.StatusBadRequest, "Grant type is not allowed for this client.")
 			return
@@ -62,7 +66,7 @@ func (h *Handler) writeResponse(w http.ResponseWriter, r *http.Request, authReq 
 	// same session, and resolving it is a storage read that can clear a stale
 	// cookie — not something to repeat two or three times while writing one
 	// response.
-	resp := &authResponse{sessionID: h.sessionID(ctx, w, r)}
+	resp := &authResponse{client: client, sessionID: h.sessionID(ctx, w, r)}
 	for _, handle := range []responseTypeHandler{
 		h.issueCode,
 		h.issueAccessToken,
@@ -152,6 +156,9 @@ type authResponse struct {
 
 	// sessionID is the browser session everything in this response comes from.
 	sessionID string
+
+	// client the tokens are issued to; its expiry override applies to them.
+	client storage.Client
 }
 
 // responseTypeHandler produces the response for a single OAuth2 response_type.
@@ -213,7 +220,7 @@ func (h *Handler) issueAccessToken(ctx context.Context, w http.ResponseWriter, r
 	}
 	resp.implicitOrHybrid = true
 	accessToken, _, err := h.Issuer.SignAccessToken(ctx, tokens.Authorization{
-		Client:      storage.Client{ID: authReq.ClientID},
+		Client:      resp.client,
 		Claims:      authReq.Claims,
 		Scopes:      authReq.Scopes,
 		ConnectorID: authReq.ConnectorID,
@@ -238,7 +245,7 @@ func (h *Handler) issueIDToken(ctx context.Context, w http.ResponseWriter, r *ht
 	}
 	resp.implicitOrHybrid = true
 	idToken, idTokenExpiry, err := h.Issuer.SignIDToken(ctx, tokens.Authorization{
-		Client:      storage.Client{ID: authReq.ClientID},
+		Client:      resp.client,
 		Claims:      authReq.Claims,
 		Scopes:      authReq.Scopes,
 		ConnectorID: authReq.ConnectorID,

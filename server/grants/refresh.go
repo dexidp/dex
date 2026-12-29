@@ -143,7 +143,7 @@ func (g *refresh) Authorize(ctx context.Context, req *Request, client storage.Cl
 		return g.refreshWithConnector(ctx, conn, connectorData, scopes, tokens.IdentityFromClaims(current.Claims))
 	}
 
-	rawNewToken, ident, err := g.issuer.Refresh.Rotate(ctx, refreshToken, req.refreshID, g.expiry.RefreshStrategy(refreshToken.ConnectorID), freshIdentity)
+	rawNewToken, ident, err := g.issuer.Refresh.Rotate(ctx, refreshToken, req.refreshID, g.expiry.RefreshStrategyForClient(refreshToken.ConnectorID, &client), freshIdentity)
 	if err != nil {
 		if upstreamRejected(err) {
 			g.logger.InfoContext(ctx, "failed to rotate refresh token", "err", err)

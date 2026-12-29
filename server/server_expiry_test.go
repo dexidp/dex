@@ -1,6 +1,10 @@
 package server
 
 import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
+	"net/http"
 	"testing"
 	"time"
 
@@ -93,4 +97,52 @@ func TestConnectorExpiryFollowsStorage(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, tc.want, srv.expiryPolicy.IDTokensValidFor("mock"))
 	}
+}
+
+func TestClientExpiryOverride(t *testing.T) {
+	t0 := time.Date(2050, 1, 1, 0, 0, 0, 0, time.UTC)
+	clock := t0
+	httpServer, s := newTestServer(t, func(c *Config) {
+		c.PasswordConnector = "local"
+		c.Now = func() time.Time { return clock }
+	})
+	defer httpServer.Close()
+	seedLocalPasswordDB(t, s)
+
+	// Written to storage directly: the override is read per request, not cached.
+	require.NoError(t, s.storage.UpdateClient(t.Context(), "test", func(c storage.Client) (storage.Client, error) {
+		c.Expiry = &storage.ConnectorExpiry{
+			IDTokens:      "5m",
+			RefreshTokens: &storage.ConnectorRefreshExpiry{AbsoluteLifetime: "1h"},
+		}
+		return c, nil
+	}))
+
+	refreshToken := doPasswordGrant(t, s)
+	rr := doRefreshGrant(t, s, refreshToken, 0)
+	require.Equal(t, http.StatusOK, rr.Code, "refresh grant failed: %s", rr.Body.String())
+	var resp tokenResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+	claims := decodeJWTClaims(t, resp.IDToken)
+	require.EqualValues(t, t0.Add(5*time.Minute).Unix(), claims["exp"], "the client's ID token lifetime applies")
+
+	clock = t0.Add(2 * time.Hour)
+	rr = doRefreshGrant(t, s, resp.RefreshToken, 0)
+	require.Equal(t, http.StatusBadRequest, rr.Code, "refresh token outlived the client's absolute lifetime: %s", rr.Body.String())
+}
+
+func TestNewServerChecksClientExpiry(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
+	store := memory.New(logger)
+	require.NoError(t, store.CreateClient(t.Context(), storage.Client{
+		ID: "loose", Secret: "s", Expiry: &storage.ConnectorExpiry{IDTokens: "48h"},
+	}))
+
+	_, srv := newTestServer(t, func(c *Config) {
+		c.Storage = store
+		c.Logger = logger
+	})
+	require.Contains(t, buf.String(), "client_id=loose")
+	require.Equal(t, 24*time.Hour, srv.expiryPolicy.IDTokensValidForClient("mock", &storage.Client{ID: "loose", Expiry: &storage.ConnectorExpiry{IDTokens: "48h"}}))
 }

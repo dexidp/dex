@@ -261,13 +261,6 @@ func (h *Handler) introspectRefreshToken(ctx context.Context, token string) (*In
 		return nil, newIntrospectInternalServerError()
 	}
 
-	// Without an absolute lifetime a refresh token never expires on a fixed date,
-	// so exp is left out rather than reported as the issue time.
-	var expiry int64
-	if lifetime := h.ExpiryPolicy.RefreshStrategy(refresh.ConnectorID).AbsoluteLifetime(); lifetime > 0 {
-		expiry = refresh.CreatedAt.Add(lifetime).Unix()
-	}
-
 	client, err := h.Storage.GetClient(ctx, refresh.ClientID)
 	if err != nil {
 		// A deleted client cannot redeem the token; report inactive rather than 500.
@@ -278,6 +271,13 @@ func (h *Handler) introspectRefreshToken(ctx context.Context, token string) (*In
 		}
 		h.Logger.ErrorContext(ctx, "error while fetching client from storage", "err", err.Error())
 		return nil, newIntrospectInternalServerError()
+	}
+
+	// Without an absolute lifetime a refresh token never expires on a fixed date,
+	// so exp is left out rather than reported as the issue time.
+	var expiry int64
+	if lifetime := h.ExpiryPolicy.RefreshStrategyForClient(refresh.ConnectorID, &client).AbsoluteLifetime(); lifetime > 0 {
+		expiry = refresh.CreatedAt.Add(lifetime).Unix()
 	}
 
 	// Standalone clients are not judged by their session. Skip the offline-session

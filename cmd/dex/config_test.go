@@ -208,6 +208,35 @@ func TestStaticClientURIs(t *testing.T) {
 	}
 }
 
+func TestStaticClientExpiry(t *testing.T) {
+	for _, testCase := range []struct {
+		name    string
+		expiry  string
+		wantErr string
+	}{
+		{name: "unset", expiry: `null`},
+		{name: "valid", expiry: `{"idTokens": "10m", "refreshTokens": {"disableRotation": true, "absoluteLifetime": "24h"}}`},
+		{name: "malformed", expiry: `{"idTokens": "ten minutes"}`, wantErr: "parse expiry.idTokens"},
+		{name: "zero", expiry: `{"idTokens": "0s"}`, wantErr: "expiry.idTokens must be positive"},
+		{name: "negative", expiry: `{"refreshTokens": {"validIfNotUsedFor": "-1h"}}`, wantErr: "expiry.refreshTokens.validIfNotUsedFor must not be negative"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			configuration := Config{
+				Issuer:  "http://127.0.0.1:5556/dex",
+				Storage: Storage{Type: "sqlite3", Config: &sql.SQLite3{File: "examples/dex.db"}},
+				Web:     Web{HTTP: "127.0.0.1:5556"},
+			}
+			require.NoError(t, yaml.Unmarshal([]byte(`{"staticClients": [{"id": "app", "expiry": `+testCase.expiry+`}]}`), &configuration))
+			err := configuration.Validate()
+			if testCase.wantErr != "" {
+				require.ErrorContains(t, err, `client "app": invalid expiry: `+testCase.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
 // TestInvalidTLSPreferences: bad cipher suite and curve names must be reported
 // alongside the other config errors instead of hiding them.
 func TestInvalidTLSPreferences(t *testing.T) {

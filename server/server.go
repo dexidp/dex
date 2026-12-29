@@ -103,6 +103,13 @@ func newServer(ctx context.Context, c Config) (*Server, error) {
 		logger:    c.Logger,
 	}
 	s.expiryPolicy = tokens.NewExpiryPolicy(rc.idTokensValidFor, c.RefreshTokenPolicy, s.logger)
+	// Client overrides are read per request; a lowered global value only takes
+	// effect on restart, so stored clients above it are reported once here.
+	if clients, err := s.storage.ListClients(ctx); err != nil {
+		s.logger.WarnContext(ctx, "cannot check client expiry overrides", "err", err)
+	} else {
+		s.expiryPolicy.CheckClients(clients)
+	}
 	s.sessions = &session.Manager{
 		Storage:   s.storage,
 		Config:    c.SessionConfig,

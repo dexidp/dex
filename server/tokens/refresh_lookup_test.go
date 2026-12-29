@@ -72,3 +72,35 @@ func TestLookupRefreshTokenReadsStoredExpiry(t *testing.T) {
 	require.ErrorIs(t, err, ErrRefreshTokenExpired)
 	require.Equal(t, time.Minute, e.RefreshStrategy("strict").AbsoluteLifetime())
 }
+
+func TestLookupRefreshTokenUsesClientExpiryOverride(t *testing.T) {
+	ctx := t.Context()
+	logger := slog.New(slog.DiscardHandler)
+	store := memory.New(logger)
+
+	t0 := time.Date(2050, 1, 1, 0, 0, 0, 0, time.UTC)
+	now := func() time.Time { return t0.Add(2 * time.Minute) }
+	e := NewExpiryPolicy(time.Hour, NewRefreshStrategy(true, 0, 0, 0, now), logger)
+
+	require.NoError(t, store.CreateClient(ctx, storage.Client{
+		ID: "strict",
+		Expiry: &storage.ConnectorExpiry{
+			RefreshTokens: &storage.ConnectorRefreshExpiry{AbsoluteLifetime: "1m"},
+		},
+	}))
+	require.NoError(t, store.CreateClient(ctx, storage.Client{ID: "lax"}))
+	for id, clientID := range map[string]string{"r1": "strict", "r2": "lax", "r3": "deleted"} {
+		require.NoError(t, store.CreateRefresh(ctx, storage.RefreshToken{
+			ID: id, Token: "token", ClientID: clientID, ConnectorID: "conn", CreatedAt: t0, LastUsed: t0,
+		}))
+	}
+
+	_, err := LookupRefreshToken(ctx, store, e, logger, nil, &internal.RefreshToken{RefreshId: "r1", Token: "token"})
+	require.ErrorIs(t, err, ErrRefreshTokenExpired)
+
+	for _, id := range []string{"r2", "r3"} {
+		got, err := LookupRefreshToken(ctx, store, e, logger, nil, &internal.RefreshToken{RefreshId: id, Token: "token"})
+		require.NoError(t, err)
+		require.Equal(t, id, got.ID)
+	}
+}

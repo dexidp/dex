@@ -168,3 +168,23 @@ func TestSignIDTokenUsesConnectorExpiryOverride(t *testing.T) {
 	require.Equal(t, now.Add(time.Hour), expiryGlobal.UTC(),
 		"unknown connector must fall back to global")
 }
+
+func TestSignIDTokenUsesClientExpiryOverride(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC()
+
+	expiry := NewExpiryPolicy(time.Hour, nil, slog.New(slog.DiscardHandler))
+	require.NoError(t, expiry.Upsert("short", &storage.ConnectorExpiry{IDTokens: "5m"}))
+	iss, _ := newTestIssuerWithExpiry(t, expiry, func() time.Time { return now })
+
+	auth := testAuthorization()
+	auth.Client.Expiry = &storage.ConnectorExpiry{IDTokens: "10m"}
+	_, got, err := iss.SignIDToken(ctx, auth, "", "")
+	require.NoError(t, err)
+	require.Equal(t, now.Add(10*time.Minute), got.UTC(), "client override must apply")
+
+	auth.ConnectorID = "short"
+	_, got, err = iss.SignIDToken(ctx, auth, "", "")
+	require.NoError(t, err)
+	require.Equal(t, now.Add(5*time.Minute), got.UTC(), "the stricter connector override must win")
+}

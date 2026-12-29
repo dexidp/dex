@@ -211,3 +211,88 @@ func checkCeiling(field string, d, ceiling time.Duration, zero zeroMeaning) erro
 	}
 	return nil
 }
+
+// IDTokensValidForClient returns the lifetime of ID tokens issued through the
+// given connector to the given client: the shorter of the connector's and the
+// client's value. The client override is read from client on each call, not
+// cached, so a client updated or deleted through another replica takes effect
+// on its next token. An invalid client override is ignored with a warning, and
+// one looser than the global value is clamped to it.
+func (e *ExpiryPolicy) IDTokensValidForClient(connID string, client *storage.Client) time.Duration {
+	d := e.IDTokensValidFor(connID)
+	o := e.clientOverride(client)
+	if o.IDTokensValidFor != 0 && o.IDTokensValidFor < d {
+		return o.IDTokensValidFor
+	}
+	return d
+}
+
+// RefreshStrategyForClient returns the refresh-token strategy for tokens issued
+// through the given connector to the given client, combining both overrides
+// field by field: the stricter value wins, and a limit set on one side wins
+// over 0 (no limit) on the other. Rotation is enabled when either enables it.
+func (e *ExpiryPolicy) RefreshStrategyForClient(connID string, client *storage.Client) *RefreshStrategy {
+	s := e.RefreshStrategy(connID)
+	o := e.clientOverride(client)
+	if o.RefreshStrategy == nil {
+		return s
+	}
+	c := o.RefreshStrategy
+	if s == nil {
+		return c
+	}
+	return NewRefreshStrategy(
+		s.rotate || c.rotate,
+		stricterLimit(s.absoluteLifetime, c.absoluteLifetime),
+		stricterLimit(s.validIfNotUsedFor, c.validIfNotUsedFor),
+		min(s.reuseInterval, c.reuseInterval),
+		s.now,
+	)
+}
+
+// stricterLimit returns the shorter of two lifetimes where 0 means no limit.
+func stricterLimit(a, b time.Duration) time.Duration {
+	if a == 0 {
+		return b
+	}
+	if b == 0 {
+		return a
+	}
+	return min(a, b)
+}
+
+// clientOverride parses a client's expiry override against the global values.
+// The zero override, which inherits everything, is returned for a nil client, a
+// client without an override, or an invalid one.
+func (e *ExpiryPolicy) clientOverride(client *storage.Client) connectorExpiryOverride {
+	if client == nil || client.Expiry == nil {
+		return connectorExpiryOverride{}
+	}
+	o, loosened, err := e.build(client.Expiry)
+	if err != nil {
+		e.logger.Warn("ignoring invalid client expiry override", "client_id", client.ID, "err", err)
+		return connectorExpiryOverride{}
+	}
+	if loosened != nil {
+		e.logger.Debug("client expiry override is looser than the global config, using the global value", "client_id", client.ID, "err", loosened)
+	}
+	return o
+}
+
+// CheckClients logs a warning for each client whose expiry override is invalid
+// or looser than the global config. The global values only change on restart,
+// so the server calls it once at startup.
+func (e *ExpiryPolicy) CheckClients(clients []storage.Client) {
+	for _, c := range clients {
+		if c.Expiry == nil {
+			continue
+		}
+		_, loosened, err := e.build(c.Expiry)
+		switch {
+		case err != nil:
+			e.logger.Warn("client expiry override is invalid and is ignored", "client_id", c.ID, "err", err)
+		case loosened != nil:
+			e.logger.Warn("client expiry override is looser than the global config, using the global value", "client_id", c.ID, "err", loosened)
+		}
+	}
+}

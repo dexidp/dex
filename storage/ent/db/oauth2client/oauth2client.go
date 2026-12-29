@@ -41,6 +41,8 @@ const (
 	FieldInitiateLoginURI = "initiate_login_uri"
 	// FieldClientCredentialsClaims holds the string denoting the client_credentials_claims field in the database.
 	FieldClientCredentialsClaims = "client_credentials_claims"
+	// FieldExpiry holds the string denoting the expiry field in the database.
+	FieldExpiry = "expiry"
 	// Table holds the table name of the oauth2client in the database.
 	Table = "oauth2clients"
 )
@@ -63,6 +65,7 @@ var Columns = []string{
 	FieldRefreshTokenLifetime,
 	FieldInitiateLoginURI,
 	FieldClientCredentialsClaims,
+	FieldExpiry,
 }
 
 // ValidColumn reports if the column name is valid (part of the table columns).

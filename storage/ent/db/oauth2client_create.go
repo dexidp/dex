@@ -134,6 +134,12 @@ func (_c *OAuth2ClientCreate) SetClientCredentialsClaims(v *storage.ClientCreden
 	return _c
 }
 
+// SetExpiry sets the "expiry" field.
+func (_c *OAuth2ClientCreate) SetExpiry(v *storage.ConnectorExpiry) *OAuth2ClientCreate {
+	_c.mutation.SetExpiry(v)
+	return _c
+}
+
 // SetID sets the "id" field.
 func (_c *OAuth2ClientCreate) SetID(v string) *OAuth2ClientCreate {
 	_c.mutation.SetID(v)
@@ -302,6 +308,10 @@ func (_c *OAuth2ClientCreate) createSpec() (*OAuth2Client, *sqlgraph.CreateSpec)
 	if value, ok := _c.mutation.ClientCredentialsClaims(); ok {
 		_spec.SetField(oauth2client.FieldClientCredentialsClaims, field.TypeJSON, value)
 		_node.ClientCredentialsClaims = value
+	}
+	if value, ok := _c.mutation.Expiry(); ok {
+		_spec.SetField(oauth2client.FieldExpiry, field.TypeJSON, value)
+		_node.Expiry = value
 	}
 	return _node, _spec
 }

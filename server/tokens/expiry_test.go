@@ -1,7 +1,9 @@
 package tokens
 
 import (
+	"bytes"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -195,4 +197,97 @@ func TestExpiryUpsertClampsToGlobal(t *testing.T) {
 	require.Equal(t, 24*time.Hour, s.absoluteLifetime)
 	require.Equal(t, time.Hour, s.validIfNotUsedFor, "a stricter field must survive")
 	require.Equal(t, 3*time.Second, s.reuseInterval)
+}
+
+func TestExpiryIDTokensValidForClient(t *testing.T) {
+	e := NewExpiryPolicy(time.Hour, nil, slog.New(slog.DiscardHandler))
+	require.NoError(t, e.Upsert("conn", &storage.ConnectorExpiry{IDTokens: "10m"}))
+
+	tests := []struct {
+		name   string
+		connID string
+		client *storage.Client
+		want   time.Duration
+	}{
+		{"nil client", "conn", nil, 10 * time.Minute},
+		{"client without override", "conn", &storage.Client{ID: "c"}, 10 * time.Minute},
+		{"client stricter than connector", "conn", &storage.Client{ID: "c", Expiry: &storage.ConnectorExpiry{IDTokens: "5m"}}, 5 * time.Minute},
+		{"connector stricter than client", "conn", &storage.Client{ID: "c", Expiry: &storage.ConnectorExpiry{IDTokens: "30m"}}, 10 * time.Minute},
+		{"client override without connector override", "other", &storage.Client{ID: "c", Expiry: &storage.ConnectorExpiry{IDTokens: "30m"}}, 30 * time.Minute},
+		{"looser client override is clamped", "other", &storage.Client{ID: "c", Expiry: &storage.ConnectorExpiry{IDTokens: "48h"}}, time.Hour},
+		{"invalid client override is ignored", "conn", &storage.Client{ID: "c", Expiry: &storage.ConnectorExpiry{IDTokens: "bogus"}}, 10 * time.Minute},
+		{"refresh-only client override", "conn", &storage.Client{ID: "c", Expiry: &storage.ConnectorExpiry{
+			RefreshTokens: &storage.ConnectorRefreshExpiry{AbsoluteLifetime: "1h"},
+		}}, 10 * time.Minute},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, e.IDTokensValidForClient(tc.connID, tc.client))
+		})
+	}
+}
+
+func TestExpiryRefreshStrategyForClient(t *testing.T) {
+	enableRotation := false
+	global := NewRefreshStrategy(false, 0, 0, 3*time.Second, nil)
+	e := NewExpiryPolicy(time.Hour, global, slog.New(slog.DiscardHandler))
+	require.NoError(t, e.Upsert("conn", &storage.ConnectorExpiry{
+		RefreshTokens: &storage.ConnectorRefreshExpiry{AbsoluteLifetime: "24h", ReuseInterval: "2s"},
+	}))
+
+	require.Same(t, global, e.RefreshStrategyForClient("other", nil))
+	require.Same(t, global, e.RefreshStrategyForClient("other", &storage.Client{ID: "c"}))
+	require.Same(t, global, e.RefreshStrategyForClient("other", &storage.Client{ID: "c", Expiry: &storage.ConnectorExpiry{IDTokens: "1m"}}),
+		"id-token-only client override should not replace the refresh strategy")
+
+	client := &storage.Client{ID: "c", Expiry: &storage.ConnectorExpiry{
+		RefreshTokens: &storage.ConnectorRefreshExpiry{
+			DisableRotation:   &enableRotation,
+			AbsoluteLifetime:  "48h",
+			ValidIfNotUsedFor: "1h",
+			ReuseInterval:     "1s",
+		},
+	}}
+	s := e.RefreshStrategyForClient("conn", client)
+	require.True(t, s.RotationEnabled(), "rotation enabled on either side wins")
+	require.Equal(t, 24*time.Hour, s.absoluteLifetime, "the shorter lifetime wins")
+	require.Equal(t, time.Hour, s.validIfNotUsedFor, "a limit wins over no limit")
+	require.Equal(t, time.Second, s.reuseInterval, "the shorter reuse interval wins")
+
+	client.Expiry.RefreshTokens.AbsoluteLifetime = "12h"
+	require.Equal(t, 12*time.Hour, e.RefreshStrategyForClient("conn", client).absoluteLifetime,
+		"the client override is read on each call")
+
+	client.Expiry.RefreshTokens.AbsoluteLifetime = "bogus"
+	require.Equal(t, 24*time.Hour, e.RefreshStrategyForClient("conn", client).absoluteLifetime,
+		"an invalid client override is ignored")
+}
+
+func TestExpiryRefreshStrategyForClientNoGlobal(t *testing.T) {
+	e := NewExpiryPolicy(time.Hour, nil, slog.New(slog.DiscardHandler))
+	s := e.RefreshStrategyForClient("conn", &storage.Client{ID: "c", Expiry: &storage.ConnectorExpiry{
+		RefreshTokens: &storage.ConnectorRefreshExpiry{AbsoluteLifetime: "1h"},
+	}})
+	require.NotNil(t, s)
+	require.Equal(t, time.Hour, s.absoluteLifetime)
+}
+
+func TestExpiryCheckClients(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
+	e := NewExpiryPolicy(time.Hour, NewRefreshStrategy(true, 24*time.Hour, 0, 0, nil), logger)
+
+	e.CheckClients([]storage.Client{
+		{ID: "plain"},
+		{ID: "strict", Expiry: &storage.ConnectorExpiry{IDTokens: "5m"}},
+		{ID: "loose", Expiry: &storage.ConnectorExpiry{IDTokens: "48h"}},
+		{ID: "broken", Expiry: &storage.ConnectorExpiry{RefreshTokens: &storage.ConnectorRefreshExpiry{AbsoluteLifetime: "bogus"}}},
+	})
+
+	out := buf.String()
+	require.Equal(t, 2, strings.Count(out, "level=WARN"), out)
+	require.Contains(t, out, "client_id=loose")
+	require.Contains(t, out, "client_id=broken")
+	require.NotContains(t, out, "client_id=strict")
+	require.NotContains(t, out, "client_id=plain")
 }

@@ -29,6 +29,10 @@ message Client {
   repeated string grant_types = 13;
   // Where the client starts a login that a SAML provider asked for (OIDC Core 1.0 Section 4).
   string initiate_login_uri = 14;
+  // Overrides of the global token lifetimes for this client, with the same
+  // fields and rules as a connector's. They may only be stricter than the
+  // global values, and the stricter of a client's and a connector's applies.
+  ConnectorExpiry expiry = 15;
 }
 
 // ClientInfo represents an OAuth2 client without sensitive information.
@@ -46,6 +50,7 @@ message ClientInfo {
   string refresh_token_lifetime = 11;
   repeated string grant_types = 12;
   string initiate_login_uri = 13;
+  ConnectorExpiry expiry = 14;
 }
 
 // GetClientReq is a request to retrieve client details.
@@ -124,6 +129,8 @@ message UpdateClientReq {
     GrantTypes grant_types = 17;
     // Absent preserves the URI; an empty string clears it.
     optional string initiate_login_uri = 18;
+    // Absent preserves the override; set without a value clears it.
+    ConnectorExpiryUpdate new_expiry = 19;
 }
 
 // UpdateClientResp returns the response from updating a client.

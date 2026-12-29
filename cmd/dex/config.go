@@ -20,6 +20,7 @@ import (
 	"github.com/dexidp/dex/server/connectors"
 	"github.com/dexidp/dex/server/oauth2"
 	"github.com/dexidp/dex/server/signer"
+	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
 	"github.com/dexidp/dex/storage/ent"
 	"github.com/dexidp/dex/storage/etcd"
@@ -88,6 +89,11 @@ type MFAConfig struct {
 	DefaultMFAChain []string `json:"defaultMFAChain"`
 }
 
+// expirySyntax checks only the syntax of an expiry override: it sets no global
+// value an override could loosen. The ceilings are checked against the parsed
+// global config once the server starts.
+var expirySyntax = tokens.NewExpiryPolicy(0, tokens.NewRefreshStrategy(false, 0, 0, 0, nil), slog.New(slog.DiscardHandler))
+
 // Validate the configuration
 func (c Config) Validate() error {
 	// Fast checks. Perform these first for a more responsive CLI.
@@ -150,6 +156,9 @@ func (c Config) Validate() error {
 		}
 		if err := client.ValidateURIs(); err != nil {
 			return fmt.Errorf("staticClients: client %q: %w", client.ID, err)
+		}
+		if err := expirySyntax.Validate(client.Expiry); err != nil {
+			return fmt.Errorf("staticClients: client %q: invalid expiry: %w", client.ID, err)
 		}
 		if client.IDJAGPolicy != nil && !c.OAuth2.TokenExchange.idJAGEnabled() {
 			return fmt.Errorf("staticClients: client %q has idJAGPolicies but %s is not listed in oauth2.tokenExchange.tokenTypes", client.ID, oauth2.TokenTypeIDJAG)

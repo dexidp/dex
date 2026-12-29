@@ -50,7 +50,6 @@ func LookupRefreshToken(ctx context.Context, s storage.Storage, expiry *ExpiryPo
 		logger.ErrorContext(ctx, "failed to load connector expiry", "connector_id", refresh.ConnectorID, "err", err)
 		return nil, fmt.Errorf("load connector expiry: %w", err)
 	}
-	strategy := expiry.RefreshStrategy(refresh.ConnectorID)
 
 	// Only check the client when one was provided (introspection does not).
 	// https://datatracker.ietf.org/doc/html/rfc6749#section-5.2
@@ -58,6 +57,17 @@ func LookupRefreshToken(ctx context.Context, s storage.Storage, expiry *ExpiryPo
 		logger.ErrorContext(ctx, "trying to claim token for different client", "client_id", *clientID, "refresh_client_id", refresh.ClientID)
 		return nil, ErrRefreshTokenClaimedByOtherClient
 	}
+
+	// The client's override is read from storage on each lookup, not cached. A
+	// client deleted since falls back to the connector's and the global values.
+	var client *storage.Client
+	if c, err := s.GetClient(ctx, refresh.ClientID); err == nil {
+		client = &c
+	} else if !errors.Is(err, storage.ErrNotFound) {
+		logger.ErrorContext(ctx, "failed to load client expiry", "client_id", refresh.ClientID, "err", err)
+		return nil, fmt.Errorf("load client expiry: %w", err)
+	}
+	strategy := expiry.RefreshStrategyForClient(refresh.ConnectorID, client)
 
 	// Constant-time comparison of the token secret: introspection reaches this
 	// path unauthenticated, so a byte-by-byte '!=' would leak the secret via
