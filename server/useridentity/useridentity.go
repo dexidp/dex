@@ -54,7 +54,7 @@ func RecordLogin(ctx context.Context, s storage.Storage, logger *slog.Logger, no
 		return fmt.Errorf("failed to look up user identity: %w", err)
 	}
 
-	if err := checkLock(ctx, logger, now, stored); err != nil {
+	if err := CheckIdentityLock(ctx, logger, now, stored); err != nil {
 		return err
 	}
 
@@ -83,10 +83,11 @@ func CheckLock(ctx context.Context, s storage.Storage, logger *slog.Logger, now 
 		logger.ErrorContext(ctx, "failed to get user identity", "err", err)
 		return fmt.Errorf("failed to look up user identity: %w", err)
 	}
-	return checkLock(ctx, logger, now, stored)
+	return CheckIdentityLock(ctx, logger, now, stored)
 }
 
-func checkLock(ctx context.Context, logger *slog.Logger, now func() time.Time, stored storage.UserIdentity) error {
+// CheckIdentityLock is CheckLock for an identity that is already loaded.
+func CheckIdentityLock(ctx context.Context, logger *slog.Logger, now func() time.Time, stored storage.UserIdentity) error {
 	if stored.BlockedUntil.IsZero() || !now().Before(stored.BlockedUntil) {
 		return nil
 	}

@@ -1,6 +1,7 @@
 package authflow
 
 import (
+	"context"
 	"crypto"
 	"log/slog"
 	"net/http"
@@ -485,6 +486,17 @@ func TestCreateOrUpdateAuthSession(t *testing.T) {
 	})
 }
 
+// countIdentityReads counts the reads of user identities.
+type countIdentityReads struct {
+	storage.Storage
+	reads int
+}
+
+func (s *countIdentityReads) GetUserIdentity(ctx context.Context, userID, connectorID string) (storage.UserIdentity, error) {
+	s.reads++
+	return s.Storage.GetUserIdentity(ctx, userID, connectorID)
+}
+
 // setupSessionLoginFixture creates the necessary storage objects for trySessionLogin tests.
 func setupSessionLoginFixture(t *testing.T, s *sessionTestServer) storage.AuthRequest {
 	t.Helper()
@@ -625,6 +637,16 @@ func TestTrySessionLogin(t *testing.T) {
 
 		lock(s.Now().Add(-time.Hour))
 		assert.True(t, s.trySessionLogin(ctx, sessionCookieRequest("test-nonce"), httptest.NewRecorder(), &authReq))
+	})
+
+	t.Run("identity is read once", func(t *testing.T) {
+		s := newTestSessionServer(t)
+		authReq := setupSessionLoginFixture(t, s)
+		counter := &countIdentityReads{Storage: s.Storage}
+		s.Storage = counter
+
+		assert.True(t, s.trySessionLogin(ctx, sessionCookieRequest("test-nonce"), httptest.NewRecorder(), &authReq))
+		assert.Equal(t, 1, counter.reads)
 	})
 
 	t.Run("connector mismatch returns false", func(t *testing.T) {
