@@ -136,7 +136,7 @@ func (h *Handler) handleTOTPVerify(w http.ResponseWriter, r *http.Request, ctx c
 				return
 			}
 
-			secret = &storage.MFASecret{
+			newSecret := &storage.MFASecret{
 				AuthenticatorID: authenticatorID,
 				Type:            "TOTP",
 				Secret:          generated.String(),
@@ -144,11 +144,19 @@ func (h *Handler) handleTOTPVerify(w http.ResponseWriter, r *http.Request, ctx c
 				CreatedAt:       h.Now(),
 			}
 
+			// Another request may have stored a secret since the identity was read.
+			// Keep it and show that one, so the QR code always matches the stored
+			// secret and an enrolled authenticator is never replaced.
 			if err := h.Storage.UpdateUserIdentity(ctx, authReq.Claims.UserID, authReq.ConnectorID, func(old storage.UserIdentity) (storage.UserIdentity, error) {
+				if stored := old.MFASecrets[authenticatorID]; stored != nil {
+					secret = stored
+					return old, nil
+				}
 				if old.MFASecrets == nil {
 					old.MFASecrets = make(map[string]*storage.MFASecret)
 				}
-				old.MFASecrets[authenticatorID] = secret
+				old.MFASecrets[authenticatorID] = newSecret
+				secret = newSecret
 				return old, nil
 			}); err != nil {
 				h.Logger.ErrorContext(ctx, "failed to store MFA secret", "err", err)
