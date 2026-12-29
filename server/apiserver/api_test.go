@@ -2081,6 +2081,12 @@ func TestMissingSessionsIdentitiesCRUDFeatureFlag(t *testing.T) {
 	if _, err := client.DeleteUserIdentity(ctx, &api.DeleteUserIdentityReq{UserId: "u", ConnectorId: "c"}); err == nil {
 		t.Error("DeleteUserIdentity should fail without feature flag")
 	}
+	if _, err := client.LockUserIdentity(ctx, &api.LockUserIdentityReq{UserId: "u", ConnectorId: "c", BlockedUntil: time.Now().Add(time.Hour).Unix()}); err == nil {
+		t.Error("LockUserIdentity should fail without feature flag")
+	}
+	if _, err := client.UnlockUserIdentity(ctx, &api.UnlockUserIdentityReq{UserId: "u", ConnectorId: "c"}); err == nil {
+		t.Error("UnlockUserIdentity should fail without feature flag")
+	}
 	if _, err := client.ResetMFA(ctx, &api.ResetMFAReq{UserId: "u", ConnectorId: "c"}); err == nil {
 		t.Error("ResetMFA should fail without feature flag")
 	}
