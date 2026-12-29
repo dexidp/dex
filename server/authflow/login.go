@@ -15,6 +15,7 @@ import (
 	"github.com/dexidp/dex/connector"
 	"github.com/dexidp/dex/server/connectors"
 	"github.com/dexidp/dex/server/oauth2"
+	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
 )
 
@@ -125,7 +126,7 @@ func (h *Handler) handleConnectorLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	scopes := h.connectorScopes(authReq.Scopes)
+	scopes := tokens.ConnectorScopes(authReq.Scopes, h.Sessions.Enabled())
 
 	switch r.Method {
 	case http.MethodGet:

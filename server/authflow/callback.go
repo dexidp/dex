@@ -12,6 +12,7 @@ import (
 
 	"github.com/dexidp/dex/connector"
 	"github.com/dexidp/dex/server/connectors"
+	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
 )
 
@@ -71,14 +72,14 @@ func (h *Handler) handleConnectorCallback(w http.ResponseWriter, r *http.Request
 			h.renderError(r, w, http.StatusBadRequest, "Invalid request")
 			return
 		}
-		identity, err = conn.HandleCallback(h.connectorScopes(authReq.Scopes), authReq.ConnectorData, r)
+		identity, err = conn.HandleCallback(tokens.ConnectorScopes(authReq.Scopes, h.Sessions.Enabled()), authReq.ConnectorData, r)
 	case connector.SAMLConnector:
 		if r.Method != http.MethodPost {
 			h.Logger.ErrorContext(r.Context(), "OAuth2 request mapped to SAML connector")
 			h.renderError(r, w, http.StatusBadRequest, "Invalid request")
 			return
 		}
-		identity, err = conn.HandlePOST(h.connectorScopes(authReq.Scopes), r.PostFormValue("SAMLResponse"), authReq.ID)
+		identity, err = conn.HandlePOST(tokens.ConnectorScopes(authReq.Scopes, h.Sessions.Enabled()), r.PostFormValue("SAMLResponse"), authReq.ID)
 	default:
 		h.renderError(r, w, http.StatusInternalServerError, "Requested resource does not exist.")
 		return

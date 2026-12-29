@@ -138,18 +138,3 @@ func (h *Handler) finalizeLogin(ctx context.Context, identity connector.Identity
 	// create the session and advance the flow.
 	return h.Storage.GetAuthRequest(ctx, authReq.ID)
 }
-
-// connectorScopes translates the scopes of an authorization request into the
-// scopes a connector gets for the login.
-//
-// With sessions enabled the identity of a login is stored and reused for other
-// clients of the session, which may request other scopes. So it has to be
-// complete: the connector is asked for groups whatever this client requested.
-// The groups claim still goes only into tokens issued with the groups scope.
-func (h *Handler) connectorScopes(scopes []string) connector.Scopes {
-	s := tokens.ParseScopes(scopes)
-	if h.Sessions.Enabled() {
-		s.Groups = true
-	}
-	return s
-}
