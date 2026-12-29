@@ -1,6 +1,7 @@
 package cel_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -181,4 +182,51 @@ func TestCompileTimeCostOfFunctionResults(t *testing.T) {
 		dex.groupMatches(identity.groups, 'team:*').exists(g2, g1.lowerAscii() == g2.lowerAscii()))`)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "exceeds budget")
+}
+
+// The default bound for list items applies only to lists returned by
+// functions. For a literal list the checker knows the size of every item, and
+// that size must stay in the estimate.
+func TestCompileTimeCostKeepsLiteralItemSizes(t *testing.T) {
+	vars := append(dexcel.IdentityVariables(), dexcel.RequestVariables()...)
+	long := strings.Repeat("a", 4*dexcel.DefaultStringMaxLength)
+
+	tests := map[string]struct {
+		budget  uint64
+		expr    string
+		wantErr bool
+	}{
+		"short literal item fits a small budget": {
+			budget: 20,
+			expr:   `['x'].exists(g, g.lowerAscii() == 'x')`,
+		},
+		"short literal item by index fits a small budget": {
+			budget: 15,
+			expr:   `['x'][0].lowerAscii() == 'x'`,
+		},
+		"long literal item is counted in full": {
+			budget:  uint64(len(long)),
+			expr:    `['` + long + `'].exists(g, g.lowerAscii() == 'x')`,
+			wantErr: true,
+		},
+		"literal list inside a loop over a function result": {
+			budget: 3000,
+			expr:   `dex.groupMatches(identity.groups, 'team:*').exists(g, ['x'].exists(g, g.lowerAscii() == 'x'))`,
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			compiler, err := dexcel.NewCompiler(vars, dexcel.WithCostBudget(tc.budget))
+			require.NoError(t, err)
+
+			_, err = compiler.CompileBool(tc.expr)
+			if tc.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "exceeds budget")
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
 }
