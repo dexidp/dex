@@ -355,7 +355,7 @@ func (c *conn) CreateRefresh(ctx context.Context, r storage.RefreshToken) error 
 }
 
 func (c *conn) UpdateRefreshToken(ctx context.Context, id string, updater func(old storage.RefreshToken) (storage.RefreshToken, error)) error {
-	return c.ExecTx(func(tx *trans) error {
+	return c.execTxWithRetry(func(tx *trans) error {
 		query := selectRefresh
 		// MySQL's default isolation permits two readers to see the same
 		// unreserved row. Serialize the read with the following update.
@@ -399,7 +399,7 @@ func (c *conn) UpdateRefreshToken(ctx context.Context, id string, updater func(o
 			r.Token, r.ObsoleteToken, r.CreatedAt, r.LastUsed, encoder(r.Rotation), id,
 		)
 		if err != nil {
-			return fmt.Errorf("update refresh token: %v", err)
+			return fmt.Errorf("update refresh token: %w", err)
 		}
 		return nil
 	})
@@ -462,7 +462,7 @@ func scanRefresh(s scanner) (r storage.RefreshToken, err error) {
 		if err == sql.ErrNoRows {
 			return r, storage.ErrNotFound
 		}
-		return r, fmt.Errorf("scan refresh_token: %v", err)
+		return r, fmt.Errorf("scan refresh_token: %w", err)
 	}
 	if rotation != nil {
 		if err := json.Unmarshal(rotation, &r.Rotation); err != nil {
@@ -815,7 +815,7 @@ func (c *conn) CreateOfflineSessions(ctx context.Context, s storage.OfflineSessi
 }
 
 func (c *conn) UpdateOfflineSessions(ctx context.Context, userID string, connID string, updater func(s storage.OfflineSessions) (storage.OfflineSessions, error)) error {
-	return c.ExecTx(func(tx *trans) error {
+	return c.execTxWithRetry(func(tx *trans) error {
 		s, err := getOfflineSessions(ctx, tx, userID, connID)
 		if err != nil {
 			return err
@@ -835,7 +835,7 @@ func (c *conn) UpdateOfflineSessions(ctx context.Context, userID string, connID 
 			encoder(newSession.Refresh), newSession.ConnectorData, s.UserID, s.ConnID,
 		)
 		if err != nil {
-			return fmt.Errorf("update offline session: %v", err)
+			return fmt.Errorf("update offline session: %w", err)
 		}
 		return nil
 	})
@@ -862,7 +862,7 @@ func scanOfflineSessions(s scanner) (o storage.OfflineSessions, err error) {
 		if err == sql.ErrNoRows {
 			return o, storage.ErrNotFound
 		}
-		return o, fmt.Errorf("select offline session: %v", err)
+		return o, fmt.Errorf("select offline session: %w", err)
 	}
 	return o, nil
 }
