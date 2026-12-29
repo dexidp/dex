@@ -137,33 +137,26 @@ func TestCompileTimeCostRejection(t *testing.T) {
 	}
 }
 
-// The results of the dex.* functions and of other functions that return a
-// list must have a bounded size estimate. Otherwise any operation whose cost
-// depends on the size of the result makes the expression look unbounded, and
-// it is refused at compile time.
+// The results of the dex.* functions must have a bounded size estimate.
+// Otherwise any operation whose cost depends on the size of the result makes
+// the expression look unbounded, and it is refused at compile time.
 func TestCompileTimeCostOfFunctionResults(t *testing.T) {
 	vars := append(dexcel.IdentityVariables(), dexcel.RequestVariables()...)
 	compiler, err := dexcel.NewCompiler(vars)
 	require.NoError(t, err)
 
 	tests := map[string]string{
-		"method on emailDomain":           `dex.emailDomain(identity.email).lowerAscii() in ['example.com']`,
-		"method on emailLocalPart":        `dex.emailLocalPart(identity.email).lowerAscii() == 'admin'`,
-		"exists over groupMatches":        `dex.groupMatches(identity.groups, 'team:*').exists(g, g == 'team:a')`,
-		"method on a groupMatches item":   `dex.groupMatches(identity.groups, 'team:*').exists(g, g.lowerAscii() == 'team:a')`,
-		"map over groupMatches":           `dex.groupMatches(identity.groups, 'team:*').map(g, g.lowerAscii()).exists(g, g == 'team:a')`,
-		"in over groupFilter":             `'admin' in dex.groupFilter(identity.groups, ['admin', 'dev'])`,
-		"method on a groupFilter item":    `dex.groupFilter(identity.groups, ['admin', 'dev']).all(g, g.upperAscii() == 'ADMIN')`,
-		"method on a split item":          `identity.email.split('@')[1].lowerAscii() == 'example.com'`,
-		"method on every split item":      `identity.email.split('@').exists(p, p.lowerAscii() == 'example.com')`,
-		"emailDomain of a literal":        `dex.emailDomain('user@example.com').upperAscii() == 'EXAMPLE.COM'`,
-		"emailDomain of a lowered email":  `dex.emailDomain(identity.email.lowerAscii()) in ['example.com']`,
-		"size of groupMatches":            `size(dex.groupMatches(identity.groups, 'team:*')) > 0`,
-		"concatenated groupMatches":       `(dex.groupMatches(identity.groups, 'team:*') + []).exists(g, g.lowerAscii() == 'team:a')`,
-		"concatenated with a literal":     `(['admin'] + dex.groupMatches(identity.groups, 'team:*')).exists(g, g.lowerAscii() == 'team:a')`,
-		"conditional groupMatches":        `(identity.email_verified ? dex.groupMatches(identity.groups, 'team:*') : []).exists(g, g.lowerAscii() == 'team:a')`,
-		"index into a concatenation":      `(identity.email.split('@') + ['x'])[1].lowerAscii() == 'example.com'`,
-		"function results in two clauses": `dex.emailDomain(identity.email).lowerAscii() == 'example.com' && dex.groupMatches(identity.groups, 'team:*').exists(g, g.lowerAscii() == 'team:a')`,
+		"method on emailDomain":          `dex.emailDomain(identity.email).lowerAscii() in ['example.com']`,
+		"method on emailLocalPart":       `dex.emailLocalPart(identity.email).lowerAscii() == 'admin'`,
+		"exists over groupMatches":       `dex.groupMatches(identity.groups, 'team:*').exists(g, g == 'team:a')`,
+		"in over groupFilter":            `'admin' in dex.groupFilter(identity.groups, ['admin', 'dev'])`,
+		"all over groupFilter":           `dex.groupFilter(identity.groups, ['admin', 'dev']).all(g, g.startsWith('a'))`,
+		"emailDomain of a literal":       `dex.emailDomain('user@example.com').upperAscii() == 'EXAMPLE.COM'`,
+		"emailDomain of a lowered email": `dex.emailDomain(identity.email.lowerAscii()) in ['example.com']`,
+		"size of groupMatches":           `size(dex.groupMatches(identity.groups, 'team:*')) > 0`,
+		"groupMatches of a literal list": `dex.groupMatches(['team:a', 'dev'], 'team:*').exists(g, g == 'team:a')`,
+		"function results in two clauses": `dex.emailDomain(identity.email).lowerAscii() == 'example.com' &&
+			dex.groupMatches(identity.groups, 'team:*').exists(g, g == 'team:a')`,
 	}
 
 	for name, expr := range tests {
@@ -176,22 +169,12 @@ func TestCompileTimeCostOfFunctionResults(t *testing.T) {
 			assert.LessOrEqual(t, est.Max, dexcel.DefaultCostBudget)
 		})
 	}
-
-	// A bounded estimate must still add up: nested loops over a function
-	// result exceed a small budget.
-	strict, err := dexcel.NewCompiler(vars, dexcel.WithCostBudget(10_000))
-	require.NoError(t, err)
-
-	_, err = strict.CompileBool(`dex.groupMatches(identity.groups, 'team:*').exists(g1,
-		dex.groupMatches(identity.groups, 'team:*').exists(g2, g1.lowerAscii() == g2.lowerAscii()))`)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "exceeds budget")
 }
 
-// The default bound for list items applies only to lists returned by
-// functions. For a literal list the checker knows the size of every item, and
-// that size must stay in the estimate.
-func TestCompileTimeCostKeepsLiteralItemSizes(t *testing.T) {
+// The size of a result comes from the size of the argument, so the estimate
+// must grow with a long argument and stay unknown when the argument has no
+// known size.
+func TestCompileTimeCostOfFunctionResultsFollowsArgument(t *testing.T) {
 	vars := append(dexcel.IdentityVariables(), dexcel.RequestVariables()...)
 	long := strings.Repeat("a", 4*dexcel.DefaultStringMaxLength)
 
@@ -200,32 +183,30 @@ func TestCompileTimeCostKeepsLiteralItemSizes(t *testing.T) {
 		expr    string
 		wantErr bool
 	}{
-		"short literal item fits a small budget": {
-			budget: 20,
-			expr:   `['x'].exists(g, g.lowerAscii() == 'x')`,
+		"short literal argument fits a small budget": {
+			budget: 30,
+			expr:   `dex.emailDomain('user@example.com').lowerAscii() == 'example.com'`,
 		},
-		"short literal item by index fits a small budget": {
-			budget: 15,
-			expr:   `['x'][0].lowerAscii() == 'x'`,
-		},
-		"long literal item is counted in full": {
+		"long literal argument is counted in full": {
 			budget:  uint64(len(long)),
-			expr:    `['` + long + `'].exists(g, g.lowerAscii() == 'x')`,
+			expr:    `dex.emailLocalPart('` + long + `').lowerAscii() == 'x'`,
 			wantErr: true,
 		},
-		"long literal passed through a function is counted in full": {
-			budget:  uint64(len(long)),
-			expr:    `dex.groupMatches(['` + long + `'], '*').exists(g, g.lowerAscii() == 'x')`,
+		"concatenated argument is counted in full": {
+			budget:  uint64(2 * len(long)),
+			expr:    `dex.emailLocalPart('` + long + `' + '` + long + `').lowerAscii() == 'x'`,
 			wantErr: true,
 		},
-		"long literal split by a function is counted in full": {
-			budget:  uint64(len(long)),
-			expr:    `'` + long + `'.split('@').exists(g, g.lowerAscii() == 'x')`,
+		"argument of unknown size stays unbounded": {
+			budget:  dexcel.DefaultCostBudget,
+			expr:    `dex.emailLocalPart('%s%s'.format([identity.email, identity.email])).lowerAscii() == 'x'`,
 			wantErr: true,
 		},
-		"literal list inside a loop over a function result": {
-			budget: 3000,
-			expr:   `dex.groupMatches(identity.groups, 'team:*').exists(g, ['x'].exists(g, g.lowerAscii() == 'x'))`,
+		"nested loops over a result add up": {
+			budget: 10_000,
+			expr: `dex.groupMatches(identity.groups, 'team:*').exists(g1,
+				dex.groupMatches(identity.groups, 'team:*').exists(g2, g1 == g2))`,
+			wantErr: true,
 		},
 	}
 

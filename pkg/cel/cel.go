@@ -163,7 +163,7 @@ func (c *Compiler) compile(expression string, expectedType *cel.Type) (*Compilat
 	}
 
 	// Estimate cost at compile time and reject expressions that are too expensive.
-	costEst, err := c.env.EstimateCost(ast, newCostEstimator(ast))
+	costEst, err := c.env.EstimateCost(ast, &defaultCostEstimator{})
 	if err != nil {
 		return nil, fmt.Errorf("CEL cost estimation failed: %w", err)
 	}
