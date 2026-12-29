@@ -1,6 +1,8 @@
 package cel_test
 
 import (
+	"math"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -182,6 +184,9 @@ func TestCompileTimeCostOfFunctionResultsFollowsArgument(t *testing.T) {
 		budget  uint64
 		expr    string
 		wantErr bool
+		// bounded: the refused estimate must be a real number, not the
+		// unbounded maximum.
+		bounded bool
 	}{
 		"short literal argument fits a small budget": {
 			budget: 30,
@@ -202,11 +207,18 @@ func TestCompileTimeCostOfFunctionResultsFollowsArgument(t *testing.T) {
 			expr:    `dex.emailLocalPart('%s%s'.format([identity.email, identity.email])).lowerAscii() == 'x'`,
 			wantErr: true,
 		},
+		"single loop over a result fits a moderate budget": {
+			budget: 10_000,
+			expr:   `dex.groupMatches(identity.groups, 'team:*').exists(g, g == 'team:a')`,
+		},
 		"nested loops over a result add up": {
+			// The items are compared with literals, so every comparison is
+			// bounded and only the two loops can exceed the budget.
 			budget: 10_000,
 			expr: `dex.groupMatches(identity.groups, 'team:*').exists(g1,
-				dex.groupMatches(identity.groups, 'team:*').exists(g2, g1 == g2))`,
+				dex.groupMatches(identity.groups, 'team:*').exists(g2, g1 == 'team:a' && g2 == 'team:b'))`,
 			wantErr: true,
+			bounded: true,
 		},
 	}
 
@@ -219,6 +231,9 @@ func TestCompileTimeCostOfFunctionResultsFollowsArgument(t *testing.T) {
 			if tc.wantErr {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), "exceeds budget")
+				if tc.bounded {
+					assert.NotContains(t, err.Error(), strconv.FormatUint(math.MaxUint64, 10))
+				}
 				return
 			}
 			require.NoError(t, err)
