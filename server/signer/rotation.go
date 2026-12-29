@@ -204,8 +204,9 @@ func (k keyRotator) rotate(checkAlgorithm bool) error {
 				// After demoting the signing key, keep the token around for at least
 				// the amount of time an ID Token is valid for. This ensures the
 				// verification key won't expire until all ID Tokens it's signed
-				// expired as well.
-				Expiry: tNow.Add(k.strategy.idTokenValidFor),
+				// expired as well, including those issued before the configured
+				// lifetime was lowered.
+				Expiry: tNow.Add(max(keys.IDTokensValidFor, k.strategy.idTokenValidFor)),
 			}
 			keys.VerificationKeys = append(keys.VerificationKeys, verificationKey)
 		}
@@ -214,6 +215,7 @@ func (k keyRotator) rotate(checkAlgorithm bool) error {
 		keys.SigningKey = priv
 		keys.SigningKeyPub = pub
 		keys.NextRotation = nextRotation
+		keys.IDTokensValidFor = k.strategy.idTokenValidFor
 		return keys, nil
 	})
 	if err != nil {

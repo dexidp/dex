@@ -6246,6 +6246,8 @@ type KeysMutation struct {
 	signing_key             *jose.JSONWebKey
 	signing_key_pub         *jose.JSONWebKey
 	next_rotation           *time.Time
+	id_tokens_valid_for     *time.Duration
+	addid_tokens_valid_for  *time.Duration
 	clearedFields           map[string]struct{}
 	done                    bool
 	oldValue                func(context.Context) (*Keys, error)
@@ -6515,6 +6517,62 @@ func (m *KeysMutation) ResetNextRotation() {
 	m.next_rotation = nil
 }
 
+// SetIDTokensValidFor sets the "id_tokens_valid_for" field.
+func (m *KeysMutation) SetIDTokensValidFor(t time.Duration) {
+	m.id_tokens_valid_for = &t
+	m.addid_tokens_valid_for = nil
+}
+
+// IDTokensValidFor returns the value of the "id_tokens_valid_for" field in the mutation.
+func (m *KeysMutation) IDTokensValidFor() (r time.Duration, exists bool) {
+	v := m.id_tokens_valid_for
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIDTokensValidFor returns the old "id_tokens_valid_for" field's value of the Keys entity.
+// If the Keys object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *KeysMutation) OldIDTokensValidFor(ctx context.Context) (v time.Duration, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIDTokensValidFor is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIDTokensValidFor requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIDTokensValidFor: %w", err)
+	}
+	return oldValue.IDTokensValidFor, nil
+}
+
+// AddIDTokensValidFor adds t to the "id_tokens_valid_for" field.
+func (m *KeysMutation) AddIDTokensValidFor(t time.Duration) {
+	if m.addid_tokens_valid_for != nil {
+		*m.addid_tokens_valid_for += t
+	} else {
+		m.addid_tokens_valid_for = &t
+	}
+}
+
+// AddedIDTokensValidFor returns the value that was added to the "id_tokens_valid_for" field in this mutation.
+func (m *KeysMutation) AddedIDTokensValidFor() (r time.Duration, exists bool) {
+	v := m.addid_tokens_valid_for
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetIDTokensValidFor resets all changes to the "id_tokens_valid_for" field.
+func (m *KeysMutation) ResetIDTokensValidFor() {
+	m.id_tokens_valid_for = nil
+	m.addid_tokens_valid_for = nil
+}
+
 // Where appends a list predicates to the KeysMutation builder.
 func (m *KeysMutation) Where(ps ...predicate.Keys) {
 	m.predicates = append(m.predicates, ps...)
@@ -6549,7 +6607,7 @@ func (m *KeysMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *KeysMutation) Fields() []string {
-	fields := make([]string, 0, 4)
+	fields := make([]string, 0, 5)
 	if m.verification_keys != nil {
 		fields = append(fields, keys.FieldVerificationKeys)
 	}
@@ -6561,6 +6619,9 @@ func (m *KeysMutation) Fields() []string {
 	}
 	if m.next_rotation != nil {
 		fields = append(fields, keys.FieldNextRotation)
+	}
+	if m.id_tokens_valid_for != nil {
+		fields = append(fields, keys.FieldIDTokensValidFor)
 	}
 	return fields
 }
@@ -6578,6 +6639,8 @@ func (m *KeysMutation) Field(name string) (ent.Value, bool) {
 		return m.SigningKeyPub()
 	case keys.FieldNextRotation:
 		return m.NextRotation()
+	case keys.FieldIDTokensValidFor:
+		return m.IDTokensValidFor()
 	}
 	return nil, false
 }
@@ -6595,6 +6658,8 @@ func (m *KeysMutation) OldField(ctx context.Context, name string) (ent.Value, er
 		return m.OldSigningKeyPub(ctx)
 	case keys.FieldNextRotation:
 		return m.OldNextRotation(ctx)
+	case keys.FieldIDTokensValidFor:
+		return m.OldIDTokensValidFor(ctx)
 	}
 	return nil, fmt.Errorf("unknown Keys field %s", name)
 }
@@ -6632,6 +6697,13 @@ func (m *KeysMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetNextRotation(v)
 		return nil
+	case keys.FieldIDTokensValidFor:
+		v, ok := value.(time.Duration)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIDTokensValidFor(v)
+		return nil
 	}
 	return fmt.Errorf("unknown Keys field %s", name)
 }
@@ -6639,13 +6711,21 @@ func (m *KeysMutation) SetField(name string, value ent.Value) error {
 // AddedFields returns all numeric fields that were incremented/decremented during
 // this mutation.
 func (m *KeysMutation) AddedFields() []string {
-	return nil
+	var fields []string
+	if m.addid_tokens_valid_for != nil {
+		fields = append(fields, keys.FieldIDTokensValidFor)
+	}
+	return fields
 }
 
 // AddedField returns the numeric value that was incremented/decremented on a field
 // with the given name. The second boolean return value indicates that this field
 // was not set, or was not defined in the schema.
 func (m *KeysMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case keys.FieldIDTokensValidFor:
+		return m.AddedIDTokensValidFor()
+	}
 	return nil, false
 }
 
@@ -6654,6 +6734,13 @@ func (m *KeysMutation) AddedField(name string) (ent.Value, bool) {
 // type.
 func (m *KeysMutation) AddField(name string, value ent.Value) error {
 	switch name {
+	case keys.FieldIDTokensValidFor:
+		v, ok := value.(time.Duration)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddIDTokensValidFor(v)
+		return nil
 	}
 	return fmt.Errorf("unknown Keys numeric field %s", name)
 }
@@ -6692,6 +6779,9 @@ func (m *KeysMutation) ResetField(name string) error {
 		return nil
 	case keys.FieldNextRotation:
 		m.ResetNextRotation()
+		return nil
+	case keys.FieldIDTokensValidFor:
+		m.ResetIDTokensValidFor()
 		return nil
 	}
 	return fmt.Errorf("unknown Keys field %s", name)
