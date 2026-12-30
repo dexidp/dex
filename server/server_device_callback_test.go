@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/dexidp/dex/server/device"
 	"github.com/dexidp/dex/server/oauth2"
 	"github.com/dexidp/dex/storage"
@@ -497,4 +499,140 @@ func TestDeviceCallbackAuthorizationError(t *testing.T) {
 	if !strings.Contains(string(body), "Authorization failed. Please try again.") {
 		t.Errorf("expected the authorization failure message, got %q", body)
 	}
+}
+
+// startDeviceFlow requests a device code for clientID and logs the user in with
+// the user code, up to the consent screen.
+func startDeviceFlow(t *testing.T, s *Server, serverURL, clientID string) (device.DeviceCodeResponse, storage.AuthRequest) {
+	t.Helper()
+	resp, err := http.PostForm(serverURL+"/device/code", url.Values{"client_id": {clientID}, "scope": {"openid"}})
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var deviceCode device.DeviceCodeResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&deviceCode))
+
+	resp, err = http.PostForm(serverURL+"/device/auth/verify_code", url.Values{"user_code": {deviceCode.UserCode}})
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Contains(t, resp.Request.URL.Path, "/approval")
+
+	authReq, err := s.storage.GetAuthRequest(t.Context(), resp.Request.URL.Query().Get("req"))
+	require.NoError(t, err)
+	return deviceCode, authReq
+}
+
+// pollDeviceToken polls the token endpoint and returns the status and the error.
+func pollDeviceToken(t *testing.T, serverURL, deviceCode string) (int, string) {
+	t.Helper()
+	resp, err := http.PostForm(serverURL+"/token", url.Values{
+		"grant_type":  {oauth2.GrantTypeDeviceCode},
+		"device_code": {deviceCode},
+	})
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	var body struct {
+		Error string `json:"error"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	return resp.StatusCode, body.Error
+}
+
+// Declining on the consent screen ends the device's polling with "access_denied"
+// (RFC 8628 section 3.5), and approving afterwards does not undo it.
+func TestDeviceFlowDenied(t *testing.T) {
+	httpServer, s := newTestServer(t, func(c *Config) { c.SkipApprovalScreen = false })
+	defer httpServer.Close()
+	require.NoError(t, s.storage.CreateClient(t.Context(), storage.Client{
+		ID: "tv", Public: true, RedirectURIs: []string{s.issuerURL.AbsPath(oauth2.DeviceCallbackURI)},
+	}))
+
+	deviceCode, authReq := startDeviceFlow(t, s, httpServer.URL, "tv")
+	// The user opens the same code in a second tab before declining in the first.
+	resp, err := http.PostForm(httpServer.URL+"/device/auth/verify_code", url.Values{"user_code": {deviceCode.UserCode}})
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	secondTab, err := s.storage.GetAuthRequest(t.Context(), resp.Request.URL.Query().Get("req"))
+	require.NoError(t, err)
+
+	rr, _ := submitApproval(t, s, authReq, "rejected")
+	require.Equal(t, http.StatusSeeOther, rr.Code)
+	page := httptest.NewRecorder()
+	s.ServeHTTP(page, httptest.NewRequest(http.MethodGet, rr.Header().Get("Location"), nil))
+	require.Equal(t, http.StatusForbidden, page.Code)
+	require.Contains(t, page.Body.String(), "Approval rejected.")
+
+	status, errType := pollDeviceToken(t, httpServer.URL, deviceCode.DeviceCode)
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Equal(t, oauth2.AccessDenied, errType)
+
+	// Approving in the second tab does not bring the device code back.
+	rr, _ = submitApproval(t, s, secondTab, "approve")
+	page = httptest.NewRecorder()
+	s.ServeHTTP(page, httptest.NewRequest(http.MethodGet, rr.Header().Get("Location"), nil))
+	require.Equal(t, http.StatusBadRequest, page.Code)
+	require.Contains(t, page.Body.String(), "Invalid or expired device code.")
+	callback, err := url.Parse(rr.Header().Get("Location"))
+	require.NoError(t, err)
+	_, err = s.storage.GetAuthCode(t.Context(), callback.Query().Get("code"))
+	require.ErrorIs(t, err, storage.ErrNotFound, "the unused auth code should be gone")
+	_, errType = pollDeviceToken(t, httpServer.URL, deviceCode.DeviceCode)
+	require.Equal(t, oauth2.AccessDenied, errType)
+}
+
+// Only a user who went through the consent screen of the same client can deny a
+// device code, and only while it is pending.
+func TestDeviceFlowNotDenied(t *testing.T) {
+	setup := func(t *testing.T) (*Server, string, device.DeviceCodeResponse, storage.AuthRequest) {
+		httpServer, s := newTestServer(t, func(c *Config) { c.SkipApprovalScreen = false })
+		t.Cleanup(httpServer.Close)
+		for _, id := range []string{"tv", "other"} {
+			require.NoError(t, s.storage.CreateClient(t.Context(), storage.Client{
+				ID: id, Public: true,
+				RedirectURIs: []string{s.issuerURL.AbsPath(oauth2.DeviceCallbackURI), "https://client.example/callback"},
+			}))
+		}
+		deviceCode, authReq := startDeviceFlow(t, s, httpServer.URL, "tv")
+		return s, httpServer.URL, deviceCode, authReq
+	}
+
+	t.Run("callback opened directly", func(t *testing.T) {
+		s, serverURL, deviceCode, _ := setup(t)
+		q := url.Values{"error": {oauth2.AccessDenied}, "state": {deviceCode.UserCode}}
+		s.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/device/callback?"+q.Encode(), nil))
+		_, errType := pollDeviceToken(t, serverURL, deviceCode.DeviceCode)
+		require.Equal(t, oauth2.DeviceTokenPending, errType)
+	})
+
+	for _, tc := range []struct {
+		name   string
+		change func(*storage.AuthRequest)
+	}{
+		{"auth request of another client", func(a *storage.AuthRequest) { a.ClientID = "other" }},
+		{"auth request with another redirect URI", func(a *storage.AuthRequest) { a.RedirectURI = "https://client.example/callback" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, serverURL, deviceCode, authReq := setup(t)
+			authReq.ID = "changed"
+			tc.change(&authReq)
+			require.NoError(t, s.storage.CreateAuthRequest(t.Context(), authReq))
+			rr, _ := submitApproval(t, s, authReq, "rejected")
+			require.Equal(t, http.StatusSeeOther, rr.Code)
+			_, errType := pollDeviceToken(t, serverURL, deviceCode.DeviceCode)
+			require.Equal(t, oauth2.DeviceTokenPending, errType)
+		})
+	}
+
+	t.Run("already completed", func(t *testing.T) {
+		s, serverURL, deviceCode, authReq := setup(t)
+		second := authReq
+		second.ID = "second-tab"
+		require.NoError(t, s.storage.CreateAuthRequest(t.Context(), second))
+		rr, _ := submitApproval(t, s, authReq, "approve")
+		s.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, rr.Header().Get("Location"), nil))
+		rr, _ = submitApproval(t, s, second, "rejected")
+		require.Equal(t, http.StatusSeeOther, rr.Code)
+		status, _ := pollDeviceToken(t, serverURL, deviceCode.DeviceCode)
+		require.Equal(t, http.StatusOK, status)
+	})
 }
