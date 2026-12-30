@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/dexidp/dex/connector"
 )
 
 func TestParseCrossClientScope(t *testing.T) {
@@ -20,5 +22,30 @@ func TestParseCrossClientScope(t *testing.T) {
 		peer, ok = ParseCrossClientScope(scope)
 		require.False(t, ok, "scope %q", scope)
 		require.Equal(t, "", peer)
+	}
+}
+
+func TestConnectorScopes(t *testing.T) {
+	tests := []struct {
+		name            string
+		clientScopes    []string
+		sessionsEnabled bool
+		want            connector.Scopes
+	}{
+		{name: "no groups scope", clientScopes: []string{"openid", "email"}, want: connector.Scopes{}},
+		{name: "groups scope", clientScopes: []string{"openid", "groups"}, want: connector.Scopes{Groups: true}},
+		{name: "offline access", clientScopes: []string{"openid", "offline_access"}, want: connector.Scopes{OfflineAccess: true}},
+		{
+			name:            "sessions ask for groups without the scope",
+			clientScopes:    []string{"openid", "offline_access"},
+			sessionsEnabled: true,
+			want:            connector.Scopes{OfflineAccess: true, Groups: true},
+		},
+		{name: "sessions with the groups scope", clientScopes: []string{"groups"}, sessionsEnabled: true, want: connector.Scopes{Groups: true}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, ConnectorScopes(tc.clientScopes, tc.sessionsEnabled))
+		})
 	}
 }

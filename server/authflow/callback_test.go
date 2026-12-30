@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 
 	"github.com/dexidp/dex/connector"
 	"github.com/dexidp/dex/server/connectors"
+	"github.com/dexidp/dex/server/session"
 	"github.com/dexidp/dex/storage"
 )
 
@@ -136,6 +139,114 @@ func TestConnectorCallbackMissingState(t *testing.T) {
 
 			require.Equal(t, http.StatusBadRequest, rr.Code)
 			require.Contains(t, html.UnescapeString(rr.Body.String()), tc.wantInBody)
+		})
+	}
+}
+
+// scopesRecordingConnector is a CallbackConnector that records the scopes it
+// was called with.
+type scopesRecordingConnector struct {
+	loginURL *connector.Scopes
+	callback *connector.Scopes
+}
+
+func (c scopesRecordingConnector) LoginURL(s connector.Scopes, callbackURL, state string) (string, []byte, error) {
+	*c.loginURL = s
+	return callbackURL + "?state=" + state, nil, nil
+}
+
+func (c scopesRecordingConnector) HandleCallback(s connector.Scopes, _ []byte, _ *http.Request) (connector.Identity, error) {
+	*c.callback = s
+	identity := connector.Identity{UserID: "user-1", Username: "User", Email: "user@example.com", EmailVerified: true}
+	if s.Groups {
+		identity.Groups = []string{"admins"}
+	}
+	return identity, nil
+}
+
+// With sessions enabled the identity of a login is reused for other clients of
+// the session, so the connector is asked for groups even when the client that
+// started the login did not request them.
+func TestLoginAsksForGroupsWithSessions(t *testing.T) {
+	tests := []struct {
+		name       string
+		sessions   *session.Config
+		scopes     []string
+		wantGroups bool
+	}{
+		{
+			name:       "sessions disabled, no groups scope",
+			scopes:     []string{"openid", "email"},
+			wantGroups: false,
+		},
+		{
+			name:       "sessions disabled, groups scope",
+			scopes:     []string{"openid", "groups"},
+			wantGroups: true,
+		},
+		{
+			name:       "sessions enabled, no groups scope",
+			sessions:   &session.Config{CookieName: "dex_session", AbsoluteLifetime: 24 * time.Hour, ValidIfNotUsedFor: time.Hour},
+			scopes:     []string{"openid", "email"},
+			wantGroups: true,
+		},
+		{
+			name:       "sessions enabled, groups scope",
+			sessions:   &session.Config{CookieName: "dex_session", AbsoluteLifetime: 24 * time.Hour, ValidIfNotUsedFor: time.Hour},
+			scopes:     []string{"openid", "groups"},
+			wantGroups: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var loginURL, callback connector.Scopes
+			_, s := newTestHandler(t, func(c *testFlowConfig) {
+				c.SessionConfig = tc.sessions
+				c.Connectors = connectors.NewCache(t.Context(), c.Storage, func(storage.Connector) (connector.Connector, error) {
+					return scopesRecordingConnector{loginURL: &loginURL, callback: &callback}, nil
+				})
+			})
+
+			require.NoError(t, s.Storage.CreateClient(t.Context(), storage.Client{
+				ID: "cli", Secret: "secret", Name: "cli", RedirectURIs: []string{"https://example.com/cb"},
+			}))
+
+			q := url.Values{
+				"client_id":     {"cli"},
+				"redirect_uri":  {"https://example.com/cb"},
+				"response_type": {"code"},
+				"scope":         {strings.Join(tc.scopes, " ")},
+			}
+			rr := httptest.NewRecorder()
+			s.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/auth/mock?"+q.Encode(), nil))
+			require.Equal(t, http.StatusFound, rr.Code)
+			require.Equal(t, tc.wantGroups, loginURL.Groups)
+
+			location, err := url.Parse(rr.Header().Get("Location"))
+			require.NoError(t, err)
+			authReqID := location.Query().Get("state")
+			require.NotEmpty(t, authReqID)
+
+			rr = httptest.NewRecorder()
+			s.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/callback/mock?state="+authReqID, nil))
+			require.Equal(t, http.StatusSeeOther, rr.Code)
+			require.Equal(t, tc.wantGroups, callback.Groups)
+
+			// The identity that later logins of the session reuse.
+			authReq, err := s.Storage.GetAuthRequest(t.Context(), authReqID)
+			require.NoError(t, err)
+			require.True(t, authReq.LoggedIn)
+			if tc.wantGroups {
+				require.Equal(t, []string{"admins"}, authReq.Claims.Groups)
+			} else {
+				require.Empty(t, authReq.Claims.Groups)
+			}
+
+			if tc.sessions != nil {
+				ui, err := s.Storage.GetUserIdentity(t.Context(), "user-1", "mock")
+				require.NoError(t, err)
+				require.Equal(t, []string{"admins"}, ui.Claims.Groups)
+			}
 		})
 	}
 }
