@@ -8,7 +8,7 @@ import (
 
 // CreateRefresh saves provided refresh token into the database.
 func (d *Database) CreateRefresh(ctx context.Context, refresh storage.RefreshToken) error {
-	_, err := d.client.RefreshToken.Create().
+	create := d.client.RefreshToken.Create().
 		SetID(refresh.ID).
 		SetClientID(refresh.ClientID).
 		SetScopes(refresh.Scopes).
@@ -25,8 +25,11 @@ func (d *Database) CreateRefresh(ctx context.Context, refresh storage.RefreshTok
 		SetObsoleteToken(refresh.ObsoleteToken).
 		// Save utc time into database because ent doesn't support comparing dates with different timezones
 		SetLastUsed(refresh.LastUsed.UTC()).
-		SetCreatedAt(refresh.CreatedAt.UTC()).
-		Save(ctx)
+		SetCreatedAt(refresh.CreatedAt.UTC())
+	if refresh.Rotation != nil {
+		create.SetRotation(refresh.Rotation)
+	}
+	_, err := create.Save(ctx)
 	if err != nil {
 		return convertDBError("create refresh token: %w", err)
 	}
@@ -82,7 +85,7 @@ func (d *Database) UpdateRefreshToken(ctx context.Context, id string, updater fu
 		return rollback(tx, "update refresh token updating: %w", err)
 	}
 
-	_, err = tx.RefreshToken.UpdateOneID(newtToken.ID).
+	update := tx.RefreshToken.UpdateOneID(newtToken.ID).
 		SetClientID(newtToken.ClientID).
 		SetScopes(newtToken.Scopes).
 		SetNonce(newtToken.Nonce).
@@ -98,8 +101,13 @@ func (d *Database) UpdateRefreshToken(ctx context.Context, id string, updater fu
 		SetObsoleteToken(newtToken.ObsoleteToken).
 		// Save utc time into database because ent doesn't support comparing dates with different timezones
 		SetLastUsed(newtToken.LastUsed.UTC()).
-		SetCreatedAt(newtToken.CreatedAt.UTC()).
-		Save(ctx)
+		SetCreatedAt(newtToken.CreatedAt.UTC())
+	if newtToken.Rotation == nil {
+		update.ClearRotation()
+	} else {
+		update.SetRotation(newtToken.Rotation)
+	}
+	_, err = update.Save(ctx)
 	if err != nil {
 		return rollback(tx, "update refresh token uploading: %w", err)
 	}

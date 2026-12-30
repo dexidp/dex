@@ -69,6 +69,12 @@ func NextRotation(v time.Time) predicate.Keys {
 	return predicate.Keys(sql.FieldEQ(FieldNextRotation, v))
 }
 
+// IDTokensValidFor applies equality check predicate on the "id_tokens_valid_for" field. It's identical to IDTokensValidForEQ.
+func IDTokensValidFor(v time.Duration) predicate.Keys {
+	vc := int64(v)
+	return predicate.Keys(sql.FieldEQ(FieldIDTokensValidFor, vc))
+}
+
 // NextRotationEQ applies the EQ predicate on the "next_rotation" field.
 func NextRotationEQ(v time.Time) predicate.Keys {
 	return predicate.Keys(sql.FieldEQ(FieldNextRotation, v))
@@ -107,6 +113,60 @@ func NextRotationLT(v time.Time) predicate.Keys {
 // NextRotationLTE applies the LTE predicate on the "next_rotation" field.
 func NextRotationLTE(v time.Time) predicate.Keys {
 	return predicate.Keys(sql.FieldLTE(FieldNextRotation, v))
+}
+
+// IDTokensValidForEQ applies the EQ predicate on the "id_tokens_valid_for" field.
+func IDTokensValidForEQ(v time.Duration) predicate.Keys {
+	vc := int64(v)
+	return predicate.Keys(sql.FieldEQ(FieldIDTokensValidFor, vc))
+}
+
+// IDTokensValidForNEQ applies the NEQ predicate on the "id_tokens_valid_for" field.
+func IDTokensValidForNEQ(v time.Duration) predicate.Keys {
+	vc := int64(v)
+	return predicate.Keys(sql.FieldNEQ(FieldIDTokensValidFor, vc))
+}
+
+// IDTokensValidForIn applies the In predicate on the "id_tokens_valid_for" field.
+func IDTokensValidForIn(vs ...time.Duration) predicate.Keys {
+	v := make([]any, len(vs))
+	for i := range v {
+		v[i] = int64(vs[i])
+	}
+	return predicate.Keys(sql.FieldIn(FieldIDTokensValidFor, v...))
+}
+
+// IDTokensValidForNotIn applies the NotIn predicate on the "id_tokens_valid_for" field.
+func IDTokensValidForNotIn(vs ...time.Duration) predicate.Keys {
+	v := make([]any, len(vs))
+	for i := range v {
+		v[i] = int64(vs[i])
+	}
+	return predicate.Keys(sql.FieldNotIn(FieldIDTokensValidFor, v...))
+}
+
+// IDTokensValidForGT applies the GT predicate on the "id_tokens_valid_for" field.
+func IDTokensValidForGT(v time.Duration) predicate.Keys {
+	vc := int64(v)
+	return predicate.Keys(sql.FieldGT(FieldIDTokensValidFor, vc))
+}
+
+// IDTokensValidForGTE applies the GTE predicate on the "id_tokens_valid_for" field.
+func IDTokensValidForGTE(v time.Duration) predicate.Keys {
+	vc := int64(v)
+	return predicate.Keys(sql.FieldGTE(FieldIDTokensValidFor, vc))
+}
+
+// IDTokensValidForLT applies the LT predicate on the "id_tokens_valid_for" field.
+func IDTokensValidForLT(v time.Duration) predicate.Keys {
+	vc := int64(v)
+	return predicate.Keys(sql.FieldLT(FieldIDTokensValidFor, vc))
+}
+
+// IDTokensValidForLTE applies the LTE predicate on the "id_tokens_valid_for" field.
+func IDTokensValidForLTE(v time.Duration) predicate.Keys {
+	vc := int64(v)
+	return predicate.Keys(sql.FieldLTE(FieldIDTokensValidFor, vc))
 }
 
 // And groups predicates with the AND operator between them.

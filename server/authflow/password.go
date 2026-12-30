@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/gorilla/mux"
-
 	"github.com/dexidp/dex/connector"
 	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
@@ -27,21 +25,21 @@ func (h *Handler) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 	authReq, err := h.Storage.GetAuthRequest(ctx, authID)
 	if err != nil {
 		if err == storage.ErrNotFound {
-			h.Logger.ErrorContext(r.Context(), "invalid 'state' parameter provided", "err", err)
-			h.renderError(r, w, http.StatusBadRequest, "Requested resource does not exist.")
+			h.renderLoginExpired(r, w)
 			return
 		}
 		h.Logger.ErrorContext(r.Context(), "failed to get auth request", "err", err)
 		h.renderError(r, w, http.StatusInternalServerError, "Database error.")
 		return
 	}
-
-	connID, err := url.PathUnescape(mux.Vars(r)["connector"])
-	if err != nil {
-		h.Logger.ErrorContext(r.Context(), "failed to parse connector", "err", err)
-		h.renderError(r, w, http.StatusBadRequest, "Requested resource does not exist")
+	// Refuse an expired auth request before checking the credentials, not after
+	// them in writeResponse.
+	if h.Now().After(authReq.Expiry) {
+		h.renderLoginExpired(r, w)
 		return
-	} else if connID != "" && connID != authReq.ConnectorID {
+	}
+
+	if connID := r.PathValue("connector"); connID != "" && connID != authReq.ConnectorID {
 		h.Logger.ErrorContext(r.Context(), "connector mismatch: password login triggered for different connector from authentication start", "start_connector_id", authReq.ConnectorID, "password_connector_id", connID)
 		h.renderError(r, w, http.StatusBadRequest, "Requested resource does not exist.")
 		return
@@ -67,7 +65,7 @@ func (h *Handler) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		// Before rendering the password form, allow connectors that support SPNEGO to try Kerberos auth.
 		if sp, ok := pwConn.(connector.SPNEGOAware); ok {
-			scopes := tokens.ParseScopes(authReq.Scopes)
+			scopes := tokens.ConnectorScopes(authReq.Scopes, h.Sessions.Enabled())
 			if ident, handled, err := sp.TrySPNEGO(ctx, scopes, w, r); bool(handled) {
 				if err != nil {
 					// SPNEGO handled the request but reported an error (e.g., LDAP lookup failed
@@ -92,13 +90,15 @@ func (h *Handler) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if err := h.Templates.Password(r, w, r.URL.String(), "", usernamePrompt(pwConn), false, backLink, rememberMe); err != nil {
+		// Prefill the username from the OIDC login_hint the login handler forwarded
+		// (a hint only — the field stays editable).
+		if err := h.Templates.Password(r, w, r.URL.String(), r.URL.Query().Get("login_hint"), usernamePrompt(pwConn), false, backLink, rememberMe); err != nil {
 			h.Logger.ErrorContext(r.Context(), "server template error", "err", err)
 		}
 	case http.MethodPost:
 		username := r.FormValue("login")
 		password := r.FormValue("password")
-		scopes := tokens.ParseScopes(authReq.Scopes)
+		scopes := tokens.ConnectorScopes(authReq.Scopes, h.Sessions.Enabled())
 
 		identity, ok, err := pwConn.Login(r.Context(), scopes, username, password)
 		if err != nil {
@@ -121,13 +121,11 @@ func (h *Handler) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 		}
 
 		rememberMe := r.FormValue("remember_me") == "on"
-		if err := h.Sessions.CreateOrUpdateAuthSession(ctx, r, w, authReq, rememberMe); err != nil {
+		if err := h.Sessions.CreateOrUpdateAuthSession(ctx, r, w, h.sessionAuthRequest(ctx, authReq, conn.Connector), rememberMe); err != nil {
 			h.Logger.ErrorContext(ctx, "failed to create/update auth session", "err", err)
 		}
 
 		http.Redirect(w, r, h.buildContinueURL(authReq), http.StatusSeeOther)
-	default:
-		h.renderError(r, w, http.StatusBadRequest, "Unsupported request method.")
 	}
 }
 

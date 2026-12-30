@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/oauth2"
 
 	"github.com/dexidp/dex/connector"
 )
@@ -433,7 +436,13 @@ func TestLoginWithTeamNonWhitelisted(t *testing.T) {
 	_, err = c.HandleCallback(connector.Scopes{Groups: true}, nil, req)
 
 	expectNotNil(t, err, "HandleCallback error")
-	expectEquals(t, err.Error(), "gitlab: get groups: gitlab: user \"joebloggs\" is not in any of the required groups")
+	var groupsErr *connector.UserNotInRequiredGroupsError
+	if !errors.As(err, &groupsErr) {
+		t.Fatalf("expected *connector.UserNotInRequiredGroupsError, got %T: %v", err, err)
+	}
+	expectEquals(t, groupsErr.UserID, "joebloggs")
+	expectEquals(t, groupsErr.Groups, []string{"team-2"})
+	expectEquals(t, err.Error(), "gitlab: get groups: user \"joebloggs\" is not in any of the required groups [team-2]")
 }
 
 func TestRefresh(t *testing.T) {
@@ -769,6 +778,106 @@ func TestTokenIdentity(t *testing.T) {
 			expectEquals(t, identity.Email, "some@email.com")
 			expectEquals(t, identity.EmailVerified, true)
 			expectEquals(t, identity.Groups, tc.expectGroups)
+		})
+	}
+}
+
+// TestRefreshUpstreamRejection verifies that a refresh GitLab refuses keeps
+// the upstream's OAuth2 error, so the server can tell a rejected refresh
+// token apart from other failures.
+func TestRefreshUpstreamRejection(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": "invalid_grant"})
+	}))
+	defer s.Close()
+
+	c := gitlabConnector{baseURL: s.URL, httpClient: newClient()}
+	connData, err := json.Marshal(connectorData{RefreshToken: "refresh-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = c.Refresh(t.Context(), connector.Scopes{OfflineAccess: true}, connector.Identity{ConnectorData: connData})
+
+	var retrieveErr *oauth2.RetrieveError
+	if !errors.As(err, &retrieveErr) || retrieveErr.ErrorCode != "invalid_grant" {
+		t.Fatalf("expected the upstream invalid_grant in the error chain, got %v", err)
+	}
+}
+
+func TestOpenWithoutRootCADataSetsHTTPTimeout(t *testing.T) {
+	conn, err := (&Config{}).Open("test", slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+	gc := conn.(*gitlabConnector)
+	if gc.httpClient == nil {
+		t.Fatal("expected an HTTP client without root CA data")
+	}
+	if gc.httpClient.Timeout != 30*time.Second {
+		t.Fatalf("expected httpClient timeout %v, got %v", 30*time.Second, gc.httpClient.Timeout)
+	}
+}
+
+// The provider's error response on the callback redirect maps to the typed
+// error the server renders with a matching status.
+func TestHandleCallbackErrorParam(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		query  string
+		target any
+	}{
+		{"access denied", "error=access_denied&error_description=the+user+denied+access", new(*connector.AccessDeniedError)},
+		{"provider server error", "error=server_error", new(*connector.UpstreamUnavailableError)},
+		{"provider temporarily unavailable", "error=temporarily_unavailable", new(*connector.UpstreamUnavailableError)},
+		{"other error code", "error=invalid_request", new(*connector.OAuth2Error)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest("GET", "/?"+tc.query, nil)
+			expectNil(t, err)
+
+			c := gitlabConnector{}
+			_, err = c.HandleCallback(connector.Scopes{}, nil, req)
+			expectNotNil(t, err, "expected HandleCallback to fail")
+			if !errors.As(err, tc.target) {
+				t.Fatalf("expected error matching %T, got %T: %v", tc.target, err, err)
+			}
+		})
+	}
+}
+
+// A failed code exchange keeps its upstream error classified: a rejected
+// authorization code is an InvalidGrantError and a provider outage is an
+// UpstreamUnavailableError.
+func TestHandleCallbackExchangeErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		statusCode int
+		body       interface{}
+		target     any
+	}{
+		{"invalid grant", http.StatusBadRequest, map[string]string{"error": "invalid_grant"}, new(*connector.InvalidGrantError)},
+		{"provider 5xx", http.StatusBadGateway, nil, new(*connector.UpstreamUnavailableError)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.statusCode)
+				json.NewEncoder(w).Encode(tc.body)
+			}))
+			defer s.Close()
+
+			req, err := http.NewRequest("GET", "/?code=some-code", nil)
+			expectNil(t, err)
+
+			c := gitlabConnector{baseURL: s.URL}
+			_, err = c.HandleCallback(connector.Scopes{}, nil, req)
+			expectNotNil(t, err, "expected HandleCallback to fail")
+			if !errors.As(err, tc.target) {
+				t.Fatalf("expected error matching %T, got %T: %v", tc.target, err, err)
+			}
 		})
 	}
 }

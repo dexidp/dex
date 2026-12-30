@@ -1,6 +1,7 @@
 package logout
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 
 	"github.com/dexidp/dex/connector"
+	"github.com/dexidp/dex/server/backchannel"
 	"github.com/dexidp/dex/server/connectors"
 	"github.com/dexidp/dex/server/internal"
 	"github.com/dexidp/dex/server/oauth2"
@@ -39,9 +41,9 @@ type Handler struct {
 	IssuerURL  oauth2.IssuerURL
 	Now        func() time.Time
 
-	// HTTPClient delivers back-channel logout tokens. Nil uses a default client that
-	// does not follow redirects; tests substitute their own.
-	HTTPClient *http.Client
+	// Backchannel tells the session's relying parties that it ended. The same
+	// notifier serves the gRPC API, which ends sessions too.
+	Backchannel *backchannel.Notifier
 }
 
 // renderError renders a user-facing HTML error page.
@@ -55,7 +57,7 @@ func (h *Handler) Mount(mux router.Mux) {
 	if !h.Sessions.Enabled() {
 		return
 	}
-	mux.HandleFunc("/logout", h.handleLogout)
+	mux.HandleFunc("/logout", h.handleLogout, http.MethodGet, http.MethodPost)
 	mux.HandleFunc("/logout/callback", h.handleLogoutCallback)
 }
 
@@ -78,18 +80,13 @@ func (h *Handler) Mount(mux router.Mux) {
 //     and cross-check its subject and sid against that session
 //  3. Ask the user to confirm unless the hint vouches for the current session
 //  4. Validate post_logout_redirect_uri against the client's registered URIs
-//  5. Revoke the requesting client's refresh token — and only that one
+//  5. Revoke the refresh tokens of the clients bound to this session
 //  6. Notify every client in the session over the back channel
 //  7. If the upstream connector implements LogoutCallbackConnector, redirect to it and
 //     finish in handleLogoutCallback; otherwise delete the session, clear the cookie,
 //     and redirect to post_logout_redirect_uri (or render the logout page)
 func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-
-	if r.Method != http.MethodGet && r.Method != http.MethodPost {
-		h.renderError(r, w, http.StatusMethodNotAllowed, "Method not allowed.")
-		return
-	}
 
 	idTokenHint := r.FormValue("id_token_hint")
 	postLogoutRedirectURI := r.FormValue("post_logout_redirect_uri")
@@ -168,19 +165,14 @@ func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.revokeRequestingClient(ctx, authSession, clientID)
-
 	// Try upstream logout first. It needs a live auth session to park the logout
 	// parameters in, so it must run before the session is deleted, and it finishes
 	// the flow in handleLogoutCallback.
 	//
-	// Nothing is announced to the relying parties on this branch. The session does
-	// not end here — it ends in the callback — and a user who abandons the upstream
-	// provider's logout page never comes back to it. Telling the RPs now would leave
-	// them signed out while dex's session and cookie live on, so the next visit to
-	// any of them would silently sign the user back in through SSO and the logout
-	// would appear to undo itself. Notifying only once the session is really gone
-	// costs a best-effort notification in the abandoned case and buys consistency.
+	// Nothing is announced or revoked on this branch: the session ends in the callback,
+	// not here. Acting now would sign the relying parties out while dex's session and
+	// cookie live on, so a user who abandons the upstream logout page would be signed
+	// straight back in through SSO.
 	if redirectURL, ok := h.tryUpstreamLogout(ctx, authSession, postLogoutRedirectURI, state, clientID); ok {
 		http.Redirect(w, r, redirectURL, http.StatusSeeOther)
 		return
@@ -189,49 +181,44 @@ func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 	h.Logger.DebugContext(ctx, "logout: completing",
 		"user_id", authSession.UserID, "connector_id", authSession.ConnectorID, "client_id", clientID)
 
-	// Tell the other RPs in this session before it disappears — the fan-out reads
-	// ClientStates and the sid, both of which die with it.
-	h.notifyBackchannel(ctx, authSession)
+	// Both read ClientStates, which dies with the session, so both run first.
+	h.revokeSessionBoundTokens(ctx, authSession)
+	h.Backchannel.Notify(ctx, authSession)
 
-	loggedOut := h.deleteAuthSession(ctx, authSession.UserID, authSession.ConnectorID)
+	loggedOut := h.deleteAuthSession(ctx, authSession)
 	h.Sessions.ClearCookie(w)
 	h.finishLogout(w, r, postLogoutRedirectURI, state, loggedOut)
 }
 
-// revokeRequestingClient deletes the refresh token dex issued to the client that
-// asked for this logout, and deliberately leaves every other client's token alone.
+// revokeSessionBoundTokens deletes the refresh tokens of the clients that declared
+// themselves bound to this session, and leaves every other client's token alone. A
+// token such a client got from another session of the user stays too: signing out of
+// the laptop must not sign out the phone.
 //
-// The narrow scope is the whole point, so please read this before widening it back.
+// Dex requires offline_access for every refresh token it issues, so a browser proxy
+// and a kubectl credential reach the token endpoint looking identical. The client's
+// RefreshTokenLifetime is the only place that distinction exists — revoking on
+// behalf of the whole user is what used to destroy a kubectl login on every web
+// logout.
 //
-// No standard settles the question. RP-Initiated Logout says nothing at all about
-// refresh tokens — the OP's duties there are to end its own session and notify the
-// relying parties. OIDC Core §11 notes that "the use of Refresh Tokens is not
-// exclusive to the offline_access use case", and RFC 7009 puts revocation in the
-// client's hands, not the OP's. Implementations diverge accordingly: Ory Hydra and
-// Zitadel revoke nothing on logout and expose separate administrative APIs; Duende
-// IdentityServer hides it behind a per-client CoordinateLifetimeWithUserSession flag;
-// Keycloak tears down the SSO session but spares offline_access tokens; Auth0 revokes
-// and openly describes doing so as going beyond the OIDC logout standards.
-//
-// Dex cannot borrow Keycloak's rule, because dex requires offline_access for *every*
-// refresh token (see shouldIssueRefreshToken in server/grants). A browser RP and a
-// kubectl credential arrive at the token endpoint looking identical, so there is no
-// request-level signal to separate them — which is exactly how revoking on behalf of
-// the whole user used to destroy a user's kubectl login every time they signed out of
-// a web app.
-//
-// What remains is a narrow, concrete reason to revoke this one token: by the time the
-// browser reaches dex, the RP has already thrown its own refresh token away (an
-// oauth2-proxy /oauth2/sign_out drops its session before redirecting here). Leaving it
-// valid until its TTL means keeping a live credential that no legitimate party holds.
-// That argument covers the requesting client and nobody else.
-//
-// Logging the other RPs out is back-channel logout's job, deliberately not this one's.
-func (h *Handler) revokeRequestingClient(ctx context.Context, authSession *storage.AuthSession, clientID string) {
-	if clientID == "" {
-		return
+// Belt and braces: a bound token is refused and deleted at its next redemption
+// anyway (see sessionID in server/grants). Doing it here means the credential is
+// gone at logout rather than at the attacker's convenience.
+func (h *Handler) revokeSessionBoundTokens(ctx context.Context, authSession *storage.AuthSession) {
+	var bound []string
+	for clientID := range authSession.ClientStates {
+		client, err := h.Storage.GetClient(ctx, clientID)
+		if err != nil {
+			h.Logger.DebugContext(ctx, "logout: revocation skipped, client not found",
+				"client_id", clientID, "err", err)
+			continue
+		}
+		if client.RefreshBoundToSession() {
+			bound = append(bound, clientID)
+		}
 	}
-	h.Issuer.Refresh.Revoke(ctx, authSession.UserID, authSession.ConnectorID, clientID)
+
+	h.Issuer.Refresh.RevokeClients(ctx, authSession.UserID, authSession.ConnectorID, authSession.ID, bound)
 }
 
 // idTokenHint holds the parts of a verified id_token_hint that logout cares about.
@@ -240,6 +227,17 @@ type idTokenHint struct {
 	connectorID string
 	clientID    string
 	sessionID   string // "sid", empty for tokens minted before sid existed
+}
+
+func logoutStatesEqual(a, b *storage.LogoutState) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.PostLogoutRedirectURI == b.PostLogoutRedirectURI &&
+		a.State == b.State &&
+		a.ClientID == b.ClientID &&
+		a.ConnectorID == b.ConnectorID &&
+		bytes.Equal(a.ConnectorState, b.ConnectorState)
 }
 
 // matches reports whether the hint describes the given session. A hint carrying a sid
@@ -255,7 +253,7 @@ func (h idTokenHint) matches(authSession *storage.AuthSession) bool {
 	if h.sessionID == "" {
 		return true
 	}
-	return h.sessionID == session.SessionID(authSession.Nonce)
+	return h.sessionID == authSession.ID
 }
 
 // parseIDTokenHint verifies the hint and extracts the subject, requesting client and
@@ -308,22 +306,21 @@ func (h *Handler) parseIDTokenHint(ctx context.Context, raw string) (idTokenHint
 func (h *Handler) handleLogoutCallback(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	// Resolve identity from the session cookie.
-	userID, connectorID, nonce, ok := h.Sessions.ParseCookie(r)
+	// Resolve the session from the cookie.
+	sessionID, secret, ok := h.Sessions.ParseCookie(r)
 	if !ok {
 		h.renderError(r, w, http.StatusBadRequest, "Invalid session cookie.")
 		return
 	}
 
-	// Load the session and verify nonce.
-	session, err := h.Storage.GetAuthSession(ctx, userID, connectorID)
+	session, err := h.Storage.GetAuthSession(ctx, sessionID)
 	if err != nil {
 		h.Logger.ErrorContext(ctx, "logout callback: session not found", "err", err)
 		h.renderError(r, w, http.StatusBadRequest, "Session not found.")
 		return
 	}
 
-	if subtle.ConstantTimeCompare([]byte(session.Nonce), []byte(nonce)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(session.Secret), []byte(secret)) != 1 {
 		h.renderError(r, w, http.StatusBadRequest, "Invalid session.")
 		return
 	}
@@ -336,26 +333,97 @@ func (h *Handler) handleLogoutCallback(w http.ResponseWriter, r *http.Request) {
 	ls := session.LogoutState
 
 	// Let the connector validate the upstream logout response if it supports it.
+	// Prefer StatefulLogoutCallbackConnector (replays ls.ConnectorState — e.g.
+	// SAML's outgoing LogoutRequest ID for InResponseTo correlation) and fall
+	// back to the simpler LogoutCallbackConnector for stateless connectors.
+	var statefulLogoutErr error
 	if ls.ConnectorID != "" {
 		conn, err := h.Connectors.Get(ctx, ls.ConnectorID)
-		if err == nil {
-			if logoutConn, ok := conn.Connector.(connector.LogoutCallbackConnector); ok {
-				if err := logoutConn.HandleLogoutCallback(ctx, r); err != nil {
+		if err != nil {
+			// The upstream connector vanished between the outgoing logout
+			// redirect and this callback. Without it the response cannot be
+			// validated, so make the failure visible to the operator.
+			h.Logger.ErrorContext(ctx, "logout: failed to resolve connector for callback validation",
+				"connector_id", ls.ConnectorID, "err", err)
+			if len(ls.ConnectorState) > 0 {
+				statefulLogoutErr = fmt.Errorf("resolve stateful logout connector: %w", err)
+			}
+		} else {
+			switch logoutConn := conn.Connector.(type) {
+			case connector.StatefulLogoutCallbackConnector:
+				if err := logoutConn.HandleLogoutCallbackWithState(ctx, r, ls.ConnectorState); err != nil {
+					var statusErr *connector.UpstreamLogoutStatusError
+					if errors.As(err, &statusErr) {
+						// The response is authentic and the provider reports that
+						// it could not end its session. The user still asked to
+						// log out of Dex, so the local session ends below.
+						h.Logger.WarnContext(ctx, "logout: upstream provider reported a failed logout, ending the Dex session anyway",
+							"connector_id", ls.ConnectorID, "upstream_status", statusErr.Status,
+							"upstream_message", statusErr.Message)
+					} else {
+						h.Logger.ErrorContext(ctx, "logout: upstream logout response validation failed",
+							"connector_id", ls.ConnectorID, "err", err)
+						statefulLogoutErr = err
+					}
+				}
+			case connector.LogoutCallbackConnector:
+				if len(ls.ConnectorState) > 0 {
+					statefulLogoutErr = fmt.Errorf("connector %q no longer supports stateful logout callbacks", ls.ConnectorID)
+				} else if err := logoutConn.HandleLogoutCallback(ctx, r); err != nil {
 					h.Logger.ErrorContext(ctx, "logout: upstream logout response validation failed",
 						"connector_id", ls.ConnectorID, "err", err)
 				}
+			default:
+				if len(ls.ConnectorState) > 0 {
+					statefulLogoutErr = fmt.Errorf("connector %q does not support logout callbacks", ls.ConnectorID)
+				}
 			}
 		}
+	} else if len(ls.ConnectorState) > 0 {
+		statefulLogoutErr = fmt.Errorf("stateful logout has no connector ID")
 	}
 
-	// This is where the session actually ends on the upstream path, so this is where
-	// the other relying parties are told. Announcing it back in handleLogout would
-	// have signed them out while dex's session was still alive, waiting for a
-	// callback that a user who closed the tab never sends.
-	h.notifyBackchannel(ctx, &session)
+	// Stateful connectors (e.g. SAML) perform cryptographic validation; do not
+	// complete Dex logout if that fails. Otherwise a forged request carrying a
+	// valid session cookie could clear the session without a valid IdP response.
+	if statefulLogoutErr != nil {
+		// The logout stays in progress: the state is neither consumed nor cleared, so
+		// the IdP's real response can still complete it after a forged or stray
+		// request hit this endpoint. Replay is not a concern, since only a response
+		// that passes validation consumes the state and ends the session, and the
+		// connector matches the response to the one request this state names.
+		h.renderError(r, w, http.StatusBadRequest, "Upstream logout response validation failed.")
+		return
+	}
+
+	// Consume this exact one-shot state before ending the session. A stale
+	// callback must not complete a newer logout attempt that replaced it.
+	consumed := false
+	if err := h.Storage.UpdateAuthSession(ctx, session.ID, func(old storage.AuthSession) (storage.AuthSession, error) {
+		// The storage may run the updater again after a conflict.
+		consumed = logoutStatesEqual(old.LogoutState, ls)
+		if consumed {
+			old.LogoutState = nil
+		}
+		return old, nil
+	}); err != nil {
+		h.Logger.ErrorContext(ctx, "logout: failed to consume LogoutState",
+			"connector_id", ls.ConnectorID, "err", err)
+		h.renderError(r, w, http.StatusInternalServerError, "Failed to complete logout.")
+		return
+	}
+	if !consumed {
+		h.renderError(r, w, http.StatusBadRequest, "Logout request is no longer current.")
+		return
+	}
+
+	// The session actually ends here on the upstream path, so this is where its bound
+	// tokens go and its relying parties are told.
+	h.revokeSessionBoundTokens(ctx, &session)
+	h.Backchannel.Notify(ctx, &session)
 
 	// Session kept alive until now — delete it and clear the cookie.
-	h.deleteAuthSession(ctx, userID, connectorID)
+	h.deleteAuthSession(ctx, &session)
 	h.Sessions.ClearCookie(w)
 	h.finishLogout(w, r, ls.PostLogoutRedirectURI, ls.State, true)
 }
@@ -391,7 +459,7 @@ func (h *Handler) finishLogout(w http.ResponseWriter, r *http.Request, postLogou
 // read it back. Returns the redirect URL and true on success, or ("", false) if
 // upstream logout is not possible (connector doesn't support it, etc.).
 func (h *Handler) tryUpstreamLogout(ctx context.Context, authSession *storage.AuthSession, postLogoutRedirectURI, state, clientID string) (string, bool) {
-	userID, connectorID := authSession.UserID, authSession.ConnectorID
+	connectorID := authSession.ConnectorID
 	if connectorID == "" {
 		return "", false
 	}
@@ -401,29 +469,37 @@ func (h *Handler) tryUpstreamLogout(ctx context.Context, authSession *storage.Au
 		return "", false
 	}
 
-	logoutConn, ok := conn.Connector.(connector.LogoutCallbackConnector)
-	if !ok {
-		return "", false
-	}
-
-	// Store logout parameters in the session.
-	if err := h.Storage.UpdateAuthSession(ctx, userID, connectorID, func(old storage.AuthSession) (storage.AuthSession, error) {
-		old.LogoutState = &storage.LogoutState{
-			PostLogoutRedirectURI: postLogoutRedirectURI,
-			State:                 state,
-			ClientID:              clientID,
-			ConnectorID:           connectorID,
-		}
-		return old, nil
-	}); err != nil {
-		h.Logger.ErrorContext(ctx, "logout: failed to save logout state", "err", err)
+	// Connectors may implement either the basic LogoutCallbackConnector
+	// or its stateful variant. Probe for the richer interface first so
+	// connectors that need server-side correlation state (e.g. SAML's
+	// LogoutRequest ID for InResponseTo) can hand it back to us.
+	statefulConn, hasState := conn.Connector.(connector.StatefulLogoutCallbackConnector)
+	basicConn, hasBasic := conn.Connector.(connector.LogoutCallbackConnector)
+	if !hasState && !hasBasic {
 		return "", false
 	}
 
 	callbackURI := h.IssuerURL.AbsURL("/logout/callback")
-	upstreamURL, err := logoutConn.LogoutURL(ctx, callbackURI)
+	var (
+		upstreamURL    string
+		connectorState []byte
+	)
+	if hasState {
+		upstreamURL, connectorState, err = statefulConn.LogoutURLWithState(
+			ctx,
+			slices.Clone(authSession.ConnectorData),
+			callbackURI,
+		)
+	} else {
+		upstreamURL, err = basicConn.LogoutURL(ctx, callbackURI)
+	}
 	if err != nil {
 		h.Logger.ErrorContext(ctx, "logout: upstream connector error", "err", err)
+		return "", false
+	}
+	if hasState && upstreamURL != "" && len(connectorState) == 0 {
+		h.Logger.ErrorContext(ctx, "logout: stateful connector returned no callback state",
+			"connector_id", connectorID)
 		return "", false
 	}
 	if upstreamURL == "" {
@@ -436,21 +512,36 @@ func (h *Handler) tryUpstreamLogout(ctx context.Context, authSession *storage.Au
 		return "", false
 	}
 
+	if err := h.Storage.UpdateAuthSession(ctx, authSession.ID, func(old storage.AuthSession) (storage.AuthSession, error) {
+		old.LogoutState = &storage.LogoutState{
+			PostLogoutRedirectURI: postLogoutRedirectURI,
+			State:                 state,
+			ClientID:              clientID,
+			ConnectorID:           connectorID,
+			ConnectorState:        connectorState,
+		}
+		return old, nil
+	}); err != nil {
+		h.Logger.ErrorContext(ctx, "logout: failed to save logout state", "err", err)
+		return "", false
+	}
+
 	return u.String(), true
 }
 
 // deleteAuthSession deletes the session and returns true if it existed.
-func (h *Handler) deleteAuthSession(ctx context.Context, userID, connectorID string) bool {
-	if userID == "" || connectorID == "" {
+func (h *Handler) deleteAuthSession(ctx context.Context, session *storage.AuthSession) bool {
+	if session == nil || session.ID == "" {
 		return false
 	}
-	if err := h.Storage.DeleteAuthSession(ctx, userID, connectorID); err != nil {
+	if err := h.Storage.DeleteAuthSession(ctx, session.ID); err != nil {
 		if !errors.Is(err, storage.ErrNotFound) {
 			h.Logger.ErrorContext(ctx, "logout: failed to delete auth session", "err", err)
 		}
 		return false
 	}
-	h.Logger.InfoContext(ctx, "logout successful", "user_id", userID, "connector_id", connectorID)
+	h.Logger.InfoContext(ctx, "logout successful",
+		"session_id", session.ID, "user_id", session.UserID)
 	return true
 }
 
@@ -459,8 +550,9 @@ func (h *Handler) deleteAuthSession(ctx context.Context, userID, connectorID str
 // audience are intentionally skipped per RP-Initiated Logout.
 func (h *Handler) validateIDTokenHint(ctx context.Context, hint string) (*oidc.IDToken, error) {
 	verifier := oidc.NewVerifier(h.IssuerURL.String(), &signer.KeySet{Signer: h.Signer}, &oidc.Config{
-		SkipExpiryCheck:   true,
-		SkipClientIDCheck: true,
+		SupportedSigningAlgs: signer.SupportedSigningAlgs(),
+		SkipExpiryCheck:      true,
+		SkipClientIDCheck:    true,
 	})
 	return verifier.Verify(ctx, hint)
 }

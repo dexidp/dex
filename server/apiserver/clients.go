@@ -25,9 +25,12 @@ func (d dexAPI) GetClient(ctx context.Context, req *api.GetClientReq) (*api.GetC
 			Public:                 c.Public,
 			LogoUrl:                c.LogoURL,
 			AllowedConnectors:      c.AllowedConnectors,
+			GrantTypes:             c.GrantTypes,
 			SsoSharedWith:          c.SSOSharedWith,
 			BackchannelLogoutUri:   c.BackchannelLogoutURI,
 			PostLogoutRedirectUris: c.PostLogoutRedirectURIs,
+			RefreshTokenLifetime:   c.RefreshTokenLifetime,
+			InitiateLoginUri:       c.InitiateLoginURI,
 		},
 	}, nil
 }
@@ -44,6 +47,12 @@ func (d dexAPI) CreateClient(ctx context.Context, req *api.CreateClientReq) (*ap
 		req.Client.Secret = storage.NewID() + storage.NewID()
 	}
 
+	if err := storage.ValidateRefreshTokenLifetime(req.Client.RefreshTokenLifetime); err != nil {
+		return nil, err
+	}
+	if err := storage.ValidateGrantTypes(req.Client.GrantTypes); err != nil {
+		return nil, err
+	}
 	c := storage.Client{
 		ID:                     req.Client.Id,
 		Secret:                 req.Client.Secret,
@@ -53,9 +62,15 @@ func (d dexAPI) CreateClient(ctx context.Context, req *api.CreateClientReq) (*ap
 		Name:                   req.Client.Name,
 		LogoURL:                req.Client.LogoUrl,
 		AllowedConnectors:      req.Client.AllowedConnectors,
+		GrantTypes:             req.Client.GrantTypes,
 		SSOSharedWith:          req.Client.SsoSharedWith,
 		BackchannelLogoutURI:   req.Client.BackchannelLogoutUri,
 		PostLogoutRedirectURIs: req.Client.PostLogoutRedirectUris,
+		RefreshTokenLifetime:   req.Client.RefreshTokenLifetime,
+		InitiateLoginURI:       req.Client.InitiateLoginUri,
+	}
+	if err := d.checkURIs(c); err != nil {
+		return nil, err
 	}
 	if err := d.s.CreateClient(ctx, c); err != nil {
 		if err == storage.ErrAlreadyExists {
@@ -70,28 +85,87 @@ func (d dexAPI) CreateClient(ctx context.Context, req *api.CreateClientReq) (*ap
 	}, nil
 }
 
+// checkURIs refuses a client with a URI Dex can't use.
+func (d dexAPI) checkURIs(c storage.Client) error {
+	if err := c.ValidateURIs(); err != nil {
+		return err
+	}
+	if uris := c.URIsWithFragment(); len(uris) > 0 {
+		d.logger.Warn("client URIs should not have a fragment", "client_id", c.ID, "uris", uris)
+	}
+	return nil
+}
+
 func (d dexAPI) UpdateClient(ctx context.Context, req *api.UpdateClientReq) (*api.UpdateClientResp, error) {
 	if req.Id == "" {
 		return nil, errors.New("update client: no client ID supplied")
 	}
+	if err := storage.ValidateRefreshTokenLifetime(req.GetRefreshTokenLifetime()); err != nil {
+		return nil, err
+	}
+	if err := storage.ValidateGrantTypes(req.GetGrantTypes().GetGrantTypes()); err != nil {
+		return nil, err
+	}
+	// A new_* field replaces the plain one, as in the update below.
+	redirectURIs, postLogoutRedirectURIs := req.RedirectUris, req.PostLogoutRedirectUris
+	if req.NewRedirectUris != nil {
+		redirectURIs = req.NewRedirectUris.Values
+	}
+	if req.NewPostLogoutRedirectUris != nil {
+		postLogoutRedirectURIs = req.NewPostLogoutRedirectUris.Values
+	}
+	// Only the URIs of this request are checked, so that a client stored with a
+	// URI that is refused now can still get its other fields updated.
+	if err := d.checkURIs(storage.Client{
+		ID:                     req.Id,
+		RedirectURIs:           redirectURIs,
+		PostLogoutRedirectURIs: postLogoutRedirectURIs,
+		BackchannelLogoutURI:   req.GetBackchannelLogoutUri(),
+		InitiateLoginURI:       req.GetInitiateLoginUri(),
+	}); err != nil {
+		return nil, err
+	}
 
 	err := d.s.UpdateClient(ctx, req.Id, func(old storage.Client) (storage.Client, error) {
-		if req.RedirectUris != nil {
+		// The new_* fields carry explicit presence: when set they are applied
+		// as given (an empty list clears the field), and when absent the
+		// matching plain field keeps its behavior.
+		if req.NewRedirectUris != nil {
+			old.RedirectURIs = req.NewRedirectUris.Values
+		} else if req.RedirectUris != nil {
 			old.RedirectURIs = req.RedirectUris
 		}
-		if req.TrustedPeers != nil {
+		if req.NewTrustedPeers != nil {
+			old.TrustedPeers = req.NewTrustedPeers.Values
+		} else if req.TrustedPeers != nil {
 			old.TrustedPeers = req.TrustedPeers
 		}
 		if req.Name != "" {
 			old.Name = req.Name
 		}
-		if req.LogoUrl != "" {
+		if req.NewLogoUrl != nil {
+			old.LogoURL = req.GetNewLogoUrl()
+		} else if req.LogoUrl != "" {
 			old.LogoURL = req.LogoUrl
 		}
-		if req.AllowedConnectors != nil {
+		if req.NewAllowedConnectors != nil {
+			old.AllowedConnectors = req.NewAllowedConnectors.Values
+		} else if req.AllowedConnectors != nil {
 			old.AllowedConnectors = req.AllowedConnectors
 		}
-		if req.SsoSharedWith != nil {
+		if req.GrantTypes != nil {
+			old.GrantTypes = req.GrantTypes.GrantTypes
+		}
+		if req.NewSsoSharedWith != nil {
+			old.SSOSharedWith = req.NewSsoSharedWith.Values
+			// ssoSharedWith distinguishes nil (use the configured default)
+			// from an empty slice (share with no one), and proto3 never
+			// encodes an empty list: a present-but-empty new_sso_shared_with
+			// must store the latter.
+			if old.SSOSharedWith == nil {
+				old.SSOSharedWith = []string{}
+			}
+		} else if req.SsoSharedWith != nil {
 			old.SSOSharedWith = req.SsoSharedWith
 		}
 		// Explicit presence, so that sending an empty string clears the URI rather
@@ -99,8 +173,16 @@ func (d dexAPI) UpdateClient(ctx context.Context, req *api.UpdateClientReq) (*ap
 		if req.BackchannelLogoutUri != nil {
 			old.BackchannelLogoutURI = req.GetBackchannelLogoutUri()
 		}
-		if req.PostLogoutRedirectUris != nil {
+		if req.NewPostLogoutRedirectUris != nil {
+			old.PostLogoutRedirectURIs = req.NewPostLogoutRedirectUris.Values
+		} else if req.PostLogoutRedirectUris != nil {
 			old.PostLogoutRedirectURIs = req.PostLogoutRedirectUris
+		}
+		if req.RefreshTokenLifetime != nil {
+			old.RefreshTokenLifetime = req.GetRefreshTokenLifetime()
+		}
+		if req.InitiateLoginUri != nil {
+			old.InitiateLoginURI = req.GetInitiateLoginUri()
 		}
 		return old, nil
 	})
@@ -143,9 +225,12 @@ func (d dexAPI) ListClients(ctx context.Context, req *api.ListClientReq) (*api.L
 			Public:                 client.Public,
 			LogoUrl:                client.LogoURL,
 			AllowedConnectors:      client.AllowedConnectors,
+			GrantTypes:             client.GrantTypes,
 			SsoSharedWith:          client.SSOSharedWith,
 			BackchannelLogoutUri:   client.BackchannelLogoutURI,
 			PostLogoutRedirectUris: client.PostLogoutRedirectURIs,
+			RefreshTokenLifetime:   client.RefreshTokenLifetime,
+			InitiateLoginUri:       client.InitiateLoginURI,
 		}
 		clients = append(clients, &c)
 	}

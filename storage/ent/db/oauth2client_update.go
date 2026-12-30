@@ -139,6 +139,24 @@ func (_u *OAuth2ClientUpdate) ClearAllowedConnectors() *OAuth2ClientUpdate {
 	return _u
 }
 
+// SetGrantTypes sets the "grant_types" field.
+func (_u *OAuth2ClientUpdate) SetGrantTypes(v []string) *OAuth2ClientUpdate {
+	_u.mutation.SetGrantTypes(v)
+	return _u
+}
+
+// AppendGrantTypes appends value to the "grant_types" field.
+func (_u *OAuth2ClientUpdate) AppendGrantTypes(v []string) *OAuth2ClientUpdate {
+	_u.mutation.AppendGrantTypes(v)
+	return _u
+}
+
+// ClearGrantTypes clears the value of the "grant_types" field.
+func (_u *OAuth2ClientUpdate) ClearGrantTypes() *OAuth2ClientUpdate {
+	_u.mutation.ClearGrantTypes()
+	return _u
+}
+
 // SetMfaChain sets the "mfa_chain" field.
 func (_u *OAuth2ClientUpdate) SetMfaChain(v []string) *OAuth2ClientUpdate {
 	_u.mutation.SetMfaChain(v)
@@ -213,6 +231,46 @@ func (_u *OAuth2ClientUpdate) ClearBackchannelLogoutURI() *OAuth2ClientUpdate {
 	return _u
 }
 
+// SetRefreshTokenLifetime sets the "refresh_token_lifetime" field.
+func (_u *OAuth2ClientUpdate) SetRefreshTokenLifetime(v string) *OAuth2ClientUpdate {
+	_u.mutation.SetRefreshTokenLifetime(v)
+	return _u
+}
+
+// SetNillableRefreshTokenLifetime sets the "refresh_token_lifetime" field if the given value is not nil.
+func (_u *OAuth2ClientUpdate) SetNillableRefreshTokenLifetime(v *string) *OAuth2ClientUpdate {
+	if v != nil {
+		_u.SetRefreshTokenLifetime(*v)
+	}
+	return _u
+}
+
+// ClearRefreshTokenLifetime clears the value of the "refresh_token_lifetime" field.
+func (_u *OAuth2ClientUpdate) ClearRefreshTokenLifetime() *OAuth2ClientUpdate {
+	_u.mutation.ClearRefreshTokenLifetime()
+	return _u
+}
+
+// SetInitiateLoginURI sets the "initiate_login_uri" field.
+func (_u *OAuth2ClientUpdate) SetInitiateLoginURI(v string) *OAuth2ClientUpdate {
+	_u.mutation.SetInitiateLoginURI(v)
+	return _u
+}
+
+// SetNillableInitiateLoginURI sets the "initiate_login_uri" field if the given value is not nil.
+func (_u *OAuth2ClientUpdate) SetNillableInitiateLoginURI(v *string) *OAuth2ClientUpdate {
+	if v != nil {
+		_u.SetInitiateLoginURI(*v)
+	}
+	return _u
+}
+
+// ClearInitiateLoginURI clears the value of the "initiate_login_uri" field.
+func (_u *OAuth2ClientUpdate) ClearInitiateLoginURI() *OAuth2ClientUpdate {
+	_u.mutation.ClearInitiateLoginURI()
+	return _u
+}
+
 // SetClientCredentialsClaims sets the "client_credentials_claims" field.
 func (_u *OAuth2ClientUpdate) SetClientCredentialsClaims(v *storage.ClientCredentialsClaims) *OAuth2ClientUpdate {
 	_u.mutation.SetClientCredentialsClaims(v)
@@ -257,30 +315,7 @@ func (_u *OAuth2ClientUpdate) ExecX(ctx context.Context) {
 	}
 }
 
-// check runs all checks and user-defined validators on the builder.
-func (_u *OAuth2ClientUpdate) check() error {
-	if v, ok := _u.mutation.Secret(); ok {
-		if err := oauth2client.SecretValidator(v); err != nil {
-			return &ValidationError{Name: "secret", err: fmt.Errorf(`db: validator failed for field "OAuth2Client.secret": %w`, err)}
-		}
-	}
-	if v, ok := _u.mutation.Name(); ok {
-		if err := oauth2client.NameValidator(v); err != nil {
-			return &ValidationError{Name: "name", err: fmt.Errorf(`db: validator failed for field "OAuth2Client.name": %w`, err)}
-		}
-	}
-	if v, ok := _u.mutation.LogoURL(); ok {
-		if err := oauth2client.LogoURLValidator(v); err != nil {
-			return &ValidationError{Name: "logo_url", err: fmt.Errorf(`db: validator failed for field "OAuth2Client.logo_url": %w`, err)}
-		}
-	}
-	return nil
-}
-
 func (_u *OAuth2ClientUpdate) sqlSave(ctx context.Context) (_node int, err error) {
-	if err := _u.check(); err != nil {
-		return _node, err
-	}
 	_spec := sqlgraph.NewUpdateSpec(oauth2client.Table, oauth2client.Columns, sqlgraph.NewFieldSpec(oauth2client.FieldID, field.TypeString))
 	if ps := _u.mutation.predicates; len(ps) > 0 {
 		_spec.Predicate = func(selector *sql.Selector) {
@@ -334,6 +369,17 @@ func (_u *OAuth2ClientUpdate) sqlSave(ctx context.Context) (_node int, err error
 	if _u.mutation.AllowedConnectorsCleared() {
 		_spec.ClearField(oauth2client.FieldAllowedConnectors, field.TypeJSON)
 	}
+	if value, ok := _u.mutation.GrantTypes(); ok {
+		_spec.SetField(oauth2client.FieldGrantTypes, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedGrantTypes(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, oauth2client.FieldGrantTypes, value)
+		})
+	}
+	if _u.mutation.GrantTypesCleared() {
+		_spec.ClearField(oauth2client.FieldGrantTypes, field.TypeJSON)
+	}
 	if value, ok := _u.mutation.MfaChain(); ok {
 		_spec.SetField(oauth2client.FieldMfaChain, field.TypeJSON, value)
 	}
@@ -372,6 +418,18 @@ func (_u *OAuth2ClientUpdate) sqlSave(ctx context.Context) (_node int, err error
 	}
 	if _u.mutation.BackchannelLogoutURICleared() {
 		_spec.ClearField(oauth2client.FieldBackchannelLogoutURI, field.TypeString)
+	}
+	if value, ok := _u.mutation.RefreshTokenLifetime(); ok {
+		_spec.SetField(oauth2client.FieldRefreshTokenLifetime, field.TypeString, value)
+	}
+	if _u.mutation.RefreshTokenLifetimeCleared() {
+		_spec.ClearField(oauth2client.FieldRefreshTokenLifetime, field.TypeString)
+	}
+	if value, ok := _u.mutation.InitiateLoginURI(); ok {
+		_spec.SetField(oauth2client.FieldInitiateLoginURI, field.TypeString, value)
+	}
+	if _u.mutation.InitiateLoginURICleared() {
+		_spec.ClearField(oauth2client.FieldInitiateLoginURI, field.TypeString)
 	}
 	if value, ok := _u.mutation.ClientCredentialsClaims(); ok {
 		_spec.SetField(oauth2client.FieldClientCredentialsClaims, field.TypeJSON, value)
@@ -509,6 +567,24 @@ func (_u *OAuth2ClientUpdateOne) ClearAllowedConnectors() *OAuth2ClientUpdateOne
 	return _u
 }
 
+// SetGrantTypes sets the "grant_types" field.
+func (_u *OAuth2ClientUpdateOne) SetGrantTypes(v []string) *OAuth2ClientUpdateOne {
+	_u.mutation.SetGrantTypes(v)
+	return _u
+}
+
+// AppendGrantTypes appends value to the "grant_types" field.
+func (_u *OAuth2ClientUpdateOne) AppendGrantTypes(v []string) *OAuth2ClientUpdateOne {
+	_u.mutation.AppendGrantTypes(v)
+	return _u
+}
+
+// ClearGrantTypes clears the value of the "grant_types" field.
+func (_u *OAuth2ClientUpdateOne) ClearGrantTypes() *OAuth2ClientUpdateOne {
+	_u.mutation.ClearGrantTypes()
+	return _u
+}
+
 // SetMfaChain sets the "mfa_chain" field.
 func (_u *OAuth2ClientUpdateOne) SetMfaChain(v []string) *OAuth2ClientUpdateOne {
 	_u.mutation.SetMfaChain(v)
@@ -583,6 +659,46 @@ func (_u *OAuth2ClientUpdateOne) ClearBackchannelLogoutURI() *OAuth2ClientUpdate
 	return _u
 }
 
+// SetRefreshTokenLifetime sets the "refresh_token_lifetime" field.
+func (_u *OAuth2ClientUpdateOne) SetRefreshTokenLifetime(v string) *OAuth2ClientUpdateOne {
+	_u.mutation.SetRefreshTokenLifetime(v)
+	return _u
+}
+
+// SetNillableRefreshTokenLifetime sets the "refresh_token_lifetime" field if the given value is not nil.
+func (_u *OAuth2ClientUpdateOne) SetNillableRefreshTokenLifetime(v *string) *OAuth2ClientUpdateOne {
+	if v != nil {
+		_u.SetRefreshTokenLifetime(*v)
+	}
+	return _u
+}
+
+// ClearRefreshTokenLifetime clears the value of the "refresh_token_lifetime" field.
+func (_u *OAuth2ClientUpdateOne) ClearRefreshTokenLifetime() *OAuth2ClientUpdateOne {
+	_u.mutation.ClearRefreshTokenLifetime()
+	return _u
+}
+
+// SetInitiateLoginURI sets the "initiate_login_uri" field.
+func (_u *OAuth2ClientUpdateOne) SetInitiateLoginURI(v string) *OAuth2ClientUpdateOne {
+	_u.mutation.SetInitiateLoginURI(v)
+	return _u
+}
+
+// SetNillableInitiateLoginURI sets the "initiate_login_uri" field if the given value is not nil.
+func (_u *OAuth2ClientUpdateOne) SetNillableInitiateLoginURI(v *string) *OAuth2ClientUpdateOne {
+	if v != nil {
+		_u.SetInitiateLoginURI(*v)
+	}
+	return _u
+}
+
+// ClearInitiateLoginURI clears the value of the "initiate_login_uri" field.
+func (_u *OAuth2ClientUpdateOne) ClearInitiateLoginURI() *OAuth2ClientUpdateOne {
+	_u.mutation.ClearInitiateLoginURI()
+	return _u
+}
+
 // SetClientCredentialsClaims sets the "client_credentials_claims" field.
 func (_u *OAuth2ClientUpdateOne) SetClientCredentialsClaims(v *storage.ClientCredentialsClaims) *OAuth2ClientUpdateOne {
 	_u.mutation.SetClientCredentialsClaims(v)
@@ -640,30 +756,7 @@ func (_u *OAuth2ClientUpdateOne) ExecX(ctx context.Context) {
 	}
 }
 
-// check runs all checks and user-defined validators on the builder.
-func (_u *OAuth2ClientUpdateOne) check() error {
-	if v, ok := _u.mutation.Secret(); ok {
-		if err := oauth2client.SecretValidator(v); err != nil {
-			return &ValidationError{Name: "secret", err: fmt.Errorf(`db: validator failed for field "OAuth2Client.secret": %w`, err)}
-		}
-	}
-	if v, ok := _u.mutation.Name(); ok {
-		if err := oauth2client.NameValidator(v); err != nil {
-			return &ValidationError{Name: "name", err: fmt.Errorf(`db: validator failed for field "OAuth2Client.name": %w`, err)}
-		}
-	}
-	if v, ok := _u.mutation.LogoURL(); ok {
-		if err := oauth2client.LogoURLValidator(v); err != nil {
-			return &ValidationError{Name: "logo_url", err: fmt.Errorf(`db: validator failed for field "OAuth2Client.logo_url": %w`, err)}
-		}
-	}
-	return nil
-}
-
 func (_u *OAuth2ClientUpdateOne) sqlSave(ctx context.Context) (_node *OAuth2Client, err error) {
-	if err := _u.check(); err != nil {
-		return _node, err
-	}
 	_spec := sqlgraph.NewUpdateSpec(oauth2client.Table, oauth2client.Columns, sqlgraph.NewFieldSpec(oauth2client.FieldID, field.TypeString))
 	id, ok := _u.mutation.ID()
 	if !ok {
@@ -734,6 +827,17 @@ func (_u *OAuth2ClientUpdateOne) sqlSave(ctx context.Context) (_node *OAuth2Clie
 	if _u.mutation.AllowedConnectorsCleared() {
 		_spec.ClearField(oauth2client.FieldAllowedConnectors, field.TypeJSON)
 	}
+	if value, ok := _u.mutation.GrantTypes(); ok {
+		_spec.SetField(oauth2client.FieldGrantTypes, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedGrantTypes(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, oauth2client.FieldGrantTypes, value)
+		})
+	}
+	if _u.mutation.GrantTypesCleared() {
+		_spec.ClearField(oauth2client.FieldGrantTypes, field.TypeJSON)
+	}
 	if value, ok := _u.mutation.MfaChain(); ok {
 		_spec.SetField(oauth2client.FieldMfaChain, field.TypeJSON, value)
 	}
@@ -772,6 +876,18 @@ func (_u *OAuth2ClientUpdateOne) sqlSave(ctx context.Context) (_node *OAuth2Clie
 	}
 	if _u.mutation.BackchannelLogoutURICleared() {
 		_spec.ClearField(oauth2client.FieldBackchannelLogoutURI, field.TypeString)
+	}
+	if value, ok := _u.mutation.RefreshTokenLifetime(); ok {
+		_spec.SetField(oauth2client.FieldRefreshTokenLifetime, field.TypeString, value)
+	}
+	if _u.mutation.RefreshTokenLifetimeCleared() {
+		_spec.ClearField(oauth2client.FieldRefreshTokenLifetime, field.TypeString)
+	}
+	if value, ok := _u.mutation.InitiateLoginURI(); ok {
+		_spec.SetField(oauth2client.FieldInitiateLoginURI, field.TypeString, value)
+	}
+	if _u.mutation.InitiateLoginURICleared() {
+		_spec.ClearField(oauth2client.FieldInitiateLoginURI, field.TypeString)
 	}
 	if value, ok := _u.mutation.ClientCredentialsClaims(); ok {
 		_spec.SetField(oauth2client.FieldClientCredentialsClaims, field.TypeJSON, value)

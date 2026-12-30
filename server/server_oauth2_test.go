@@ -138,6 +138,46 @@ func TestSignerKeySetWithES256LocalSigner(t *testing.T) {
 	require.Equal(t, []byte("payload"), payload)
 }
 
+func TestSignIDTokenWithMLDSALocalSigner(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	logger := slog.New(slog.DiscardHandler)
+	store := memory.New(logger)
+
+	localConfig := signer.LocalConfig{
+		KeysRotationPeriod: time.Hour.String(),
+		Algorithm:          jose.MLDSA65,
+	}
+	sig, err := localConfig.Open(ctx, store, time.Hour, time.Now, logger)
+	require.NoError(t, err)
+	sig.Start(ctx)
+
+	issuerURL, err := url.Parse("https://issuer.example.com")
+	require.NoError(t, err)
+	issuer := tokens.NewIssuer(store, sig, *issuerURL, tokens.NewExpiryPolicy(time.Hour, nil, logger), time.Now, logger)
+
+	accessToken := "test-access-token"
+	idToken, _, err := issuer.SignIDToken(ctx, tokens.Authorization{
+		Client:      storage.Client{ID: "test-client"},
+		Claims:      storage.Claims{UserID: "1", Username: "jane"},
+		Scopes:      []string{"openid"},
+		Nonce:       "nonce",
+		ConnectorID: "test",
+	}, accessToken, "")
+	require.NoError(t, err)
+
+	jws, err := jose.ParseSigned(idToken, []jose.SignatureAlgorithm{jose.MLDSA65})
+	require.NoError(t, err)
+	require.Equal(t, string(jose.MLDSA65), jws.Signatures[0].Protected.Algorithm)
+
+	verified, err := issuer.VerifyIDToken(ctx, idToken, "test-client")
+	require.NoError(t, err)
+	wantAtHash, err := tokens.AccessTokenHash(jose.MLDSA65, accessToken)
+	require.NoError(t, err)
+	require.Equal(t, wantAtHash, verified.AccessTokenHash)
+}
+
 func TestNewIDTokenUsesStoredAlgorithmUntilNextRotation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -171,8 +211,8 @@ func TestNewIDTokenUsesStoredAlgorithmUntilNextRotation(t *testing.T) {
 	sig, err := localConfig.Open(ctx, store, time.Hour, func() time.Time { return now }, logger)
 	require.NoError(t, err)
 
-	sig.Start(ctx)
-
+	// The signer is not started: Start would rotate the RS256 key right away
+	// because the configured algorithm is ES256.
 	alg, err := sig.Algorithm(ctx)
 	require.NoError(t, err)
 	require.Equal(t, jose.RS256, alg)
@@ -180,7 +220,8 @@ func TestNewIDTokenUsesStoredAlgorithmUntilNextRotation(t *testing.T) {
 	issuerURL, err := url.Parse("https://issuer.example.com")
 	require.NoError(t, err)
 
-	issuer := tokens.NewIssuer(store, sig, *issuerURL, time.Hour, func() time.Time { return now }, logger)
+	clock := func() time.Time { return now }
+	issuer := tokens.NewIssuer(store, sig, *issuerURL, tokens.NewExpiryPolicy(time.Hour, nil, logger), clock, logger)
 
 	accessToken := "test-access-token"
 	code := "test-auth-code"
@@ -259,7 +300,8 @@ func TestNewIDTokenContainsJTI(t *testing.T) {
 	issuerURL, err := url.Parse("https://issuer.example.com")
 	require.NoError(t, err)
 
-	issuer := tokens.NewIssuer(store, sig, *issuerURL, time.Hour, func() time.Time { return now }, logger)
+	clock := func() time.Time { return now }
+	issuer := tokens.NewIssuer(store, sig, *issuerURL, tokens.NewExpiryPolicy(time.Hour, nil, logger), clock, logger)
 
 	keys, err := sig.ValidationKeys(ctx)
 	require.NoError(t, err)

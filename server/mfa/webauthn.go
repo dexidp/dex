@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -14,6 +15,10 @@ import (
 
 	"github.com/dexidp/dex/storage"
 )
+
+// errWebAuthnCredentialGone signals the credential disappeared between validation
+// and update.
+var errWebAuthnCredentialGone = errors.New("webauthn credential is no longer registered")
 
 // WebAuthnProvider implements WebAuthn-based multi-factor authentication.
 type WebAuthnProvider struct {
@@ -273,18 +278,31 @@ func (h *Handler) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reque
 	// Update sign count and clone warning for the matched credential. The
 	// CloneWarning flag is persisted even when we reject below so it is visible
 	// to admins (e.g. via ListMFADevices).
+	cloned := false
 	if err := h.Storage.UpdateUserIdentity(ctx, mfa.authReq.Claims.UserID, mfa.authReq.ConnectorID, func(old storage.UserIdentity) (storage.UserIdentity, error) {
 		creds := old.WebAuthnCredentials[mfa.authenticatorID]
 		for i := range creds {
 			if bytes.Equal(creds[i].CredentialID, credential.ID) {
-				creds[i].SignCount = credential.Authenticator.SignCount
-				creds[i].CloneWarning = credential.Authenticator.CloneWarning
-				break
+				// Another login may have stored a newer count since FinishLogin
+				// checked it, so check again against the stored value.
+				auth := webauthn.Authenticator{
+					SignCount:    creds[i].SignCount,
+					CloneWarning: credential.Authenticator.CloneWarning,
+				}
+				auth.UpdateCounter(credential.Authenticator.SignCount)
+				creds[i].SignCount = auth.SignCount
+				creds[i].CloneWarning = auth.CloneWarning
+				cloned = auth.CloneWarning
+				return old, nil
 			}
 		}
-		old.WebAuthnCredentials[mfa.authenticatorID] = creds
-		return old, nil
+		return old, errWebAuthnCredentialGone
 	}); err != nil {
+		if errors.Is(err, errWebAuthnCredentialGone) {
+			h.Logger.ErrorContext(ctx, "webauthn login failed", "err", err)
+			writeJSONError(w, http.StatusUnauthorized, "Authentication failed.")
+			return
+		}
 		h.Logger.ErrorContext(ctx, "failed to update credential", "err", err)
 		writeJSONError(w, http.StatusInternalServerError, "Internal server error.")
 		return
@@ -293,7 +311,7 @@ func (h *Handler) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reque
 	// go-webauthn sets CloneWarning when the presented signature counter did not
 	// advance past the stored value, which indicates a cloned authenticator (or a
 	// replayed assertion). Reject the assertion instead of completing the MFA step.
-	if credential.Authenticator.CloneWarning {
+	if cloned {
 		h.Logger.ErrorContext(ctx, "webauthn: signature counter regression, possible cloned authenticator — rejecting",
 			"user_id", mfa.authReq.Claims.UserID, "connector_id", mfa.authReq.ConnectorID, "authenticator_id", mfa.authenticatorID)
 		writeJSONError(w, http.StatusUnauthorized, "Authentication failed.")
@@ -307,11 +325,6 @@ func (h *Handler) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reque
 // It reuses validateMFARequest for HMAC/auth checks, then asserts the provider type
 // and loads the user identity.
 func (h *Handler) validateWebAuthnAPIRequest(w http.ResponseWriter, r *http.Request) (*mfaRequestContext, *WebAuthnProvider, bool) {
-	if r.Method != http.MethodPost {
-		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed.")
-		return nil, nil, false
-	}
-
 	mfa, ok := h.validateMFARequest(w, r)
 	if !ok {
 		return nil, nil, false
@@ -399,11 +412,6 @@ func writeJSONError(w http.ResponseWriter, status int, message string) {
 }
 
 func (h *Handler) handleWebAuthn(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.renderError(r, w, http.StatusMethodNotAllowed, "Unsupported request method.")
-		return
-	}
-
 	mfa, ok := h.validateMFARequest(w, r)
 	if !ok {
 		return

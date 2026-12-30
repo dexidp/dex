@@ -2,6 +2,8 @@ package grants
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -10,6 +12,7 @@ import (
 	"github.com/dexidp/dex/server/connectors"
 	"github.com/dexidp/dex/server/oauth2"
 	"github.com/dexidp/dex/server/tokens"
+	"github.com/dexidp/dex/server/useridentity"
 	"github.com/dexidp/dex/storage"
 )
 
@@ -21,6 +24,28 @@ import (
 type tokenExchange struct {
 	issuer *tokens.Issuer
 	logger *slog.Logger
+	idJAG  *idJAG // nil when ID-JAG issuance is disabled
+
+	storage         storage.Storage
+	sessionsEnabled bool
+	now             func() time.Time
+}
+
+// checkLock refuses a locked account, as the password and refresh grants do.
+// Without sessions there is no account lock.
+func (g *tokenExchange) checkLock(ctx context.Context, userID, connectorID string) *oauth2.Error {
+	if !g.sessionsEnabled {
+		return nil
+	}
+	err := useridentity.CheckLock(ctx, g.storage, g.logger, g.now, userID, connectorID)
+	var locked *useridentity.LockedError
+	switch {
+	case errors.As(err, &locked):
+		return &oauth2.Error{Type: oauth2.InvalidGrant, Description: fmt.Sprintf("Account is locked until %s.", locked.Until.Format(time.RFC3339)), Status: http.StatusBadRequest}
+	case err != nil:
+		return &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
+	}
+	return nil
 }
 
 func (g *tokenExchange) GrantType() string {
@@ -37,19 +62,34 @@ func (g *tokenExchange) ScopePolicy() ScopePolicy {
 	return ScopePolicy{}
 }
 
-// ConnectorID reads the required connector_id parameter (an RFC 8693 extension).
+// ConnectorID reads the connector_id parameter (a Dex extension). An
+// ID-JAG request may omit it: its subject token is an ID token this server
+// issued, which names the connector the user logged in through.
 func (g *tokenExchange) ConnectorID(ctx context.Context, req *Request, client storage.Client) (string, *oauth2.Error) {
+	if req.ConnectorID == "" && g.idJAG != nil && req.RequestedTokenType == oauth2.TokenTypeIDJAG {
+		return g.idJAG.subjectConnectorID(ctx, req, client), nil
+	}
 	return req.ConnectorID, nil
 }
 
 func (g *tokenExchange) Authorize(ctx context.Context, req *Request, client storage.Client, conn connectors.Connector) (Responder, error) {
+	if g.idJAG != nil && req.RequestedTokenType == oauth2.TokenTypeIDJAG {
+		return g.idJAG.Authorize(ctx, req, client, g.checkLock)
+	}
+
 	switch req.SubjectTokenType {
 	case oauth2.TokenTypeID, oauth2.TokenTypeAccess: // ok, continue
 	default:
-		return nil, &oauth2.Error{Type: oauth2.RequestNotSupported, Description: "Invalid subject_token_type.", Status: http.StatusBadRequest}
+		return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Invalid subject_token_type.", Status: http.StatusBadRequest}
 	}
 	if req.SubjectToken == "" {
 		return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Missing subject_token", Status: http.StatusBadRequest}
+	}
+	reqType := requestedTokenType(req)
+	switch reqType {
+	case oauth2.TokenTypeID, oauth2.TokenTypeAccess: // ok, continue
+	default:
+		return nil, &oauth2.Error{Type: oauth2.RequestNotSupported, Description: "Invalid requested_token_type.", Status: http.StatusBadRequest}
 	}
 
 	teConn, ok := conn.Connector.(connector.TokenIdentityConnector)
@@ -58,16 +98,23 @@ func (g *tokenExchange) Authorize(ctx context.Context, req *Request, client stor
 		return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Requested connector does not exist.", Status: http.StatusBadRequest}
 	}
 	identity, err := teConn.TokenIdentity(ctx, req.SubjectTokenType, req.SubjectToken)
+	var unavailableErr *connector.UpstreamUnavailableError
+	if errors.As(err, &unavailableErr) {
+		g.logger.ErrorContext(ctx, "failed to verify subject token: upstream unavailable", "connector_id", req.ConnectorID, "err", err)
+		return nil, &oauth2.Error{Type: oauth2.ServerError, Description: "The connector's upstream identity provider is unavailable.", Status: http.StatusServiceUnavailable, RetryAfter: 30 * time.Second}
+	}
 	if err != nil {
 		g.logger.ErrorContext(ctx, "failed to verify subject token", "err", err)
-		return nil, &oauth2.Error{Type: oauth2.AccessDenied, Status: http.StatusUnauthorized}
+		return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Invalid subject_token.", Status: http.StatusBadRequest}
+	}
+	if oerr := g.checkLock(ctx, identity.UserID, req.ConnectorID); oerr != nil {
+		return nil, oerr
 	}
 
 	email := identity.Email
 	if !identity.EmailVerified {
 		email += " (unverified)"
 	}
-	reqType := requestedTokenType(req)
 	g.logger.InfoContext(ctx, "token exchange successful",
 		"connector_id", req.ConnectorID, "client_id", client.ID,
 		"user_id", identity.UserID,
@@ -93,8 +140,6 @@ func (g *tokenExchange) Authorize(ctx context.Context, req *Request, client stor
 		token, expiry, err = g.issuer.SignIDToken(ctx, auth, "", "")
 	case oauth2.TokenTypeAccess:
 		token, expiry, err = g.issuer.SignAccessToken(ctx, auth)
-	default:
-		return nil, &oauth2.Error{Type: oauth2.RequestNotSupported, Description: "Invalid requested_token_type.", Status: http.StatusBadRequest}
 	}
 	if err != nil {
 		g.logger.ErrorContext(ctx, "token exchange failed to create new token", "requested_token_type", reqType, "err", err)

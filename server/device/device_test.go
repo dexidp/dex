@@ -57,3 +57,18 @@ func TestCreateDeviceAuthorizationUsesInjectedClock(t *testing.T) {
 	require.WithinDuration(t, want, token.Expiry, 0)
 	require.WithinDuration(t, fixed, token.LastRequestTime, 0)
 }
+
+func TestNormalizeUserCode(t *testing.T) {
+	for input, want := range map[string]string{
+		"BCDF-GHJK":    "BCDF-GHJK",
+		"bcdf-ghjk":    "BCDF-GHJK",
+		"BCDFGHJK":     "BCDF-GHJK",
+		"bcdf ghjk":    "BCDF-GHJK",
+		" BCDF-GHJK\n": "BCDF-GHJK",
+		"BC-DF-GH-JK":  "BCDF-GHJK",
+		"BCDF-GHJ":     "BCDF-GHJ",
+		"bcdfghjkl":    "BCDFGHJKL",
+	} {
+		require.Equal(t, want, normalizeUserCode(input), "input %q", input)
+	}
+}

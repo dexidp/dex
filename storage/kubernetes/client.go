@@ -14,6 +14,7 @@ import (
 	"hash/fnv"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -68,6 +69,7 @@ type client struct {
 	// CRD handling behavior controls how missing Custom Resource Definitions are handled:
 	// - "ensure": Attempt to create all missing CRDs. Fails if any CRD creation fails. (default)
 	// - "check": Fail if any CRDs are missing, with error "storage is not initialized, CRDs are not created"
+	// - "skip": Bypass all CRD detection and creation
 	crdHandling string
 
 	// This is called once the client's Close method is called to signal goroutines,
@@ -103,6 +105,9 @@ func offlineTokenName(userID string, connID string, h func() hash.Hash) string {
 // https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#dns-subdomain-names
 const kubeResourceMaxLen = 253
 
+// errInvalidName is returned for a name no Kubernetes object can have.
+var errInvalidName = errors.New("invalid kubernetes resource name")
+
 var kubeResourceNameRegex = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
 
 func (cli *client) urlForWithParams(
@@ -116,7 +121,8 @@ func (cli *client) urlForWithParams(
 	if name != "" && (len(name) > kubeResourceMaxLen || !kubeResourceNameRegex.MatchString(name)) {
 		// The actual name can be found in auth request or auth code objects and equals to the state value
 		return "", fmt.Errorf(
-			"invalid kubernetes resource name: must match the pattern %s and be no longer than %d characters",
+			"%w: must match the pattern %s and be no longer than %d characters",
+			errInvalidName,
 			kubeResourceNameRegex.String(),
 			kubeResourceMaxLen)
 	}
@@ -204,12 +210,20 @@ func closeResp(r *http.Response) {
 	r.Body.Close()
 }
 
-func (cli *client) get(resource, name string, v interface{}) error {
-	return cli.getResource(cli.apiVersion, cli.namespace, resource, name, v)
+func (cli *client) get(ctx context.Context, resource, name string, v interface{}) error {
+	// An empty name would fetch the whole collection instead of one object.
+	if name == "" {
+		return storage.ErrNotFound
+	}
+	return cli.getResource(ctx, cli.apiVersion, cli.namespace, resource, name, v)
 }
 
-func (cli *client) getURL(url string, v interface{}) error {
-	resp, err := cli.client.Get(url)
+func (cli *client) getURL(ctx context.Context, url string, v interface{}) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return fmt.Errorf("create get request: %v", err)
+	}
+	resp, err := cli.do(req)
 	if err != nil {
 		return err
 	}
@@ -220,33 +234,37 @@ func (cli *client) getURL(url string, v interface{}) error {
 	return json.NewDecoder(resp.Body).Decode(v)
 }
 
-func (cli *client) getResource(apiVersion, namespace, resource, name string, v interface{}) error {
+func (cli *client) getResource(ctx context.Context, apiVersion, namespace, resource, name string, v interface{}) error {
 	u, err := cli.urlFor(apiVersion, namespace, resource, name)
 	if err != nil {
+		// An ID no object can be named after, e.g. a malformed token from a client.
+		if errors.Is(err, errInvalidName) {
+			return storage.ErrNotFound
+		}
 		return err
 	}
-	return cli.getURL(u, v)
+	return cli.getURL(ctx, u, v)
 }
 
-func (cli *client) listN(resource string, v interface{}, n int) error { //nolint:unparam // In practice, n is the gcResultLimit constant.
+func (cli *client) listN(ctx context.Context, resource string, v interface{}, n int) error { //nolint:unparam // In practice, n is the gcResultLimit constant.
 	params := url.Values{}
 	params.Add("limit", fmt.Sprintf("%d", n))
 	u, err := cli.urlForWithParams(cli.apiVersion, cli.namespace, resource, "", params)
 	if err != nil {
 		return err
 	}
-	return cli.getURL(u, v)
+	return cli.getURL(ctx, u, v)
 }
 
-func (cli *client) list(resource string, v interface{}) error {
-	return cli.get(resource, "", v)
+func (cli *client) list(ctx context.Context, resource string, v interface{}) error {
+	return cli.getResource(ctx, cli.apiVersion, cli.namespace, resource, "", v)
 }
 
-func (cli *client) post(resource string, v interface{}) error {
-	return cli.postResource(cli.apiVersion, cli.namespace, resource, v)
+func (cli *client) post(ctx context.Context, resource string, v interface{}) error {
+	return cli.postResource(ctx, cli.apiVersion, cli.namespace, resource, v)
 }
 
-func (cli *client) postResource(apiVersion, namespace, resource string, v interface{}) error {
+func (cli *client) postResource(ctx context.Context, apiVersion, namespace, resource string, v interface{}) error {
 	body, err := json.Marshal(v)
 	if err != nil {
 		return fmt.Errorf("marshal object: %v", err)
@@ -256,7 +274,12 @@ func (cli *client) postResource(apiVersion, namespace, resource string, v interf
 	if err != nil {
 		return err
 	}
-	resp, err := cli.client.Post(url, "application/json", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("create post request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := cli.do(req)
 	if err != nil {
 		return err
 	}
@@ -264,11 +287,15 @@ func (cli *client) postResource(apiVersion, namespace, resource string, v interf
 	return checkHTTPErr(resp, http.StatusCreated)
 }
 
-func (cli *client) detectKubernetesVersion() error {
+func (cli *client) detectKubernetesVersion(ctx context.Context) error {
 	var version struct{ GitVersion string }
 
 	url := cli.baseURL + "/version"
-	resp, err := cli.client.Get(url)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return fmt.Errorf("create get request: %v", err)
+	}
+	resp, err := cli.client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -295,24 +322,27 @@ func (cli *client) detectKubernetesVersion() error {
 	return nil
 }
 
-func (cli *client) delete(resource, name string) error {
+func (cli *client) delete(ctx context.Context, resource, name string) error {
 	url, err := cli.urlFor(cli.apiVersion, cli.namespace, resource, name)
 	if err != nil {
+		if errors.Is(err, errInvalidName) {
+			return storage.ErrNotFound
+		}
 		return err
 	}
-	req, err := http.NewRequest("DELETE", url, nil)
+	req, err := http.NewRequestWithContext(ctx, "DELETE", url, nil)
 	if err != nil {
 		return fmt.Errorf("create delete request: %v", err)
 	}
-	resp, err := cli.client.Do(req)
+	resp, err := cli.do(req)
 	if err != nil {
-		return fmt.Errorf("delete request: %v", err)
+		return fmt.Errorf("delete request: %w", err)
 	}
 	defer closeResp(resp)
 	return checkHTTPErr(resp, http.StatusOK)
 }
 
-func (cli *client) deleteAll(resource string) error {
+func (cli *client) deleteAll(ctx context.Context, resource string) error {
 	var list struct {
 		k8sapi.TypeMeta `json:",inline"`
 		k8sapi.ListMeta `json:"metadata,omitempty"`
@@ -321,18 +351,18 @@ func (cli *client) deleteAll(resource string) error {
 			k8sapi.ObjectMeta `json:"metadata,omitempty"`
 		} `json:"items"`
 	}
-	if err := cli.list(resource, &list); err != nil {
+	if err := cli.list(ctx, resource, &list); err != nil {
 		return err
 	}
 	for _, item := range list.Items {
-		if err := cli.delete(resource, item.Name); err != nil {
+		if err := cli.delete(ctx, resource, item.Name); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (cli *client) put(resource, name string, v interface{}) error {
+func (cli *client) put(ctx context.Context, resource, name string, v interface{}) error {
 	body, err := json.Marshal(v)
 	if err != nil {
 		return fmt.Errorf("marshal object: %v", err)
@@ -343,20 +373,87 @@ func (cli *client) put(resource, name string, v interface{}) error {
 		return err
 	}
 
-	req, err := http.NewRequest("PUT", url, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, "PUT", url, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("create patch request: %v", err)
 	}
 
 	req.Header.Set("Content-Length", strconv.Itoa(len(body)))
 
-	resp, err := cli.client.Do(req)
+	resp, err := cli.do(req)
 	if err != nil {
-		return fmt.Errorf("patch request: %v", err)
+		return fmt.Errorf("patch request: %w", err)
 	}
 	defer closeResp(resp)
 
 	return checkHTTPErr(resp, http.StatusOK)
+}
+
+// throttleRetryBudget bounds the total pause before the retries of a request
+// that the API server throttled. The readiness check creates and deletes an
+// auth request within ten seconds, so leave time for both calls and their I/O.
+var throttleRetryBudget = 3 * time.Second
+
+// minThrottlePause is the first pause without Retry-After, and the least
+// budget worth another retry.
+const minThrottlePause = 100 * time.Millisecond
+
+// do sends the request and sends it again while the API server answers
+// 429 Too Many Requests, within throttleRetryBudget.
+//
+// The API server answers 429 before a handler runs: API Priority and Fairness,
+// the limit of requests in flight and a server shutting down refuse requests
+// this way, so a refused create or update has not been applied and can be sent
+// again. Each pause is the Retry-After of the answer, or 100ms doubling up to
+// 1.6s without one, plus up to half of it again at random, so replicas throttled
+// together do not come back together. A longer pause is cut to between half
+// and all of what is left of the budget: under a lasting overload, API
+// Priority and Fairness raises Retry-After up to 32s, and following it would
+// mean no retry at all. Once less than minThrottlePause of the budget is left,
+// the 429 is returned.
+func (cli *client) do(req *http.Request) (*http.Response, error) {
+	var paused time.Duration
+	for attempt := 0; ; attempt++ {
+		resp, err := cli.client.Do(req)
+		if err != nil || resp.StatusCode != http.StatusTooManyRequests {
+			return resp, err
+		}
+
+		left := throttleRetryBudget - paused
+		if left < minThrottlePause || (req.Body != nil && req.GetBody == nil) {
+			return resp, nil
+		}
+		pause := throttlePause(resp.Header.Get("Retry-After"), attempt)
+		if pause > left {
+			// Spread the cut pause too, between half and all of what is left.
+			pause = left/2 + time.Duration(rand.Int64N(int64(left/2)+1))
+		}
+		closeResp(resp)
+		select {
+		case <-time.After(pause):
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		}
+		paused += pause
+
+		if req.GetBody != nil {
+			body, err := req.GetBody()
+			if err != nil {
+				return nil, fmt.Errorf("rewind request body: %v", err)
+			}
+			req.Body = body
+		}
+	}
+}
+
+// throttlePause returns the pause before retry number attempt of a throttled
+// request.
+func throttlePause(retryAfter string, attempt int) time.Duration {
+	base := minThrottlePause << min(attempt, 4) // 100ms to 1.6s
+	if seconds, err := strconv.Atoi(retryAfter); err == nil && seconds > 0 {
+		base = time.Duration(seconds) * time.Second
+	}
+	return base + time.Duration(rand.Int64N(int64(base/2)+1))
 }
 
 // Copied from https://github.com/gtank/cryptopasta
@@ -367,10 +464,6 @@ func defaultTLSConfig() *tls.Config {
 		// Causes servers to use Go's default ciphersuite preferences,
 		// which are tuned to avoid attacks. Does nothing on clients.
 		PreferServerCipherSuites: true,
-		// Only use curves which have constant-time implementations
-		CurvePreferences: []tls.CurveID{
-			tls.CurveP256,
-		},
 	}
 }
 

@@ -81,18 +81,19 @@ func (c *Config) Open(id string, logger *slog.Logger) (connector.Connector, erro
 	if c.BaseURL == "" {
 		c.BaseURL = "https://gitlab.com"
 	}
-	var httpClient *http.Client
+	var rootCAs []string
 	if len(c.RootCAData) > 0 {
-		var err error
-		httpClient, err = httpclient.NewHTTPClient([]string{string(c.RootCAData)}, false)
-		if err != nil {
-			// Keep backward-compatible error semantics for invalid PEM input.
-			if strings.Contains(err.Error(), "not in PEM format") {
-				return nil, fmt.Errorf("gitlab: invalid rootCAData")
-			}
-			return nil, fmt.Errorf("gitlab: failed to create HTTP client: %v", err)
+		rootCAs = []string{string(c.RootCAData)}
+	}
+	// Always use a client from NewHTTPClient so requests get its default
+	// timeout, not only when custom root CA data is configured.
+	httpClient, err := httpclient.NewHTTPClient(rootCAs, false)
+	if err != nil {
+		// Keep backward-compatible error semantics for invalid PEM input.
+		if strings.Contains(err.Error(), "not in PEM format") {
+			return nil, fmt.Errorf("gitlab: invalid rootCAData")
 		}
-		httpClient.Timeout = 30 * time.Second
+		return nil, fmt.Errorf("gitlab: failed to create HTTP client: %v", err)
 	}
 	return &gitlabConnector{
 		baseURL:             c.BaseURL,
@@ -166,24 +167,11 @@ func (c *gitlabConnector) LoginURL(scopes connector.Scopes, callbackURL, state s
 	return c.oauth2Config(scopes).AuthCodeURL(state), nil, nil
 }
 
-type oauth2Error struct {
-	error            string
-	errorDescription string
-}
-
-// Error formats the OAuth error returned by GitLab during the callback flow.
-func (e *oauth2Error) Error() string {
-	if e.errorDescription == "" {
-		return e.error
-	}
-	return e.error + ": " + e.errorDescription
-}
-
 // HandleCallback exchanges the authorization code and resolves the authenticated identity.
 func (c *gitlabConnector) HandleCallback(s connector.Scopes, connData []byte, r *http.Request) (identity connector.Identity, err error) {
 	q := r.URL.Query()
 	if errType := q.Get("error"); errType != "" {
-		return identity, &oauth2Error{errType, q.Get("error_description")}
+		return identity, connector.CallbackError(errType, q.Get("error_description"))
 	}
 
 	oauth2Config := c.oauth2Config(s)
@@ -195,7 +183,7 @@ func (c *gitlabConnector) HandleCallback(s connector.Scopes, connData []byte, r 
 
 	token, err := oauth2Config.Exchange(ctx, q.Get("code"))
 	if err != nil {
-		return identity, fmt.Errorf("gitlab: failed to get token: %v", err)
+		return identity, connector.ExchangeError("gitlab", err)
 	}
 
 	return c.identity(ctx, s, token)
@@ -230,7 +218,7 @@ func (c *gitlabConnector) identity(ctx context.Context, s connector.Scopes, toke
 	if c.groupsRequired(s.Groups) {
 		groups, err := c.resolveIdentityGroups(ctx, client, s.Groups, user.Username, user.ID)
 		if err != nil {
-			return identity, fmt.Errorf("gitlab: get groups: %v", err)
+			return identity, fmt.Errorf("gitlab: get groups: %w", err)
 		}
 		identity.Groups = groups
 	}
@@ -268,7 +256,7 @@ func (c *gitlabConnector) Refresh(ctx context.Context, s connector.Scopes, ident
 			}
 			token, err := oauth2Config.TokenSource(ctx, t).Token()
 			if err != nil {
-				return ident, fmt.Errorf("gitlab: failed to get refresh token: %v", err)
+				return ident, fmt.Errorf("gitlab: failed to get refresh token: %w", err)
 			}
 			return c.identity(ctx, s, token)
 		}
@@ -374,7 +362,7 @@ func (c *gitlabConnector) resolveIdentityGroups(ctx context.Context, client *htt
 	if len(c.groups) > 0 {
 		filteredGroups := groups.Filter(gitlabGroups, c.groups)
 		if len(filteredGroups) == 0 {
-			return nil, fmt.Errorf("gitlab: user %q is not in any of the required groups", userLogin)
+			return nil, &connector.UserNotInRequiredGroupsError{UserID: userLogin, Groups: c.groups}
 		}
 		return filteredGroups, nil
 	} else if groupScope {

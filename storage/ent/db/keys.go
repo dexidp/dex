@@ -28,7 +28,9 @@ type Keys struct {
 	SigningKeyPub jose.JSONWebKey `json:"signing_key_pub,omitempty"`
 	// NextRotation holds the value of the "next_rotation" field.
 	NextRotation time.Time `json:"next_rotation,omitempty"`
-	selectValues sql.SelectValues
+	// IDTokensValidFor holds the value of the "id_tokens_valid_for" field.
+	IDTokensValidFor time.Duration `json:"id_tokens_valid_for,omitempty"`
+	selectValues     sql.SelectValues
 }
 
 // scanValues returns the types for scanning values from sql.Rows.
@@ -38,6 +40,8 @@ func (*Keys) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case keys.FieldVerificationKeys, keys.FieldSigningKey, keys.FieldSigningKeyPub:
 			values[i] = new([]byte)
+		case keys.FieldIDTokensValidFor:
+			values[i] = new(sql.NullInt64)
 		case keys.FieldID:
 			values[i] = new(sql.NullString)
 		case keys.FieldNextRotation:
@@ -93,6 +97,12 @@ func (_m *Keys) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.NextRotation = value.Time
 			}
+		case keys.FieldIDTokensValidFor:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field id_tokens_valid_for", values[i])
+			} else if value.Valid {
+				_m.IDTokensValidFor = time.Duration(value.Int64)
+			}
 		default:
 			_m.selectValues.Set(columns[i], values[i])
 		}
@@ -140,6 +150,9 @@ func (_m *Keys) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("next_rotation=")
 	builder.WriteString(_m.NextRotation.Format(time.ANSIC))
+	builder.WriteString(", ")
+	builder.WriteString("id_tokens_valid_for=")
+	builder.WriteString(fmt.Sprintf("%v", _m.IDTokensValidFor))
 	builder.WriteByte(')')
 	return builder.String()
 }
