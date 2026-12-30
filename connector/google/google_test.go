@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -29,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
 	admin "google.golang.org/api/admin/directory/v1"
+	cloudidentity "google.golang.org/api/cloudidentity/v1"
 	"google.golang.org/api/option"
 
 	"github.com/dexidp/dex/connector"
@@ -40,32 +42,73 @@ var (
 	//  groups_2 groups_1
 	//		│		├────────┐
 	//		└──	 user_1	  user_2
-	testGroups = map[string][]*admin.Group{
+	adminTestGroups = map[string][]*admin.Group{
 		"user_1@dexidp.com":   {{Email: "groups_2@dexidp.com"}, {Email: "groups_1@dexidp.com"}},
 		"user_2@dexidp.com":   {{Email: "groups_1@dexidp.com"}},
+		"o'connor@dexidp.com": {{Email: "groups_1@dexidp.com"}},
 		"groups_1@dexidp.com": {{Email: "groups_0@dexidp.com"}},
 		"groups_2@dexidp.com": {{Email: "groups_0@dexidp.com"}},
 		"groups_0@dexidp.com": {},
 	}
-	callCounter = make(map[string]int)
+	adminCallCounter = make(map[string]int)
 	// domain query parameter of the last groups.list call per userKey
 	domainParams = make(map[string]string)
+
+	cloudIdentityTestGroups  = adminGroupsToMemberships(adminTestGroups)
+	cloudIdentityCallCounter = make(map[string]int)
 )
+
+func adminGroupsToMemberships(testGroups map[string][]*admin.Group) map[string][]*cloudidentity.MembershipRelation {
+	mapped := make(map[string][]*cloudidentity.MembershipRelation)
+	for key, groups := range testGroups {
+		mapped[key] = make([]*cloudidentity.MembershipRelation, 0, len(groups))
+		for _, g := range groups {
+			mapped[key] = append(mapped[key], &cloudidentity.MembershipRelation{
+				GroupKey: &cloudidentity.EntityKey{Id: g.Email},
+			})
+		}
+	}
+	return mapped
+}
 
 func testSetup() *httptest.Server {
 	mux := http.NewServeMux()
 
+	// https://developers.google.com/workspace/admin/directory/reference/rest
 	mux.HandleFunc("/admin/directory/v1/groups", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Add("Content-Type", "application/json")
+		resp := admin.Groups{}
+
 		userKey := r.URL.Query().Get("userKey")
+		adminCallCounter[userKey]++
 		domainParams[userKey] = r.URL.Query().Get("domain")
-		if groups, ok := testGroups[userKey]; ok {
-			json.NewEncoder(w).Encode(admin.Groups{Groups: groups})
-			callCounter[userKey]++
+		if groups, ok := adminTestGroups[userKey]; ok {
+			resp.Groups = groups
 		}
+
+		w.Header().Add("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(resp)
+	})
+	// https://cloud.google.com/identity/docs/reference/rest
+	mux.HandleFunc("/v1/groups/-/memberships:searchDirectGroups", func(w http.ResponseWriter, r *http.Request) {
+		userKey, ok := testCloudIdentityMemberKey(r.URL.Query().Get("query"))
+		if !ok {
+			http.Error(w, "invalid member query", http.StatusBadRequest)
+			return
+		}
+		cloudIdentityCallCounter[userKey]++
+		resp := cloudidentity.SearchDirectGroupsResponse{Memberships: cloudIdentityTestGroups[userKey]}
+
+		w.Header().Add("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(resp)
 	})
 
 	return httptest.NewServer(mux)
+}
+
+func testCloudIdentityMemberKey(query string) (string, bool) {
+	literal, ok := strings.CutPrefix(query, "member_key_id==")
+	member, err := strconv.Unquote(literal)
+	return member, ok && err == nil
 }
 
 func newConnector(config *Config) (*googleConnector, error) {
@@ -191,6 +234,148 @@ func TestOpen(t *testing.T) {
 
 func TestGetGroups(t *testing.T) {
 	ts := testSetup()
+	t.Cleanup(ts.Close)
+
+	adminService, err := admin.NewService(t.Context(), option.WithoutAuthentication(), option.WithEndpoint(ts.URL))
+	require.NoError(t, err)
+
+	const user = "user_2@dexidp.com"
+	membership := []string{"groups_1@dexidp.com"}
+	for _, tc := range []struct {
+		name            string
+		requestGroups   bool
+		requiredGroups  []string
+		adminConfigured bool
+		cloudConfigured bool
+		wantGroups      []string
+		wantAdminCalls  int
+		wantCloudCalls  int
+	}{
+		{
+			name:          "groups claim without a backend",
+			requestGroups: true,
+		},
+		{
+			name:            "skip unused Admin SDK lookup",
+			adminConfigured: true,
+		},
+		{
+			name:            "skip unused Cloud Identity lookup",
+			cloudConfigured: true,
+		},
+		{
+			name:            "groups claim from Cloud Identity",
+			requestGroups:   true,
+			cloudConfigured: true,
+			wantGroups:      membership,
+			wantCloudCalls:  1,
+		},
+		{
+			name:            "Admin SDK takes precedence over Cloud Identity",
+			requestGroups:   true,
+			adminConfigured: true,
+			cloudConfigured: true,
+			wantGroups:      membership,
+			wantAdminCalls:  1,
+		},
+		{
+			name:            "required groups from Admin SDK without a groups claim",
+			requiredGroups:  membership,
+			adminConfigured: true,
+			wantGroups:      membership,
+			wantAdminCalls:  1,
+		},
+		{
+			name:            "required groups from Cloud Identity without a groups claim",
+			requiredGroups:  membership,
+			cloudConfigured: true,
+			wantGroups:      membership,
+			wantCloudCalls:  1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adminCallCounter = make(map[string]int)
+			cloudIdentityCallCounter = make(map[string]int)
+			conn := &googleConnector{
+				logger:       slog.New(slog.DiscardHandler),
+				oauth2Config: &oauth2.Config{},
+				httpClient:   newCloudIdentityTestClient(t, ts),
+				groups:       tc.requiredGroups,
+				adminSrv:     make(map[string]*admin.Service),
+			}
+			if tc.adminConfigured {
+				conn.adminSrv["dexidp.com"] = adminService
+			}
+			if tc.cloudConfigured {
+				conn.oauth2Config.Scopes = []string{cloudidentity.CloudIdentityGroupsReadonlyScope}
+			}
+
+			token := &oauth2.Token{AccessToken: "test-access-token"}
+			groups, err := conn.getGroups(t.Context(), connector.Scopes{Groups: tc.requestGroups}, token, user, false)
+			require.NoError(t, err)
+			assert.ElementsMatch(t, tc.wantGroups, groups)
+			assert.Equal(t, tc.wantAdminCalls, adminCallCounter[user])
+			assert.Equal(t, tc.wantCloudCalls, cloudIdentityCallCounter[user])
+		})
+	}
+}
+
+func TestGetGroupsUsingUser(t *testing.T) {
+	ts := testSetup()
+	t.Cleanup(ts.Close)
+
+	conn := &googleConnector{
+		oauth2Config: &oauth2.Config{},
+		httpClient:   newCloudIdentityTestClient(t, ts),
+	}
+	token := &oauth2.Token{AccessToken: "test-access-token"}
+	type testCase struct {
+		userKey                        string
+		fetchTransitiveGroupMembership bool
+		expectedGroups                 []string
+	}
+
+	for name, testCase := range map[string]testCase{
+		"user1_non_transitive_lookup": {
+			userKey:                        "user_1@dexidp.com",
+			fetchTransitiveGroupMembership: false,
+			expectedGroups:                 []string{"groups_1@dexidp.com", "groups_2@dexidp.com"},
+		},
+		"user1_transitive_lookup": {
+			userKey:                        "user_1@dexidp.com",
+			fetchTransitiveGroupMembership: true,
+			expectedGroups:                 []string{"groups_0@dexidp.com", "groups_1@dexidp.com", "groups_2@dexidp.com"},
+		},
+		"user2_non_transitive_lookup": {
+			userKey:                        "user_2@dexidp.com",
+			fetchTransitiveGroupMembership: false,
+			expectedGroups:                 []string{"groups_1@dexidp.com"},
+		},
+		"user2_transitive_lookup": {
+			userKey:                        "user_2@dexidp.com",
+			fetchTransitiveGroupMembership: true,
+			expectedGroups:                 []string{"groups_0@dexidp.com", "groups_1@dexidp.com"},
+		},
+		"user_not_found": {
+			userKey: "user_3@dexidp.com",
+		},
+		"user_with_apostrophe": {
+			userKey:        "o'connor@dexidp.com",
+			expectedGroups: []string{"groups_1@dexidp.com"},
+		},
+	} {
+		cloudIdentityCallCounter = map[string]int{}
+		t.Run(name, func(t *testing.T) {
+			groups, err := conn.getGroupsUsingUser(t.Context(), token, testCase.userKey, testCase.fetchTransitiveGroupMembership)
+			require.NoError(t, err)
+			assert.ElementsMatch(t, testCase.expectedGroups, groups)
+			t.Logf("[%s] Amount of API calls per userKey: %+v\n", t.Name(), cloudIdentityCallCounter)
+		})
+	}
+}
+
+func TestGetGroupsUsingAdmin(t *testing.T) {
+	ts := testSetup()
 	defer ts.Close()
 
 	serviceAccountFilePath, err := tempServiceAccountKey()
@@ -206,12 +391,11 @@ func TestGetGroups(t *testing.T) {
 	})
 	assert.Nil(t, err)
 
-	conn.adminSrv[wildcardDomainToAdminEmail], err = admin.NewService(context.Background(), option.WithoutAuthentication(), option.WithEndpoint(ts.URL))
+	conn.adminSrv[wildcardDomainToAdminEmail], err = admin.NewService(t.Context(), option.WithoutAuthentication(), option.WithEndpoint(ts.URL))
 	assert.Nil(t, err)
 	type testCase struct {
 		userKey                        string
 		fetchTransitiveGroupMembership bool
-		shouldErr                      bool
 		expectedGroups                 []string
 	}
 
@@ -219,44 +403,81 @@ func TestGetGroups(t *testing.T) {
 		"user1_non_transitive_lookup": {
 			userKey:                        "user_1@dexidp.com",
 			fetchTransitiveGroupMembership: false,
-			shouldErr:                      false,
 			expectedGroups:                 []string{"groups_1@dexidp.com", "groups_2@dexidp.com"},
 		},
 		"user1_transitive_lookup": {
 			userKey:                        "user_1@dexidp.com",
 			fetchTransitiveGroupMembership: true,
-			shouldErr:                      false,
 			expectedGroups:                 []string{"groups_0@dexidp.com", "groups_1@dexidp.com", "groups_2@dexidp.com"},
 		},
 		"user2_non_transitive_lookup": {
 			userKey:                        "user_2@dexidp.com",
 			fetchTransitiveGroupMembership: false,
-			shouldErr:                      false,
 			expectedGroups:                 []string{"groups_1@dexidp.com"},
 		},
 		"user2_transitive_lookup": {
 			userKey:                        "user_2@dexidp.com",
 			fetchTransitiveGroupMembership: true,
-			shouldErr:                      false,
 			expectedGroups:                 []string{"groups_0@dexidp.com", "groups_1@dexidp.com"},
 		},
 	} {
 		testCase := testCase
-		callCounter = map[string]int{}
+		adminCallCounter = map[string]int{}
 		t.Run(name, func(t *testing.T) {
 			assert := assert.New(t)
-			lookup := make(map[string]struct{})
 
-			groups, err := conn.getGroups(testCase.userKey, testCase.fetchTransitiveGroupMembership, lookup)
-			if testCase.shouldErr {
-				assert.NotNil(err)
-			} else {
-				assert.Nil(err)
-			}
+			groups, err := conn.getGroupsUsingAdmin(t.Context(), testCase.userKey, testCase.fetchTransitiveGroupMembership)
+			assert.Nil(err)
 			assert.ElementsMatch(testCase.expectedGroups, groups)
-			t.Logf("[%s] Amount of API calls per userKey: %+v\n", t.Name(), callCounter)
+			t.Logf("[%s] Amount of API calls per userKey: %+v\n", t.Name(), adminCallCounter)
 		})
 	}
+}
+
+func TestGetGroupsUsingAdminAcrossDomains(t *testing.T) {
+	const (
+		user   = "user@example.com"
+		child  = "child@example.org"
+		parent = "parent@example.org"
+	)
+	newAdminService := func(expectedDomain string, memberships map[string][]*admin.Group) *admin.Service {
+		t.Helper()
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("domain") != expectedDomain {
+				http.Error(w, "unexpected domain filter", http.StatusBadRequest)
+				return
+			}
+			groups, ok := memberships[r.URL.Query().Get("userKey")]
+			if !ok {
+				http.Error(w, "member is outside the domain", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(admin.Groups{Groups: groups})
+		}))
+		t.Cleanup(ts.Close)
+		svc, err := admin.NewService(t.Context(), option.WithoutAuthentication(), option.WithEndpoint(ts.URL))
+		require.NoError(t, err)
+		return svc
+	}
+	conn := &googleConnector{
+		logger: slog.New(slog.DiscardHandler),
+		domainToAdminEmail: map[string]string{
+			"example.com": "admin@example.com",
+			"example.org": "",
+		},
+		adminSrv: map[string]*admin.Service{
+			"example.com": newAdminService("", map[string][]*admin.Group{user: {{Email: child}}}),
+			"example.org": newAdminService("example.org", map[string][]*admin.Group{
+				child:  {{Email: parent}},
+				parent: nil,
+			}),
+		},
+	}
+
+	groups, err := conn.getGroupsUsingAdmin(t.Context(), user, true)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{child, parent}, groups)
 }
 
 func TestDomainToAdminEmailConfig(t *testing.T) {
@@ -276,7 +497,7 @@ func TestDomainToAdminEmailConfig(t *testing.T) {
 	})
 	assert.Nil(t, err)
 
-	conn.adminSrv["dexidp.com"], err = admin.NewService(context.Background(), option.WithoutAuthentication(), option.WithEndpoint(ts.URL))
+	conn.adminSrv["dexidp.com"], err = admin.NewService(t.Context(), option.WithoutAuthentication(), option.WithEndpoint(ts.URL))
 	assert.Nil(t, err)
 	type testCase struct {
 		userKey     string
@@ -298,18 +519,17 @@ func TestDomainToAdminEmailConfig(t *testing.T) {
 		},
 	} {
 		testCase := testCase
-		callCounter = map[string]int{}
+		adminCallCounter = map[string]int{}
 		t.Run(name, func(t *testing.T) {
 			assert := assert.New(t)
-			lookup := make(map[string]struct{})
 
-			_, err := conn.getGroups(testCase.userKey, true, lookup)
+			_, err := conn.getGroupsUsingAdmin(t.Context(), testCase.userKey, true)
 			if testCase.expectedErr != "" {
 				assert.ErrorContains(err, testCase.expectedErr)
 			} else {
 				assert.Nil(err)
 			}
-			t.Logf("[%s] Amount of API calls per userKey: %+v\n", t.Name(), callCounter)
+			t.Logf("[%s] Amount of API calls per userKey: %+v\n", t.Name(), adminCallCounter)
 		})
 	}
 }
@@ -395,8 +615,8 @@ func TestGetGroupsDomainParam(t *testing.T) {
 				assert.Nil(err)
 			}
 
-			// The mock returns no body for unknown keys, so only the request matters here.
-			_, _ = conn.getGroups(testCase.userKey, true, make(map[string]struct{}))
+			_, err = conn.getGroupsUsingAdmin(t.Context(), testCase.userKey, true)
+			assert.NoError(err)
 			assert.Equal(testCase.expectedDomains, domainParams)
 		})
 	}
@@ -440,9 +660,11 @@ func TestGCEWorkloadIdentity(t *testing.T) {
 	defer metadataServer.Close()
 	metadataServerHost := strings.Replace(metadataServer.URL, "http://", "", 1)
 
-	os.Setenv("GCE_METADATA_HOST", metadataServerHost)
-	os.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
-	os.Setenv("HOME", "/tmp")
+	credentialsDir := t.TempDir()
+	t.Setenv("GCE_METADATA_HOST", metadataServerHost)
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+	t.Setenv("HOME", credentialsDir)
+	t.Setenv("APPDATA", credentialsDir)
 
 	gceMetadataFlags["failOnEmailRequest"] = true
 	_, err := newConnector(&Config{
@@ -464,7 +686,7 @@ func TestGCEWorkloadIdentity(t *testing.T) {
 	})
 	assert.Nil(t, err)
 
-	conn.adminSrv["dexidp.com"], err = admin.NewService(context.Background(), option.WithoutAuthentication(), option.WithEndpoint(ts.URL))
+	conn.adminSrv["dexidp.com"], err = admin.NewService(t.Context(), option.WithoutAuthentication(), option.WithEndpoint(ts.URL))
 	assert.Nil(t, err)
 	type testCase struct {
 		userKey     string
@@ -487,9 +709,8 @@ func TestGCEWorkloadIdentity(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			assert := assert.New(t)
-			lookup := make(map[string]struct{})
 
-			_, err := conn.getGroups(testCase.userKey, true, lookup)
+			_, err := conn.getGroupsUsingAdmin(t.Context(), testCase.userKey, true)
 			if testCase.expectedErr != "" {
 				assert.ErrorContains(err, testCase.expectedErr)
 			} else {
@@ -884,7 +1105,20 @@ func tokenExchangeSetup(t *testing.T) (*googleConnector, func(claims map[string]
 	})
 	mux.HandleFunc("/admin/directory/v1/groups", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(admin.Groups{Groups: testGroups[r.URL.Query().Get("userKey")]})
+		json.NewEncoder(w).Encode(admin.Groups{Groups: adminTestGroups[r.URL.Query().Get("userKey")]})
+	})
+	mux.HandleFunc("GET /v1/groups/-/memberships:searchDirectGroups", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer valid-access-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		member, ok := testCloudIdentityMemberKey(r.URL.Query().Get("query"))
+		if !ok {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(cloudidentity.SearchDirectGroupsResponse{Memberships: cloudIdentityTestGroups[member]})
 	})
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
@@ -896,6 +1130,7 @@ func tokenExchangeSetup(t *testing.T) (*googleConnector, func(claims map[string]
 	}).NewProvider(t.Context())
 
 	conn := &googleConnector{
+		oauth2Config: &oauth2.Config{},
 		clientID:     "testClient",
 		provider:     provider,
 		verifier:     oidc.NewVerifier(issuerURL, keySet, &oidc.Config{ClientID: "testClient"}),
@@ -931,14 +1166,15 @@ func TestTokenIdentity(t *testing.T) {
 	}
 
 	tests := []struct {
-		name          string
-		hostedDomains []string
-		groups        []string
-		withGroups    bool
-		tokenType     string
-		token         func(sign func(map[string]any) string) string
-		wantIdentity  connector.Identity
-		wantErr       string
+		name              string
+		hostedDomains     []string
+		groups            []string
+		withGroups        bool
+		withCloudIdentity bool
+		tokenType         string
+		token             func(sign func(map[string]any) string) string
+		wantIdentity      connector.Identity
+		wantErr           string
 	}{
 		{
 			name:      "id token",
@@ -1020,6 +1256,29 @@ func TestTokenIdentity(t *testing.T) {
 			},
 		},
 		{
+			name:              "access token with Cloud Identity groups",
+			withCloudIdentity: true,
+			groups:            []string{"groups_1@dexidp.com"},
+			tokenType:         accessTokenType,
+			token:             func(func(map[string]any) string) string { return "valid-access-token" },
+			wantIdentity: connector.Identity{
+				UserID:        "userinfo-subject",
+				Username:      "User One",
+				Email:         "user_1@dexidp.com",
+				EmailVerified: true,
+				ConnectorData: []byte{},
+				Groups:        []string{"groups_1@dexidp.com"},
+			},
+		},
+		{
+			name:              "id token denied when Cloud Identity membership is required",
+			withCloudIdentity: true,
+			groups:            []string{"groups_1@dexidp.com"},
+			tokenType:         idTokenType,
+			token:             func(sign func(map[string]any) string) string { return sign(idTokenClaims(nil)) },
+			wantErr:           "not in any of the required groups",
+		},
+		{
 			name:      "access token issued to another client",
 			tokenType: accessTokenType,
 			token:     func(func(map[string]any) string) string { return "other-client-access-token" },
@@ -1044,6 +1303,10 @@ func TestTokenIdentity(t *testing.T) {
 			conn, sign, ts := tokenExchangeSetup(t)
 			conn.hostedDomains = tc.hostedDomains
 			conn.groups = tc.groups
+			if tc.withCloudIdentity {
+				conn.oauth2Config.Scopes = []string{cloudidentity.CloudIdentityGroupsReadonlyScope}
+				conn.httpClient = newCloudIdentityTestClient(t, ts)
+			}
 			if tc.withGroups {
 				srv, err := admin.NewService(t.Context(), option.WithoutAuthentication(), option.WithEndpoint(ts.URL))
 				require.NoError(t, err)
