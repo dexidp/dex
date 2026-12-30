@@ -10,8 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dexidp/dex/storage/kubernetes/k8sapi"
 	"github.com/stretchr/testify/require"
+
+	"github.com/dexidp/dex/storage/kubernetes/k8sapi"
 )
 
 func TestRefreshTokenLockUnlockAfterBreakingExpiredLock(t *testing.T) {
