@@ -64,6 +64,12 @@ func (d *Database) DeleteAuthRequest(ctx context.Context, id string) error {
 
 // UpdateAuthRequest changes an auth request by id using an updater function and saves it to the database.
 func (d *Database) UpdateAuthRequest(ctx context.Context, id string, updater func(old storage.AuthRequest) (storage.AuthRequest, error)) error {
+	return d.withRetry(ctx, func() error {
+		return d.updateAuthRequest(ctx, id, updater)
+	})
+}
+
+func (d *Database) updateAuthRequest(ctx context.Context, id string, updater func(old storage.AuthRequest) (storage.AuthRequest, error)) error {
 	tx, err := d.BeginTx(ctx)
 	if err != nil {
 		return fmt.Errorf("update auth request tx: %w", err)

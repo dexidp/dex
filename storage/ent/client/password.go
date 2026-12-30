@@ -66,6 +66,12 @@ func (d *Database) DeletePassword(ctx context.Context, email string) error {
 
 // UpdatePassword changes a password by email using an updater function and saves it to the database.
 func (d *Database) UpdatePassword(ctx context.Context, email string, updater func(old storage.Password) (storage.Password, error)) error {
+	return d.withRetry(ctx, func() error {
+		return d.updatePassword(ctx, email, updater)
+	})
+}
+
+func (d *Database) updatePassword(ctx context.Context, email string, updater func(old storage.Password) (storage.Password, error)) error {
 	email = strings.ToLower(email)
 
 	tx, err := d.BeginTx(ctx)

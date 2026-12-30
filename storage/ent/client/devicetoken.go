@@ -56,6 +56,12 @@ func (d *Database) DeleteDeviceToken(ctx context.Context, deviceCode string) err
 
 // UpdateDeviceToken changes a token by device code using an updater function and saves it to the database.
 func (d *Database) UpdateDeviceToken(ctx context.Context, deviceCode string, updater func(old storage.DeviceToken) (storage.DeviceToken, error)) error {
+	return d.withRetry(ctx, func() error {
+		return d.updateDeviceToken(ctx, deviceCode, updater)
+	})
+}
+
+func (d *Database) updateDeviceToken(ctx context.Context, deviceCode string, updater func(old storage.DeviceToken) (storage.DeviceToken, error)) error {
 	tx, err := d.BeginTx(ctx)
 	if err != nil {
 		return convertDBError("update device token tx: %w", err)

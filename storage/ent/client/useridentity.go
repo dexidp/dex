@@ -79,6 +79,12 @@ func (d *Database) DeleteUserIdentity(ctx context.Context, userID, connectorID s
 
 // UpdateUserIdentity changes a user identity by user id and connector id using an updater function.
 func (d *Database) UpdateUserIdentity(ctx context.Context, userID string, connectorID string, updater func(u storage.UserIdentity) (storage.UserIdentity, error)) error {
+	return d.withRetry(ctx, func() error {
+		return d.updateUserIdentity(ctx, userID, connectorID, updater)
+	})
+}
+
+func (d *Database) updateUserIdentity(ctx context.Context, userID string, connectorID string, updater func(u storage.UserIdentity) (storage.UserIdentity, error)) error {
 	id := compositeKeyID(userID, connectorID, d.hasher)
 
 	tx, err := d.BeginTx(ctx)
