@@ -25,12 +25,20 @@ const (
 	FieldLogoURL = "logo_url"
 	// FieldAllowedConnectors holds the string denoting the allowed_connectors field in the database.
 	FieldAllowedConnectors = "allowed_connectors"
+	// FieldGrantTypes holds the string denoting the grant_types field in the database.
+	FieldGrantTypes = "grant_types"
 	// FieldMfaChain holds the string denoting the mfa_chain field in the database.
 	FieldMfaChain = "mfa_chain"
 	// FieldPostLogoutRedirectUris holds the string denoting the post_logout_redirect_uris field in the database.
 	FieldPostLogoutRedirectUris = "post_logout_redirect_uris"
 	// FieldSSOSharedWith holds the string denoting the sso_shared_with field in the database.
 	FieldSSOSharedWith = "sso_shared_with"
+	// FieldBackchannelLogoutURI holds the string denoting the backchannel_logout_uri field in the database.
+	FieldBackchannelLogoutURI = "backchannel_logout_uri"
+	// FieldRefreshTokenLifetime holds the string denoting the refresh_token_lifetime field in the database.
+	FieldRefreshTokenLifetime = "refresh_token_lifetime"
+	// FieldInitiateLoginURI holds the string denoting the initiate_login_uri field in the database.
+	FieldInitiateLoginURI = "initiate_login_uri"
 	// FieldClientCredentialsClaims holds the string denoting the client_credentials_claims field in the database.
 	FieldClientCredentialsClaims = "client_credentials_claims"
 	// Table holds the table name of the oauth2client in the database.
@@ -47,9 +55,13 @@ var Columns = []string{
 	FieldName,
 	FieldLogoURL,
 	FieldAllowedConnectors,
+	FieldGrantTypes,
 	FieldMfaChain,
 	FieldPostLogoutRedirectUris,
 	FieldSSOSharedWith,
+	FieldBackchannelLogoutURI,
+	FieldRefreshTokenLifetime,
+	FieldInitiateLoginURI,
 	FieldClientCredentialsClaims,
 }
 
@@ -64,12 +76,12 @@ func ValidColumn(column string) bool {
 }
 
 var (
-	// SecretValidator is a validator for the "secret" field. It is called by the builders before save.
-	SecretValidator func(string) error
-	// NameValidator is a validator for the "name" field. It is called by the builders before save.
-	NameValidator func(string) error
-	// LogoURLValidator is a validator for the "logo_url" field. It is called by the builders before save.
-	LogoURLValidator func(string) error
+	// DefaultBackchannelLogoutURI holds the default value on creation for the "backchannel_logout_uri" field.
+	DefaultBackchannelLogoutURI string
+	// DefaultRefreshTokenLifetime holds the default value on creation for the "refresh_token_lifetime" field.
+	DefaultRefreshTokenLifetime string
+	// DefaultInitiateLoginURI holds the default value on creation for the "initiate_login_uri" field.
+	DefaultInitiateLoginURI string
 	// IDValidator is a validator for the "id" field. It is called by the builders before save.
 	IDValidator func(string) error
 )
@@ -100,4 +112,19 @@ func ByName(opts ...sql.OrderTermOption) OrderOption {
 // ByLogoURL orders the results by the logo_url field.
 func ByLogoURL(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldLogoURL, opts...).ToFunc()
+}
+
+// ByBackchannelLogoutURI orders the results by the backchannel_logout_uri field.
+func ByBackchannelLogoutURI(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldBackchannelLogoutURI, opts...).ToFunc()
+}
+
+// ByRefreshTokenLifetime orders the results by the refresh_token_lifetime field.
+func ByRefreshTokenLifetime(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRefreshTokenLifetime, opts...).ToFunc()
+}
+
+// ByInitiateLoginURI orders the results by the initiate_login_uri field.
+func ByInitiateLoginURI(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldInitiateLoginURI, opts...).ToFunc()
 }

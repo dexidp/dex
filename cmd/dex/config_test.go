@@ -10,10 +10,12 @@ import (
 	"github.com/ghodss/yaml"
 	"github.com/go-jose/go-jose/v4"
 	"github.com/kylelemons/godebug/pretty"
+	"github.com/stretchr/testify/require"
 
 	"github.com/dexidp/dex/connector/mock"
 	"github.com/dexidp/dex/connector/oidc"
 	"github.com/dexidp/dex/server"
+	"github.com/dexidp/dex/server/oauth2"
 	"github.com/dexidp/dex/server/signer"
 	"github.com/dexidp/dex/storage"
 	"github.com/dexidp/dex/storage/sql"
@@ -68,6 +70,163 @@ func TestInvalidConfiguration(t *testing.T) {
 	}
 }
 
+func TestWebTLSClientCARequiresHTTPS(t *testing.T) {
+	configuration := Config{
+		Issuer:  "http://127.0.0.1:5556/dex",
+		Storage: Storage{Type: "sqlite3", Config: &sql.SQLite3{File: "examples/dex.db"}},
+		Web:     Web{HTTP: "127.0.0.1:5556", TLSClientCA: "/etc/dex/client-ca.crt"},
+	}
+	err := configuration.Validate()
+	if err == nil || !strings.Contains(err.Error(), "cannot specify a TLS client CA without HTTPS") {
+		t.Fatalf("expected a TLS client CA without HTTPS to be invalid, got %v", err)
+	}
+
+	configuration.Web = Web{
+		HTTPS:       "127.0.0.1:5554",
+		TLSCert:     "/etc/dex/tls.crt",
+		TLSKey:      "/etc/dex/tls.key",
+		TLSClientCA: "/etc/dex/client-ca.crt",
+	}
+	if err := configuration.Validate(); err != nil {
+		t.Fatalf("this configuration should have been valid: %v", err)
+	}
+}
+
+// TestInvalidRefreshTokenLifetime: a misspelled lifetime must not read as the
+// default, leaving tokens the client wanted bound outliving the session.
+func TestInvalidRefreshTokenLifetime(t *testing.T) {
+	configuration := Config{
+		Issuer:  "http://127.0.0.1:5556/dex",
+		Storage: Storage{Type: "sqlite3", Config: &sql.SQLite3{File: "examples/dex.db"}},
+		Web:     Web{HTTP: "127.0.0.1:5556"},
+		StaticClients: []staticClient{
+			{Client: storage.Client{ID: "proxy", RefreshTokenLifetime: "sessions"}},
+		},
+	}
+
+	err := configuration.Validate()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), `client "proxy"`)
+}
+
+// TestStaticClientGrantTypes: a misspelled grant must fail at load instead of
+// refusing every request the client makes.
+func TestStaticClientGrantTypes(t *testing.T) {
+	for _, testCase := range []struct {
+		name       string
+		grantTypes string
+		wantErr    string
+	}{
+		{name: "omitted"},
+		{name: "known", grantTypes: "grantTypes: [client_credentials]"},
+		{name: "unknown", grantTypes: "grantTypes: [client_credential]", wantErr: `client "application": unknown grant type "client_credential"`},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			configuration := Config{
+				Issuer:  "http://127.0.0.1:5556/dex",
+				Storage: Storage{Type: "sqlite3", Config: &sql.SQLite3{File: "examples/dex.db"}},
+				Web:     Web{HTTP: "127.0.0.1:5556"},
+			}
+			require.NoError(t, yaml.Unmarshal([]byte("staticClients:\n- id: application\n  "+testCase.grantTypes+"\n"), &configuration))
+			err := configuration.Validate()
+			if testCase.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, testCase.wantErr)
+		})
+	}
+}
+
+func TestStaticClientInitiateLoginURI(t *testing.T) {
+	for _, testCase := range []struct {
+		name    string
+		uri     string
+		wantErr bool
+	}{
+		{name: "omitted"},
+		{name: "https", uri: "https://app.example.com/login?tenant=a"},
+		{name: "http on localhost", uri: "http://localhost:5555/login"},
+		{name: "http on a loopback address", uri: "http://[::1]:5555/login"},
+		{name: "http on an IPv4 loopback address", uri: "http://127.0.0.1:5555/login"},
+		{name: "http", uri: "http://app.example.com/login", wantErr: true},
+		{name: "http on a host that starts with localhost", uri: "http://localhost.example.com/login", wantErr: true},
+		{name: "http on a host that ends with localhost", uri: "http://applocalhost/login", wantErr: true},
+		{name: "http on another address", uri: "http://192.0.2.1/login", wantErr: true},
+		{name: "ftp", uri: "ftp://app.example.com/login", wantErr: true},
+		{name: "user info", uri: "https://app.example.com@example.org/login", wantErr: true},
+		{name: "malformed query", uri: "https://app.example.com/login?a=1;b=2", wantErr: true},
+		{name: "other scheme", uri: "javascript://localhost/%0aalert(1)", wantErr: true},
+		{name: "relative", uri: "/login", wantErr: true},
+		{name: "no host", uri: "https:///login", wantErr: true},
+		{name: "fragment", uri: "https://app.example.com/#login", wantErr: true},
+		{name: "empty fragment", uri: "https://app.example.com/login#", wantErr: true},
+		{name: "malformed", uri: "https://app.example.com/%zz", wantErr: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			configuration := Config{
+				Issuer:  "http://127.0.0.1:5556/dex",
+				Storage: Storage{Type: "sqlite3", Config: &sql.SQLite3{File: "examples/dex.db"}},
+				Web:     Web{HTTP: "127.0.0.1:5556"},
+			}
+			require.NoError(t, yaml.Unmarshal([]byte("staticClients:\n- id: application\n  initiateLoginURI: \""+testCase.uri+"\"\n"), &configuration))
+			err := configuration.Validate()
+			if testCase.wantErr {
+				require.ErrorContains(t, err, `client "application": invalid initiate login URI`)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestStaticClientURIs(t *testing.T) {
+	for _, testCase := range []struct {
+		name    string
+		client  string
+		wantErr string
+	}{
+		{name: "valid", client: `{"id": "app", "redirectURIs": ["/device/callback", "https://app.example.com/#/callback"]}`},
+		{name: "redirect", client: `{"id": "app", "redirectURIs": ["https://app.example.com/?state=1"]}`, wantErr: "invalid redirect URI"},
+		{name: "post-logout", client: `{"id": "app", "postLogoutRedirectURIs": ["ftp://app.example.com/"]}`, wantErr: "invalid post-logout redirect URI"},
+		{name: "back-channel", client: `{"id": "app", "backchannelLogoutURI": "/logout"}`, wantErr: "invalid back-channel logout URI"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			configuration := Config{
+				Issuer:  "http://127.0.0.1:5556/dex",
+				Storage: Storage{Type: "sqlite3", Config: &sql.SQLite3{File: "examples/dex.db"}},
+				Web:     Web{HTTP: "127.0.0.1:5556"},
+			}
+			require.NoError(t, yaml.Unmarshal([]byte(`{"staticClients": [`+testCase.client+`]}`), &configuration))
+			err := configuration.Validate()
+			if testCase.wantErr != "" {
+				require.ErrorContains(t, err, `client "app": `+testCase.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+// TestInvalidTLSPreferences: bad cipher suite and curve names must be reported
+// alongside the other config errors instead of hiding them.
+func TestInvalidTLSPreferences(t *testing.T) {
+	configuration := Config{
+		Storage: Storage{Type: "sqlite3", Config: &sql.SQLite3{File: "examples/dex.db"}},
+		Web: Web{
+			HTTP:                "127.0.0.1:5556",
+			TLSCiphers:          []string{"TLS_FAKE_CIPHER"},
+			TLSCurvePreferences: []string{"UnknownCurve"},
+		},
+	}
+
+	err := configuration.Validate()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "no issuer specified in config file")
+	require.Contains(t, err.Error(), `invalid TLS cipher suites: unsupported cipher suite "TLS_FAKE_CIPHER"`)
+	require.Contains(t, err.Error(), `invalid TLS curve preferences: unknown curve: "UnknownCurve"`)
+}
+
 func TestUnmarshalConfig(t *testing.T) {
 	rawConfig := []byte(`
 issuer: http://127.0.0.1:5556/dex
@@ -112,6 +271,10 @@ connectors:
   grantTypes:
   - authorization_code
   - "urn:ietf:params:oauth:grant-type:token-exchange"
+  expiry:
+    idTokens: "15m"
+    refreshTokens:
+      absoluteLifetime: "24h"
 - type: oidc
   id: google
   name: Google
@@ -184,15 +347,15 @@ additionalFeatures: [
 				"foo": "bar",
 			},
 		},
-		StaticClients: []storage.Client{
-			{
+		StaticClients: []staticClient{
+			{Client: storage.Client{
 				ID:     "example-app",
 				Secret: "ZXhhbXBsZS1hcHAtc2VjcmV0",
 				Name:   "Example App",
 				RedirectURIs: []string{
 					"http://127.0.0.1:5555/callback",
 				},
-			},
+			}},
 		},
 		OAuth2: OAuth2{
 			AlwaysShowLoginScreen: true,
@@ -207,6 +370,12 @@ additionalFeatures: [
 				ID:     "mock",
 				Name:   "Example",
 				Config: &mock.CallbackConfig{},
+				Expiry: &storage.ConnectorExpiry{
+					IDTokens: "15m",
+					RefreshTokens: &storage.ConnectorRefreshExpiry{
+						AbsoluteLifetime: "24h",
+					},
+				},
 				GrantTypes: []string{
 					"authorization_code",
 					"urn:ietf:params:oauth:grant-type:token-exchange",
@@ -266,6 +435,103 @@ additionalFeatures: [
 	if diff := pretty.Compare(c, want); diff != "" {
 		t.Errorf("got!=want: %s", diff)
 	}
+}
+
+func TestUnmarshalConfigIDJAG(t *testing.T) {
+	rawConfig := []byte(`
+oauth2:
+  tokenExchange:
+    tokenTypes:
+      - urn:ietf:params:oauth:token-type:id_token
+      - urn:ietf:params:oauth:token-type:id-jag
+expiry:
+  idJAGTokens: "10m"
+staticClients:
+- id: wiki-app
+  secret: wiki-secret
+  name: 'Wiki Application'
+  idJAGPolicies:
+    audiences:
+      https://chat.example/:
+        clientID: f53f191f9311af35
+        scopes:
+        - chat.read
+        claims: [groups]
+      https://calendar.example/: {}
+- id: other-app
+  secret: other-secret
+  name: 'Other Application'
+`)
+
+	var c Config
+	require.NoError(t, yaml.Unmarshal(rawConfig, &c))
+	require.True(t, c.OAuth2.TokenExchange.idJAGEnabled())
+	require.Equal(t, "10m", c.Expiry.IDJAGTokens)
+	require.Equal(t, []staticClient{
+		{
+			Client: storage.Client{ID: "wiki-app", Secret: "wiki-secret", Name: "Wiki Application"},
+			IDJAGPolicy: &IDJAGPolicy{
+				Audiences: map[string]IDJAGAudience{
+					"https://chat.example/":     {ClientID: "f53f191f9311af35", Scopes: []string{"chat.read"}, Claims: []string{"groups"}},
+					"https://calendar.example/": {},
+				},
+			},
+		},
+		{Client: storage.Client{ID: "other-app", Secret: "other-secret", Name: "Other Application"}},
+	}, c.StaticClients)
+}
+
+func TestInvalidIDJAGConfiguration(t *testing.T) {
+	base := func() Config {
+		return Config{
+			Issuer:  "http://127.0.0.1:5556/dex",
+			Storage: Storage{Type: "sqlite3", Config: &sql.SQLite3{File: "examples/dex.db"}},
+			Web:     Web{HTTP: "127.0.0.1:5556"},
+		}
+	}
+
+	t.Run("policy without ID-JAG enabled", func(t *testing.T) {
+		c := base()
+		c.StaticClients = []staticClient{{
+			Client:      storage.Client{ID: "wiki-app"},
+			IDJAGPolicy: &IDJAGPolicy{Audiences: map[string]IDJAGAudience{"https://chat.example/": {}}},
+		}}
+		err := c.Validate()
+		require.Error(t, err)
+		require.Contains(t, err.Error(), `client "wiki-app" has idJAGPolicies`)
+	})
+
+	t.Run("policy on a public client", func(t *testing.T) {
+		c := base()
+		c.OAuth2.TokenExchange.TokenTypes = []string{oauth2.TokenTypeIDJAG}
+		c.StaticClients = []staticClient{{
+			Client:      storage.Client{ID: "cli", Public: true},
+			IDJAGPolicy: &IDJAGPolicy{Audiences: map[string]IDJAGAudience{"https://chat.example/": {}}},
+		}}
+		err := c.Validate()
+		require.Error(t, err)
+		require.Contains(t, err.Error(), `client "cli" is public`)
+	})
+
+	t.Run("unsupported audience claim", func(t *testing.T) {
+		c := base()
+		c.OAuth2.TokenExchange.TokenTypes = []string{oauth2.TokenTypeIDJAG}
+		c.StaticClients = []staticClient{{
+			Client:      storage.Client{ID: "wiki-app"},
+			IDJAGPolicy: &IDJAGPolicy{Audiences: map[string]IDJAGAudience{"https://chat.example/": {Claims: []string{"email"}}}},
+		}}
+		err := c.Validate()
+		require.Error(t, err)
+		require.Contains(t, err.Error(), `unsupported claim "email"`)
+	})
+
+	t.Run("unknown token type", func(t *testing.T) {
+		c := base()
+		c.OAuth2.TokenExchange.TokenTypes = []string{"urn:ietf:params:oauth:token-type:id_jag"}
+		err := c.Validate()
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "unsupported token type")
+	})
 }
 
 func TestUnmarshalConfigWithEnvNoExpand(t *testing.T) {
@@ -413,15 +679,15 @@ logger:
 				"foo": "bar",
 			},
 		},
-		StaticClients: []storage.Client{
-			{
+		StaticClients: []staticClient{
+			{Client: storage.Client{
 				ID:     "example-app",
 				Secret: "ZXhhbXBsZS1hcHAtc2VjcmV0",
 				Name:   "Example App",
 				RedirectURIs: []string{
 					"http://127.0.0.1:5555/callback",
 				},
-			},
+			}},
 		},
 		OAuth2: OAuth2{
 			AlwaysShowLoginScreen: true,
@@ -550,6 +816,34 @@ enablePasswordDB: true
 			},
 		},
 		{
+			name: "local signer with ML-DSA-65 algorithm",
+			config: `
+issuer: http://127.0.0.1:5556/dex
+storage:
+  type: memory
+web:
+  http: 0.0.0.0:5556
+signer:
+  type: local
+  config:
+    keysRotationPeriod: 6h
+    algorithm: ML-DSA-65
+enablePasswordDB: true
+`,
+			wantErr: false,
+			check: func(c *Config) error {
+				localConfig, ok := c.Signer.Config.(*signer.LocalConfig)
+				if !ok {
+					t.Error("expected LocalConfig")
+					return nil
+				}
+				if localConfig.Algorithm != jose.MLDSA65 {
+					t.Errorf("expected algorithm 'ML-DSA-65', got %q", localConfig.Algorithm)
+				}
+				return nil
+			},
+		},
+		{
 			name: "local signer with invalid algorithm",
 			config: `
 issuer: http://127.0.0.1:5556/dex
@@ -561,11 +855,11 @@ signer:
   type: local
   config:
     keysRotationPeriod: 6h
-    algorithm: ES512
+    algorithm: PS256
 enablePasswordDB: true
 `,
 			wantErr:     true,
-			errContains: `parse signer config: unsupported local signer algorithm "ES512"`,
+			errContains: `parse signer config: unsupported local signer algorithm "PS256"`,
 		},
 		{
 			name: "local signer without config",
@@ -674,4 +968,23 @@ enablePasswordDB: true
 			}
 		})
 	}
+}
+
+func TestToStorageConnectorCarriesExpiry(t *testing.T) {
+	expiry := &storage.ConnectorExpiry{
+		IDTokens: "15m",
+		RefreshTokens: &storage.ConnectorRefreshExpiry{
+			DisableRotation:   boolPtr(true),
+			AbsoluteLifetime:  "24h",
+			ValidIfNotUsedFor: "1h",
+			ReuseInterval:     "3s",
+		},
+	}
+	sc, err := ToStorageConnector(Connector{ID: "c1", Type: "mockCallback", Name: "c1", Expiry: expiry})
+	require.NoError(t, err)
+	require.Equal(t, expiry, sc.Expiry)
+
+	sc, err = ToStorageConnector(Connector{ID: "c1", Type: "mockCallback", Name: "c1"})
+	require.NoError(t, err)
+	require.Nil(t, sc.Expiry)
 }

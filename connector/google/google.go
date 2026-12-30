@@ -3,10 +3,13 @@ package google
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -25,6 +28,7 @@ import (
 
 	"github.com/dexidp/dex/connector"
 	pkg_groups "github.com/dexidp/dex/pkg/groups"
+	"github.com/dexidp/dex/pkg/httpclient"
 )
 
 const (
@@ -35,6 +39,12 @@ const (
 	// is zero or negative.
 	defaultConcurrentGroupLookups = 10
 )
+
+// jwksFetchTimeout bounds a fetch of Google's signing keys.
+var jwksFetchTimeout = 5 * time.Second
+
+// googleTokenInfoURL returns which client an access token was issued to.
+const googleTokenInfoURL = "https://oauth2.googleapis.com/tokeninfo"
 
 // Config holds configuration options for Google logins.
 type Config struct {
@@ -62,7 +72,9 @@ type Config struct {
 
 	// Required if ServiceAccountFilePath
 	// The map workspace domain to email of a GSuite super user which the service account will impersonate
-	// when listing groups
+	// when listing groups. An empty email disables impersonation: the service account then calls the
+	// Directory API as itself and needs an admin role (e.g. Groups Reader) assigned in the Workspace.
+	// In that mode only groups from the user's own domain are returned.
 	DomainToAdminEmail map[string]string
 
 	// If this field is true, fetch direct group membership and transitive group membership
@@ -88,7 +100,15 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 
 		c.DomainToAdminEmail[wildcardDomainToAdminEmail] = c.AdminEmail
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+
+	httpClient, err := httpclient.NewHTTPClient(nil, false)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create HTTP client: %v", err)
+	}
+
+	bgctx, cancel := context.WithCancel(context.Background())
+	// The provider keeps this client for fetching the signing keys too.
+	ctx := context.WithValue(bgctx, oauth2.HTTPClient, httpClient)
 
 	provider, err := oidc.NewProvider(ctx, issuerURL)
 	if err != nil {
@@ -105,8 +125,8 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 
 	adminSrv := make(map[string]*admin.Service)
 
-	// We know impersonation is required when using a service account credential
-	// TODO: or is it?
+	// A service account credential needs domainToAdminEmail to know which domains to serve.
+	// An empty admin email for a domain makes the service account call the API as itself.
 	if len(c.DomainToAdminEmail) == 0 && c.ServiceAccountFilePath != "" {
 		cancel()
 		return nil, fmt.Errorf("directory service requires the domainToAdminEmail option to be configured")
@@ -114,7 +134,7 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 
 	if (len(c.DomainToAdminEmail) > 0) || slices.Contains(scopes, "groups") {
 		for domain, adminEmail := range c.DomainToAdminEmail {
-			srv, err := createDirectoryService(c.ServiceAccountFilePath, adminEmail, logger)
+			srv, err := createDirectoryService(httpClient, c.ServiceAccountFilePath, adminEmail, logger)
 			if err != nil {
 				cancel()
 				return nil, fmt.Errorf("could not create directory service: %v", err)
@@ -134,6 +154,7 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 	if maxConcurrent <= 0 {
 		maxConcurrent = defaultConcurrentGroupLookups
 	}
+	verifier := newVerifier(ctx, provider, clientID)
 
 	return &googleConnector{
 		redirectURI: c.RedirectURI,
@@ -144,9 +165,11 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 			Scopes:       scopes,
 			RedirectURL:  c.RedirectURI,
 		},
-		verifier: provider.Verifier(
-			&oidc.Config{ClientID: clientID},
-		),
+		clientID:                       clientID,
+		provider:                       provider,
+		verifier:                       verifier,
+		httpClient:                     httpClient,
+		tokenInfoURL:                   googleTokenInfoURL,
 		logger:                         logger,
 		cancel:                         cancel,
 		hostedDomains:                  c.HostedDomains,
@@ -160,15 +183,46 @@ func (c *Config) Open(id string, logger *slog.Logger) (conn connector.Connector,
 	}, nil
 }
 
+// newVerifier returns the ID token verifier for logins and token exchange.
+// go-oidc fetches the signing keys in the background, on a context detached
+// from the request, and every verification that needs the keys waits on that
+// one fetch. The default client has no overall timeout, so a keys endpoint that
+// accepts the connection and never answers would stall every verification.
+func newVerifier(ctx context.Context, provider *oidc.Provider, clientID string) *oidc.IDTokenVerifier {
+	keysCtx := context.WithValue(ctx, oauth2.HTTPClient, &http.Client{
+		Timeout: jwksFetchTimeout,
+	})
+	return provider.VerifierContext(keysCtx, &oidc.Config{ClientID: clientID})
+}
+
+// verifyError wraps err from a token verification with msg. A failure to fetch
+// Google's signing keys becomes a connector.UpstreamUnavailableError, unless ctx
+// was canceled, because then the request ended and not the upstream. go-oidc
+// formats that failure into the verification error with %v, so it can only be
+// recognized by go-oidc's wording.
+func verifyError(ctx context.Context, msg string, err error) error {
+	unavailable := strings.HasPrefix(err.Error(), "failed to verify signature: fetching keys") && ctx.Err() == nil
+	err = fmt.Errorf("%s: %v", msg, err)
+	if unavailable {
+		return &connector.UpstreamUnavailableError{Err: err}
+	}
+	return err
+}
+
 var (
-	_ connector.CallbackConnector = (*googleConnector)(nil)
-	_ connector.RefreshConnector  = (*googleConnector)(nil)
+	_ connector.CallbackConnector      = (*googleConnector)(nil)
+	_ connector.RefreshConnector       = (*googleConnector)(nil)
+	_ connector.TokenIdentityConnector = (*googleConnector)(nil)
 )
 
 type googleConnector struct {
 	redirectURI                    string
 	oauth2Config                   *oauth2.Config
+	clientID                       string
+	provider                       *oidc.Provider
 	verifier                       *oidc.IDTokenVerifier
+	httpClient                     *http.Client
+	tokenInfoURL                   string
 	cancel                         context.CancelFunc
 	logger                         *slog.Logger
 	hostedDomains                  []string
@@ -184,6 +238,23 @@ type googleConnector struct {
 func (c *googleConnector) Close() error {
 	c.cancel()
 	return nil
+}
+
+// matchHostedDomain reports whether the given Google "hd" claim is allowed by
+// the configured hostedDomains list. An entry of "*" acts as a wildcard that
+// accepts any non-empty hd claim, allowing operators to require that users
+// authenticate with a Workspace account (any domain) rather than a personal
+// account, without enumerating every domain.
+func matchHostedDomain(claim string, allowed []string) bool {
+	for _, domain := range allowed {
+		if domain == "*" && claim != "" {
+			return true
+		}
+		if claim == domain {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *googleConnector) LoginURL(s connector.Scopes, callbackURL, state string) (string, []byte, error) {
@@ -207,42 +278,47 @@ func (c *googleConnector) LoginURL(s connector.Scopes, callbackURL, state string
 	return c.oauth2Config.AuthCodeURL(state, opts...), nil, nil
 }
 
-type oauth2Error struct {
-	error            string
-	errorDescription string
-}
-
-func (e *oauth2Error) Error() string {
-	if e.errorDescription == "" {
-		return e.error
-	}
-	return e.error + ": " + e.errorDescription
-}
-
 func (c *googleConnector) HandleCallback(s connector.Scopes, connData []byte, r *http.Request) (identity connector.Identity, err error) {
 	q := r.URL.Query()
 	if errType := q.Get("error"); errType != "" {
-		return identity, &oauth2Error{errType, q.Get("error_description")}
-	}
-	token, err := c.oauth2Config.Exchange(r.Context(), q.Get("code"))
-	if err != nil {
-		return identity, fmt.Errorf("google: failed to get token: %v", err)
+		return identity, connector.CallbackError(errType, q.Get("error_description"))
 	}
 
-	return c.createIdentity(r.Context(), identity, s, token)
+	ctx := context.WithValue(r.Context(), oauth2.HTTPClient, c.httpClient)
+
+	token, err := c.oauth2Config.Exchange(ctx, q.Get("code"))
+	if err != nil {
+		return identity, connector.ExchangeError("google", err)
+	}
+
+	return c.createIdentity(ctx, identity, s, token)
 }
 
 func (c *googleConnector) Refresh(ctx context.Context, s connector.Scopes, identity connector.Identity) (connector.Identity, error) {
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, c.httpClient)
+
 	t := &oauth2.Token{
 		RefreshToken: string(identity.ConnectorData),
 		Expiry:       time.Now().Add(-time.Hour),
 	}
+	if err := connector.CheckRefreshable(t); err != nil {
+		return identity, fmt.Errorf("google: %w", err)
+	}
 	token, err := c.oauth2Config.TokenSource(ctx, t).Token()
 	if err != nil {
-		return identity, fmt.Errorf("google: failed to get token: %v", err)
+		return identity, fmt.Errorf("google: failed to get token: %w", err)
 	}
 
 	return c.createIdentity(ctx, identity, s, token)
+}
+
+// googleClaims are the claims read from a Google ID token or userinfo response.
+type googleClaims struct {
+	Subject       string `json:"sub"`
+	Username      string `json:"name"`
+	Email         string `json:"email"`
+	EmailVerified bool   `json:"email_verified"`
+	HostedDomain  string `json:"hd"`
 }
 
 func (c *googleConnector) createIdentity(ctx context.Context, identity connector.Identity, s connector.Scopes, token *oauth2.Token) (connector.Identity, error) {
@@ -252,18 +328,136 @@ func (c *googleConnector) createIdentity(ctx context.Context, identity connector
 	}
 	idToken, err := c.verifier.Verify(ctx, rawIDToken)
 	if err != nil {
-		return identity, fmt.Errorf("google: failed to verify ID Token: %v", err)
+		return identity, verifyError(ctx, "google: failed to verify ID Token", err)
 	}
 
-	var claims struct {
-		Username      string `json:"name"`
-		Email         string `json:"email"`
-		EmailVerified bool   `json:"email_verified"`
-		HostedDomain  string `json:"hd"`
-	}
+	var claims googleClaims
 	if err := idToken.Claims(&claims); err != nil {
 		return identity, fmt.Errorf("oidc: failed to decode claims: %v", err)
 	}
+	claims.Subject = idToken.Subject
+
+	return c.identityFromClaims(ctx, identity, s, claims, token.RefreshToken)
+}
+
+// TokenIdentity is used for token exchange. It accepts a Google ID token, which
+// is verified against Google's signing keys, or a Google access token, which is
+// checked with Google's tokeninfo endpoint and then read from userinfo. Either
+// token must have been issued to the connector's client ID, otherwise any site
+// with "Sign in with Google" could replay its users' tokens here. The same
+// hosted domain and group checks as a regular login apply.
+//
+// Scopes aren't part of a token exchange request, so groups are always fetched
+// when the connector is configured for it, and the server decides whether to
+// include them in the issued token.
+func (c *googleConnector) TokenIdentity(ctx context.Context, subjectTokenType, subjectToken string) (connector.Identity, error) {
+	var identity connector.Identity
+	var claims googleClaims
+
+	switch subjectTokenType {
+	case "urn:ietf:params:oauth:token-type:id_token":
+		idToken, err := c.verifier.Verify(ctx, subjectToken)
+		if err != nil {
+			return identity, verifyError(ctx, "google: failed to verify token", err)
+		}
+		if err := idToken.Claims(&claims); err != nil {
+			return identity, fmt.Errorf("google: failed to decode claims: %v", err)
+		}
+		claims.Subject = idToken.Subject
+	case "urn:ietf:params:oauth:token-type:access_token":
+		tokenSubject, err := c.accessTokenSubject(ctx, subjectToken)
+		if err != nil {
+			return identity, err
+		}
+		if err := c.userInfo(ctx, subjectToken, &claims); err != nil {
+			return identity, err
+		}
+		if claims.Subject != tokenSubject {
+			return identity, errors.New("google: userinfo subject does not match the access token")
+		}
+	default:
+		return identity, fmt.Errorf("google: unknown token type for token exchange: %s", subjectTokenType)
+	}
+
+	if claims.Subject == "" {
+		return identity, errors.New(`google: missing "sub" claim`)
+	}
+
+	return c.identityFromClaims(ctx, identity, connector.Scopes{Groups: true}, claims, "")
+}
+
+// accessTokenSubject asks Google's tokeninfo endpoint about an access token and
+// returns its subject if it was issued to the connector's client ID. Userinfo
+// can't tell which client a token belongs to.
+func (c *googleConnector) accessTokenSubject(ctx context.Context, accessToken string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.tokenInfoURL,
+		strings.NewReader(url.Values{"access_token": {accessToken}}.Encode()))
+	if err != nil {
+		return "", fmt.Errorf("google: failed to create tokeninfo request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	var info struct {
+		Audience string `json:"aud"`
+		Subject  string `json:"sub"`
+	}
+	if err := c.getJSON(req, "tokeninfo", &info); err != nil {
+		return "", err
+	}
+	if info.Audience != c.clientID {
+		return "", errors.New("google: access token was not issued to this client")
+	}
+	if info.Subject == "" {
+		return "", errors.New(`google: tokeninfo response has no "sub"`)
+	}
+	return info.Subject, nil
+}
+
+// userInfo reads the claims of an access token's user from Google's userinfo
+// endpoint.
+func (c *googleConnector) userInfo(ctx context.Context, accessToken string, claims *googleClaims) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.provider.UserInfoEndpoint(), nil)
+	if err != nil {
+		return fmt.Errorf("google: failed to create userinfo request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	return c.getJSON(req, "userinfo", claims)
+}
+
+// getJSON sends req with the connector's HTTP client and decodes the JSON body
+// of a 200 response into out. A request that doesn't get an answer, or gets a
+// 5xx, returns a connector.UpstreamUnavailableError so the client can retry,
+// unless ctx was canceled, because then the request ended and not the upstream.
+// Any other status means Google rejected the token.
+func (c *googleConnector) getJSON(req *http.Request, endpoint string, out any) error {
+	client := c.httpClient
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		err = fmt.Errorf("google: failed to call %s: %v", endpoint, err)
+		if req.Context().Err() == nil {
+			return &connector.UpstreamUnavailableError{Err: err}
+		}
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= http.StatusInternalServerError {
+		return &connector.UpstreamUnavailableError{Err: fmt.Errorf("google: %s returned %s", endpoint, resp.Status)}
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("google: access token rejected by %s: %s", endpoint, resp.Status)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out); err != nil {
+		return fmt.Errorf("google: failed to decode %s response: %v", endpoint, err)
+	}
+	return nil
+}
+
+func (c *googleConnector) identityFromClaims(ctx context.Context, identity connector.Identity, s connector.Scopes, claims googleClaims, refreshToken string) (connector.Identity, error) {
+	var err error
 
 	// Google sometimes do not return username and other claims. It is correct, according to OIDC spec.
 	// One option to solve this is to call the user endpoint, but Google throttles it more aggressive than
@@ -274,18 +468,8 @@ func (c *googleConnector) createIdentity(ctx context.Context, identity connector
 		claims.Username = identity.Username
 	}
 
-	if len(c.hostedDomains) > 0 {
-		found := false
-		for _, domain := range c.hostedDomains {
-			if claims.HostedDomain == domain {
-				found = true
-				break
-			}
-		}
-
-		if !found {
-			return identity, fmt.Errorf("oidc: unexpected hd claim %v", claims.HostedDomain)
-		}
+	if len(c.hostedDomains) > 0 && !matchHostedDomain(claims.HostedDomain, c.hostedDomains) {
+		return identity, fmt.Errorf("oidc: unexpected hd claim %v", claims.HostedDomain)
 	}
 
 	var groups []string
@@ -298,17 +482,17 @@ func (c *googleConnector) createIdentity(ctx context.Context, identity connector
 		if len(c.groups) > 0 {
 			groups = pkg_groups.Filter(groups, c.groups)
 			if len(groups) == 0 {
-				return identity, fmt.Errorf("google: user %q is not in any of the required groups", claims.Username)
+				return identity, fmt.Errorf("google: %w", &connector.UserNotInRequiredGroupsError{UserID: claims.Email, Groups: c.groups})
 			}
 		}
 	}
 
 	identity = connector.Identity{
-		UserID:        idToken.Subject,
+		UserID:        claims.Subject,
 		Username:      claims.Username,
 		Email:         claims.Email,
 		EmailVerified: claims.EmailVerified,
-		ConnectorData: []byte(token.RefreshToken),
+		ConnectorData: []byte(refreshToken),
 		Groups:        groups,
 	}
 	return identity, nil
@@ -392,7 +576,7 @@ func (c *googleConnector) getGroups(ctx context.Context, email string, fetchTran
 
 func (c *googleConnector) listGroupEmails(ctx context.Context, userKey string) ([]string, error) {
 	domain := c.extractDomainFromEmail(userKey)
-	adminSrv, err := c.findAdminService(domain)
+	adminSrv, _, err := c.findAdminService(domain)
 	if err != nil {
 		return nil, err
 	}
@@ -418,18 +602,22 @@ func (c *googleConnector) listGroupEmails(ctx context.Context, userKey string) (
 	return groupEmails, nil
 }
 
-func (c *googleConnector) findAdminService(domain string) (*admin.Service, error) {
-	adminSrv, ok := c.adminSrv[domain]
+// findAdminService returns the admin service for the domain, falling back to
+// the wildcard one, together with the admin email it impersonates (empty if none).
+func (c *googleConnector) findAdminService(domain string) (*admin.Service, string, error) {
+	key := domain
+	adminSrv, ok := c.adminSrv[key]
 	if !ok {
-		adminSrv, ok = c.adminSrv[wildcardDomainToAdminEmail]
-		c.logger.Debug("using wildcard admin email to fetch groups", "admin_email", c.domainToAdminEmail[wildcardDomainToAdminEmail])
+		key = wildcardDomainToAdminEmail
+		adminSrv, ok = c.adminSrv[key]
+		c.logger.Debug("using wildcard admin email to fetch groups", "admin_email", c.domainToAdminEmail[key])
 	}
 
 	if !ok {
-		return nil, fmt.Errorf("unable to find super admin email, domainToAdminEmail for domain: %s not set, %s is also empty", domain, wildcardDomainToAdminEmail)
+		return nil, "", fmt.Errorf("unable to find super admin email, domainToAdminEmail for domain: %s not set, %s is also empty", domain, wildcardDomainToAdminEmail)
 	}
 
-	return adminSrv, nil
+	return adminSrv, c.domainToAdminEmail[key], nil
 }
 
 // extracts the domain name from an email input. If the email is valid, it returns the domain name after the "@" symbol.
@@ -504,35 +692,122 @@ func createServiceWithMetadataServer(ctx context.Context, adminEmail string, log
 
 // createDirectoryService sets up super user impersonation and creates an admin client for calling
 // the google admin api. If no serviceAccountFilePath is defined, the application default credential
-// is used.
-func createDirectoryService(serviceAccountFilePath, email string, logger *slog.Logger) (service *admin.Service, err error) {
+// is used. Both the token requests and the Directory API calls go through httpClient.
+func createDirectoryService(httpClient *http.Client, serviceAccountFilePath, email string, logger *slog.Logger) (*admin.Service, error) {
 	var jsonCredentials []byte
 
-	ctx := context.Background()
+	ctx := context.WithValue(context.Background(), oauth2.HTTPClient, httpClient)
 	if serviceAccountFilePath == "" {
 		logger.Warn("the application default credential is used since the service account file path is not used")
+		var service *admin.Service
+		var err error
 		jsonCredentials, service, err = getCredentialsFromDefault(ctx, email, logger)
 		if err != nil {
-			return
+			return nil, err
 		}
 		if service != nil {
-			return
+			return service, nil
 		}
 	} else {
+		var err error
 		jsonCredentials, err = getCredentialsFromFilePath(serviceAccountFilePath)
 		if err != nil {
-			return
+			return nil, err
 		}
 	}
-	config, err := google.JWTConfigFromJSON(jsonCredentials, admin.AdminDirectoryGroupReadonlyScope)
+	var cred struct {
+		Type                           string `json:"type"`
+		ServiceAccountImpersonationURL string `json:"service_account_impersonation_url"`
+	}
+	if err := json.Unmarshal(jsonCredentials, &cred); err != nil {
+		return nil, fmt.Errorf("unable to parse credentials: %v", err)
+	}
+
+	switch cred.Type {
+	case string(google.ServiceAccount):
+		config, err := google.JWTConfigFromJSON(jsonCredentials, admin.AdminDirectoryGroupReadonlyScope)
+		if err != nil {
+			return nil, fmt.Errorf("unable to parse client secret file to config: %v", err)
+		}
+
+		// Only attempt impersonation when there is a user configured
+		if email != "" {
+			config.Subject = email
+		}
+
+		return admin.NewService(ctx, option.WithHTTPClient(config.Client(ctx)))
+
+	case string(google.ExternalAccount):
+		return createServiceWithExternalAccount(ctx, jsonCredentials, cred.ServiceAccountImpersonationURL, email, logger)
+
+	default:
+		return nil, fmt.Errorf("unsupported credential type %q (expected %q or %q)", cred.Type, google.ServiceAccount, google.ExternalAccount)
+	}
+}
+
+// createServiceWithExternalAccount creates a directory service using Workload Identity Federation
+// (external_account) credentials.
+func createServiceWithExternalAccount(ctx context.Context, jsonCredentials []byte, impersonationURL, email string, logger *slog.Logger) (*admin.Service, error) {
+	if email == "" {
+		logger.Info("using workload identity federation without admin impersonation")
+		creds, err := google.CredentialsFromJSONWithType(ctx, jsonCredentials, google.ExternalAccount, admin.AdminDirectoryGroupReadonlyScope)
+		if err != nil {
+			return nil, fmt.Errorf("unable to parse external account credentials: %v", err)
+		}
+		return admin.NewService(ctx, option.WithHTTPClient(oauth2.NewClient(ctx, creds.TokenSource)))
+	}
+
+	targetPrincipal, err := extractServiceAccountEmail(impersonationURL)
 	if err != nil {
-		return nil, fmt.Errorf("unable to parse client secret file to config: %v", err)
+		return nil, fmt.Errorf("unable to extract service account from credentials: %v", err)
 	}
 
-	// Only attempt impersonation when there is a user configured
-	if email != "" {
-		config.Subject = email
+	logger.Info("using workload identity federation", "targetPrincipal", targetPrincipal)
+
+	// The external_account credential exchanges external cloud credentials for a token
+	// impersonating targetPrincipal, and impersonate.CredentialsTokenSource then calls
+	// IAM Credentials signJwt on targetPrincipal for domain-wide delegation. Because of
+	// this, targetPrincipal needs the Service Account Token Creator role
+	// (roles/iam.serviceAccountTokenCreator) on itself; without it Dex starts normally
+	// and logins that request groups fail with 403.
+	creds, err := google.CredentialsFromJSONWithType(ctx, jsonCredentials, google.ExternalAccount, "https://www.googleapis.com/auth/cloud-platform")
+	if err != nil {
+		return nil, fmt.Errorf("unable to parse external account credentials: %v", err)
 	}
 
-	return admin.NewService(ctx, option.WithHTTPClient(config.Client(ctx)))
+	impConfig := impersonate.CredentialsConfig{
+		TargetPrincipal: targetPrincipal,
+		Scopes:          []string{admin.AdminDirectoryGroupReadonlyScope},
+		Subject:         email,
+	}
+
+	tokenSource, err := impersonate.CredentialsTokenSource(ctx, impConfig, option.WithHTTPClient(oauth2.NewClient(ctx, creds.TokenSource)))
+	if err != nil {
+		return nil, fmt.Errorf("unable to create impersonated token source: %v", err)
+	}
+
+	return admin.NewService(ctx, option.WithHTTPClient(oauth2.NewClient(ctx, tokenSource)))
+}
+
+// extractServiceAccountEmail extracts the service account email from a service account impersonation URL.
+// The URL format is: https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/EMAIL:generateAccessToken
+func extractServiceAccountEmail(impersonationURL string) (string, error) {
+	if impersonationURL == "" {
+		return "", errors.New("service_account_impersonation_url is empty in credentials")
+	}
+
+	u, err := url.Parse(impersonationURL)
+	if err != nil {
+		return "", fmt.Errorf("unable to parse service_account_impersonation_url: %w", err)
+	}
+
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) >= 2 && parts[len(parts)-2] == "serviceAccounts" {
+		sa, _, _ := strings.Cut(parts[len(parts)-1], ":")
+		if sa != "" {
+			return sa, nil
+		}
+	}
+
+	return "", fmt.Errorf("unable to extract service account email from URL: %q", impersonationURL)
 }

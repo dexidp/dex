@@ -121,22 +121,10 @@ func (b *bitbucketConnector) LoginURL(scopes connector.Scopes, callbackURL, stat
 	return b.oauth2Config(scopes).AuthCodeURL(state), nil, nil
 }
 
-type oauth2Error struct {
-	error            string
-	errorDescription string
-}
-
-func (e *oauth2Error) Error() string {
-	if e.errorDescription == "" {
-		return e.error
-	}
-	return e.error + ": " + e.errorDescription
-}
-
 func (b *bitbucketConnector) HandleCallback(s connector.Scopes, connData []byte, r *http.Request) (identity connector.Identity, err error) {
 	q := r.URL.Query()
 	if errType := q.Get("error"); errType != "" {
-		return identity, &oauth2Error{errType, q.Get("error_description")}
+		return identity, connector.CallbackError(errType, q.Get("error_description"))
 	}
 
 	oauth2Config := b.oauth2Config(s)
@@ -148,7 +136,7 @@ func (b *bitbucketConnector) HandleCallback(s connector.Scopes, connData []byte,
 
 	token, err := oauth2Config.Exchange(ctx, q.Get("code"))
 	if err != nil {
-		return identity, fmt.Errorf("bitbucket: failed to get token: %v", err)
+		return identity, connector.ExchangeError("bitbucket", err)
 	}
 
 	client := oauth2Config.Client(ctx, token)
@@ -233,6 +221,9 @@ func (b *bitbucketConnector) Refresh(ctx context.Context, s connector.Scopes, id
 		RefreshToken: data.RefreshToken,
 		Expiry:       data.Expiry,
 	}
+	if err := connector.CheckRefreshable(tok); err != nil {
+		return identity, fmt.Errorf("bitbucket: %w", err)
+	}
 
 	client := oauth2.NewClient(ctx, &notifyRefreshTokenSource{
 		new: b.oauth2Config(s).TokenSource(ctx, tok),
@@ -254,7 +245,7 @@ func (b *bitbucketConnector) Refresh(ctx context.Context, s connector.Scopes, id
 
 	user, err := b.user(ctx, client)
 	if err != nil {
-		return identity, fmt.Errorf("bitbucket: get user: %v", err)
+		return identity, fmt.Errorf("bitbucket: get user: %w", err)
 	}
 
 	identity.Username = user.Username
@@ -362,7 +353,7 @@ func (b *bitbucketConnector) getGroups(ctx context.Context, client *http.Client,
 	if len(b.teams) > 0 {
 		filteredTeams := groups.Filter(bitbucketTeams, b.teams)
 		if len(filteredTeams) == 0 {
-			return nil, fmt.Errorf("bitbucket: user %q is not in any of the required teams", userLogin)
+			return nil, &connector.UserNotInRequiredGroupsError{UserID: userLogin, Groups: b.teams}
 		}
 		return filteredTeams, nil
 	} else if groupScope {
@@ -449,7 +440,7 @@ func get(ctx context.Context, client *http.Client, apiURL string, v interface{})
 	req = req.WithContext(ctx)
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("bitbucket: get URL %v", err)
+		return fmt.Errorf("bitbucket: get URL %w", err)
 	}
 	defer resp.Body.Close()
 

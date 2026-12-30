@@ -109,22 +109,10 @@ func (c *giteaConnector) LoginURL(scopes connector.Scopes, callbackURL, state st
 	return c.oauth2Config(scopes).AuthCodeURL(state), nil, nil
 }
 
-type oauth2Error struct {
-	error            string
-	errorDescription string
-}
-
-func (e *oauth2Error) Error() string {
-	if e.errorDescription == "" {
-		return e.error
-	}
-	return e.error + ": " + e.errorDescription
-}
-
 func (c *giteaConnector) HandleCallback(s connector.Scopes, connData []byte, r *http.Request) (identity connector.Identity, err error) {
 	q := r.URL.Query()
 	if errType := q.Get("error"); errType != "" {
-		return identity, &oauth2Error{errType, q.Get("error_description")}
+		return identity, connector.CallbackError(errType, q.Get("error_description"))
 	}
 
 	oauth2Config := c.oauth2Config(s)
@@ -136,7 +124,7 @@ func (c *giteaConnector) HandleCallback(s connector.Scopes, connData []byte, r *
 
 	token, err := oauth2Config.Exchange(ctx, q.Get("code"))
 	if err != nil {
-		return identity, fmt.Errorf("gitea: failed to get token: %v", err)
+		return identity, connector.ExchangeError("gitea", err)
 	}
 
 	client := oauth2Config.Client(ctx, token)
@@ -231,6 +219,9 @@ func (c *giteaConnector) Refresh(ctx context.Context, s connector.Scopes, ident 
 		RefreshToken: data.RefreshToken,
 		Expiry:       data.Expiry,
 	}
+	if err := connector.CheckRefreshable(tok); err != nil {
+		return ident, fmt.Errorf("gitea: %w", err)
+	}
 
 	client := oauth2.NewClient(ctx, &notifyRefreshTokenSource{
 		new: c.oauth2Config(s).TokenSource(ctx, tok),
@@ -251,7 +242,7 @@ func (c *giteaConnector) Refresh(ctx context.Context, s connector.Scopes, ident 
 	})
 	user, err := c.user(ctx, client)
 	if err != nil {
-		return ident, fmt.Errorf("gitea: get user: %v", err)
+		return ident, fmt.Errorf("gitea: get user: %w", err)
 	}
 
 	username := user.Name
@@ -338,29 +329,9 @@ func (c *giteaConnector) userGroups(ctx context.Context, client *http.Client) ([
 	page := 1
 	limit := 20
 	for {
-		var teams []team
-		req, err := http.NewRequest("GET", fmt.Sprintf("%s?page=%d&limit=%d", apiURL, page, limit), nil)
+		teams, err := c.userGroupsPage(ctx, client, apiURL, page, limit)
 		if err != nil {
-			return groups, fmt.Errorf("gitea: new req: %v", err)
-		}
-
-		req = req.WithContext(ctx)
-		resp, err := client.Do(req)
-		if err != nil {
-			return groups, fmt.Errorf("gitea: get URL %v", err)
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
-			body, err := io.ReadAll(resp.Body)
-			if err != nil {
-				return groups, fmt.Errorf("gitea: read body: %v", err)
-			}
-			return groups, fmt.Errorf("%s: %s", resp.Status, body)
-		}
-
-		if err := json.NewDecoder(resp.Body).Decode(&teams); err != nil {
-			return groups, fmt.Errorf("failed to decode response: %v", err)
+			return groups, err
 		}
 
 		if len(teams) == 0 {
@@ -388,6 +359,34 @@ func (c *giteaConnector) userGroups(ctx context.Context, client *http.Client) ([
 	return groups, nil
 }
 
+func (c *giteaConnector) userGroupsPage(ctx context.Context, client *http.Client, apiURL string, page, limit int) ([]team, error) {
+	var teams []team
+	req, err := http.NewRequest("GET", fmt.Sprintf("%s?page=%d&limit=%d", apiURL, page, limit), nil)
+	if err != nil {
+		return nil, fmt.Errorf("gitea: new req: %v", err)
+	}
+
+	req = req.WithContext(ctx)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("gitea: get URL %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return nil, fmt.Errorf("gitea: read body: %v", err)
+		}
+		return nil, fmt.Errorf("%s: %s", resp.Status, body)
+	}
+
+	if err := json.NewDecoder(resp.Body).Decode(&teams); err != nil {
+		return nil, fmt.Errorf("failed to decode response: %v", err)
+	}
+	return teams, nil
+}
+
 // user queries the Gitea API for profile information using the provided client. The HTTP
 // client is expected to be constructed by the golang.org/x/oauth2 package, which inserts
 // a bearer token as part of the request.
@@ -400,7 +399,7 @@ func (c *giteaConnector) user(ctx context.Context, client *http.Client) (giteaUs
 	req = req.WithContext(ctx)
 	resp, err := client.Do(req)
 	if err != nil {
-		return u, fmt.Errorf("gitea: get URL %v", err)
+		return u, fmt.Errorf("gitea: get URL %w", err)
 	}
 	defer resp.Body.Close()
 

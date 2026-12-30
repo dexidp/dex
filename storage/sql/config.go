@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -63,6 +64,13 @@ type NetworkDB struct {
 	MaxOpenConns    int // default: 5
 	MaxIdleConns    int // default: 5
 	ConnMaxLifetime int // Seconds, default: not set
+}
+
+// Postgres asks applications to retry transactions it aborts under SERIALIZABLE
+// isolation: https://www.postgresql.org/docs/current/transaction-iso.html
+func isSerializationFailure(err error) bool {
+	var pqErr *pq.Error
+	return errors.As(err, &pqErr) && pqErr.Code == "40001" // serialization_failure
 }
 
 // SSL represents SSL options for network databases.

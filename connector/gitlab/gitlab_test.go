@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/oauth2"
 
 	"github.com/dexidp/dex/connector"
 )
@@ -176,6 +179,24 @@ func TestHandleCallbackWithoutRootCADataFailsTLS(t *testing.T) {
 	}
 }
 
+func TestOAuth2ConfigScopesForInheritedGroups(t *testing.T) {
+	c := gitlabConnector{inheritedGroups: true}
+
+	cfg := c.oauth2Config(connector.Scopes{})
+	expectEquals(t, cfg.Scopes, []string{scopeUser})
+
+	cfg = c.oauth2Config(connector.Scopes{Groups: true})
+	expectEquals(t, cfg.Scopes, []string{scopeUser, scopeOpenID, scopeReadAPI})
+
+	c.groups = []string{"team-1"}
+	cfg = c.oauth2Config(connector.Scopes{})
+	expectEquals(t, cfg.Scopes, []string{scopeUser, scopeOpenID, scopeReadAPI})
+
+	c.getGroupsPermission = true
+	cfg = c.oauth2Config(connector.Scopes{Groups: true})
+	expectEquals(t, cfg.Scopes, []string{scopeUser, scopeOpenID, scopeReadAPI})
+}
+
 func TestUserGroups(t *testing.T) {
 	s := newTestServer(map[string]interface{}{
 		"/oauth/userinfo": userInfo{
@@ -185,13 +206,63 @@ func TestUserGroups(t *testing.T) {
 	defer s.Close()
 
 	c := gitlabConnector{baseURL: s.URL}
-	groups, err := c.getGroups(context.Background(), newClient(), true, "joebloggs")
+	groups, err := c.resolveIdentityGroups(context.Background(), newClient(), true, "joebloggs", 12345678)
 
 	expectNil(t, err)
 	expectEquals(t, groups, []string{
 		"team-1",
 		"team-2",
 	})
+}
+
+func TestUserGroupsWithInheritedGroups(t *testing.T) {
+	s := newTestServer(map[string]interface{}{
+		"/oauth/userinfo": userInfo{
+			Groups: []string{"team-legacy"},
+		},
+		"/api/v4/groups?all_available=false&page=1&per_page=100": []gitlabGroup{
+			{FullPath: "team-1"},
+			{FullPath: "team-2/sub"},
+		},
+	})
+	defer s.Close()
+
+	c := gitlabConnector{baseURL: s.URL, inheritedGroups: true}
+	groups, err := c.resolveIdentityGroups(context.Background(), newClient(), true, "joebloggs", 12345678)
+
+	expectNil(t, err)
+	expectEquals(t, groups, []string{
+		"team-1",
+		"team-2/sub",
+	})
+}
+
+func TestUserGroupsWithInheritedGroupsPagination(t *testing.T) {
+	pageOneGroups := make([]gitlabGroup, 0, inheritedGroupsPerPage)
+	expectedGroups := make([]string, 0, inheritedGroupsPerPage+1)
+	for i := 0; i < inheritedGroupsPerPage; i++ {
+		group := fmt.Sprintf("team-%03d", i)
+		pageOneGroups = append(pageOneGroups, gitlabGroup{FullPath: group})
+		expectedGroups = append(expectedGroups, group)
+	}
+	expectedGroups = append(expectedGroups, "team-100")
+
+	s := newTestServer(map[string]interface{}{
+		"/oauth/userinfo": userInfo{
+			Groups: []string{},
+		},
+		"/api/v4/groups?all_available=false&page=1&per_page=100": pageOneGroups,
+		"/api/v4/groups?all_available=false&page=2&per_page=100": []gitlabGroup{
+			{FullPath: "team-100"},
+		},
+	})
+	defer s.Close()
+
+	c := gitlabConnector{baseURL: s.URL, inheritedGroups: true}
+	groups, err := c.resolveIdentityGroups(context.Background(), newClient(), true, "joebloggs", 12345678)
+
+	expectNil(t, err)
+	expectEquals(t, groups, expectedGroups)
 }
 
 func TestUserGroupsWithFiltering(t *testing.T) {
@@ -203,11 +274,36 @@ func TestUserGroupsWithFiltering(t *testing.T) {
 	defer s.Close()
 
 	c := gitlabConnector{baseURL: s.URL, groups: []string{"team-1"}}
-	groups, err := c.getGroups(context.Background(), newClient(), true, "joebloggs")
+	groups, err := c.resolveIdentityGroups(context.Background(), newClient(), true, "joebloggs", 12345678)
 
 	expectNil(t, err)
 	expectEquals(t, groups, []string{
 		"team-1",
+	})
+}
+
+func TestUserGroupsWithInheritedGroupsFiltering(t *testing.T) {
+	s := newTestServer(map[string]interface{}{
+		"/oauth/userinfo": userInfo{
+			Groups: []string{"team-legacy"},
+		},
+		"/api/v4/groups?all_available=false&page=1&per_page=100": []gitlabGroup{
+			{FullPath: "team-1"},
+			{FullPath: "team-2/sub"},
+		},
+	})
+	defer s.Close()
+
+	c := gitlabConnector{
+		baseURL:         s.URL,
+		groups:          []string{"team-2/sub"},
+		inheritedGroups: true,
+	}
+	groups, err := c.resolveIdentityGroups(context.Background(), newClient(), true, "joebloggs", 12345678)
+
+	expectNil(t, err)
+	expectEquals(t, groups, []string{
+		"team-2/sub",
 	})
 }
 
@@ -220,7 +316,7 @@ func TestUserGroupsWithoutOrgs(t *testing.T) {
 	defer s.Close()
 
 	c := gitlabConnector{baseURL: s.URL}
-	groups, err := c.getGroups(context.Background(), newClient(), true, "joebloggs")
+	groups, err := c.resolveIdentityGroups(context.Background(), newClient(), true, "joebloggs", 12345678)
 
 	expectNil(t, err)
 	expectEquals(t, len(groups), 0)
@@ -340,7 +436,13 @@ func TestLoginWithTeamNonWhitelisted(t *testing.T) {
 	_, err = c.HandleCallback(connector.Scopes{Groups: true}, nil, req)
 
 	expectNotNil(t, err, "HandleCallback error")
-	expectEquals(t, err.Error(), "gitlab: get groups: gitlab: user \"joebloggs\" is not in any of the required groups")
+	var groupsErr *connector.UserNotInRequiredGroupsError
+	if !errors.As(err, &groupsErr) {
+		t.Fatalf("expected *connector.UserNotInRequiredGroupsError, got %T: %v", err, err)
+	}
+	expectEquals(t, groupsErr.UserID, "joebloggs")
+	expectEquals(t, groupsErr.Groups, []string{"team-2"})
+	expectEquals(t, err.Error(), "gitlab: get groups: user \"joebloggs\" is not in any of the required groups [team-2]")
 }
 
 func TestRefresh(t *testing.T) {
@@ -450,6 +552,115 @@ func TestGroupsWithPermission(t *testing.T) {
 		"ops/project:owner",
 		"dev/project1:maintainer",
 		"dev/project2:developer",
+	})
+}
+
+func TestGroupsWithPermissionAndInheritedGroups(t *testing.T) {
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Content-Type", "application/json")
+
+		switch r.RequestURI {
+		case "/api/v4/user":
+			json.NewEncoder(w).Encode(gitlabUser{Email: "some@email.com", ID: 12345678, Name: "Joe Bloggs", Username: "joebloggs"})
+		case "/oauth/token":
+			json.NewEncoder(w).Encode(map[string]interface{}{
+				"access_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9",
+				"expires_in":   "30",
+			})
+		case "/oauth/userinfo":
+			json.NewEncoder(w).Encode(userInfo{
+				Groups:          []string{"ignored-direct-group"},
+				OwnerPermission: []string{"ops"},
+			})
+		case "/api/v4/groups?all_available=false&page=1&per_page=100":
+			json.NewEncoder(w).Encode([]gitlabGroup{
+				{ID: 1, FullPath: "ops"},
+				{ID: 2, FullPath: "ops/project"},
+				{ID: 3, FullPath: "analytics"},
+			})
+		case "/api/v4/groups/3/members/all/12345678":
+			json.NewEncoder(w).Encode(gitlabGroupMember{AccessLevel: accessLevelReporter})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer s.Close()
+
+	hostURL, err := url.Parse(s.URL)
+	expectNil(t, err)
+
+	req, err := http.NewRequest("GET", hostURL.String(), nil)
+	expectNil(t, err)
+
+	c := gitlabConnector{
+		baseURL:             s.URL,
+		httpClient:          newClient(),
+		getGroupsPermission: true,
+		inheritedGroups:     true,
+	}
+	identity, err := c.HandleCallback(connector.Scopes{Groups: true}, nil, req)
+	expectNil(t, err)
+
+	expectEquals(t, identity.Groups, []string{
+		"ops",
+		"ops/project",
+		"analytics",
+		"ops:owner",
+		"ops/project:owner",
+		"analytics:reporter",
+	})
+}
+
+func TestGroupsWithPermissionAndInheritedGroupsSkipsForbiddenPermissionLookup(t *testing.T) {
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Content-Type", "application/json")
+
+		switch r.RequestURI {
+		case "/api/v4/user":
+			json.NewEncoder(w).Encode(gitlabUser{Email: "some@email.com", ID: 12345678, Name: "Joe Bloggs", Username: "joebloggs"})
+		case "/oauth/token":
+			json.NewEncoder(w).Encode(map[string]interface{}{
+				"access_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9",
+				"expires_in":   "30",
+			})
+		case "/oauth/userinfo":
+			json.NewEncoder(w).Encode(userInfo{
+				Groups:          []string{"ignored-direct-group"},
+				OwnerPermission: []string{"ops"},
+			})
+		case "/api/v4/groups?all_available=false&page=1&per_page=100":
+			json.NewEncoder(w).Encode([]gitlabGroup{
+				{ID: 1, FullPath: "ops"},
+				{ID: 2, FullPath: "private/analytics"},
+			})
+		case "/api/v4/groups/2/members/all/12345678":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"403 Forbidden"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer s.Close()
+
+	hostURL, err := url.Parse(s.URL)
+	expectNil(t, err)
+
+	req, err := http.NewRequest("GET", hostURL.String(), nil)
+	expectNil(t, err)
+
+	c := gitlabConnector{
+		baseURL:             s.URL,
+		httpClient:          newClient(),
+		getGroupsPermission: true,
+		inheritedGroups:     true,
+	}
+	identity, err := c.HandleCallback(connector.Scopes{Groups: true}, nil, req)
+	expectNil(t, err)
+
+	expectEquals(t, identity.Groups, []string{
+		"ops",
+		"private/analytics",
+		"ops:owner",
 	})
 }
 
@@ -567,6 +778,106 @@ func TestTokenIdentity(t *testing.T) {
 			expectEquals(t, identity.Email, "some@email.com")
 			expectEquals(t, identity.EmailVerified, true)
 			expectEquals(t, identity.Groups, tc.expectGroups)
+		})
+	}
+}
+
+// TestRefreshUpstreamRejection verifies that a refresh GitLab refuses keeps
+// the upstream's OAuth2 error, so the server can tell a rejected refresh
+// token apart from other failures.
+func TestRefreshUpstreamRejection(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": "invalid_grant"})
+	}))
+	defer s.Close()
+
+	c := gitlabConnector{baseURL: s.URL, httpClient: newClient()}
+	connData, err := json.Marshal(connectorData{RefreshToken: "refresh-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = c.Refresh(t.Context(), connector.Scopes{OfflineAccess: true}, connector.Identity{ConnectorData: connData})
+
+	var retrieveErr *oauth2.RetrieveError
+	if !errors.As(err, &retrieveErr) || retrieveErr.ErrorCode != "invalid_grant" {
+		t.Fatalf("expected the upstream invalid_grant in the error chain, got %v", err)
+	}
+}
+
+func TestOpenWithoutRootCADataSetsHTTPTimeout(t *testing.T) {
+	conn, err := (&Config{}).Open("test", slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+	gc := conn.(*gitlabConnector)
+	if gc.httpClient == nil {
+		t.Fatal("expected an HTTP client without root CA data")
+	}
+	if gc.httpClient.Timeout != 30*time.Second {
+		t.Fatalf("expected httpClient timeout %v, got %v", 30*time.Second, gc.httpClient.Timeout)
+	}
+}
+
+// The provider's error response on the callback redirect maps to the typed
+// error the server renders with a matching status.
+func TestHandleCallbackErrorParam(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		query  string
+		target any
+	}{
+		{"access denied", "error=access_denied&error_description=the+user+denied+access", new(*connector.AccessDeniedError)},
+		{"provider server error", "error=server_error", new(*connector.UpstreamUnavailableError)},
+		{"provider temporarily unavailable", "error=temporarily_unavailable", new(*connector.UpstreamUnavailableError)},
+		{"other error code", "error=invalid_request", new(*connector.OAuth2Error)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest("GET", "/?"+tc.query, nil)
+			expectNil(t, err)
+
+			c := gitlabConnector{}
+			_, err = c.HandleCallback(connector.Scopes{}, nil, req)
+			expectNotNil(t, err, "expected HandleCallback to fail")
+			if !errors.As(err, tc.target) {
+				t.Fatalf("expected error matching %T, got %T: %v", tc.target, err, err)
+			}
+		})
+	}
+}
+
+// A failed code exchange keeps its upstream error classified: a rejected
+// authorization code is an InvalidGrantError and a provider outage is an
+// UpstreamUnavailableError.
+func TestHandleCallbackExchangeErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		statusCode int
+		body       interface{}
+		target     any
+	}{
+		{"invalid grant", http.StatusBadRequest, map[string]string{"error": "invalid_grant"}, new(*connector.InvalidGrantError)},
+		{"provider 5xx", http.StatusBadGateway, nil, new(*connector.UpstreamUnavailableError)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.statusCode)
+				json.NewEncoder(w).Encode(tc.body)
+			}))
+			defer s.Close()
+
+			req, err := http.NewRequest("GET", "/?code=some-code", nil)
+			expectNil(t, err)
+
+			c := gitlabConnector{baseURL: s.URL}
+			_, err = c.HandleCallback(connector.Scopes{}, nil, req)
+			expectNotNil(t, err, "expected HandleCallback to fail")
+			if !errors.As(err, tc.target) {
+				t.Fatalf("expected error matching %T, got %T: %v", tc.target, err, err)
+			}
 		})
 	}
 }

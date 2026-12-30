@@ -148,6 +148,20 @@ func (_c *AuthCodeCreate) SetNillableAuthTime(v *time.Time) *AuthCodeCreate {
 	return _c
 }
 
+// SetSessionID sets the "session_id" field.
+func (_c *AuthCodeCreate) SetSessionID(v string) *AuthCodeCreate {
+	_c.mutation.SetSessionID(v)
+	return _c
+}
+
+// SetNillableSessionID sets the "session_id" field if the given value is not nil.
+func (_c *AuthCodeCreate) SetNillableSessionID(v *string) *AuthCodeCreate {
+	if v != nil {
+		_c.SetSessionID(*v)
+	}
+	return _c
+}
+
 // SetID sets the "id" field.
 func (_c *AuthCodeCreate) SetID(v string) *AuthCodeCreate {
 	_c.mutation.SetID(v)
@@ -201,6 +215,10 @@ func (_c *AuthCodeCreate) defaults() {
 		v := authcode.DefaultCodeChallengeMethod
 		_c.mutation.SetCodeChallengeMethod(v)
 	}
+	if _, ok := _c.mutation.SessionID(); !ok {
+		v := authcode.DefaultSessionID
+		_c.mutation.SetSessionID(v)
+	}
 }
 
 // check runs all checks and user-defined validators on the builder.
@@ -215,11 +233,6 @@ func (_c *AuthCodeCreate) check() error {
 	}
 	if _, ok := _c.mutation.Nonce(); !ok {
 		return &ValidationError{Name: "nonce", err: errors.New(`db: missing required field "AuthCode.nonce"`)}
-	}
-	if v, ok := _c.mutation.Nonce(); ok {
-		if err := authcode.NonceValidator(v); err != nil {
-			return &ValidationError{Name: "nonce", err: fmt.Errorf(`db: validator failed for field "AuthCode.nonce": %w`, err)}
-		}
 	}
 	if _, ok := _c.mutation.RedirectURI(); !ok {
 		return &ValidationError{Name: "redirect_uri", err: errors.New(`db: missing required field "AuthCode.redirect_uri"`)}
@@ -240,18 +253,8 @@ func (_c *AuthCodeCreate) check() error {
 	if _, ok := _c.mutation.ClaimsUsername(); !ok {
 		return &ValidationError{Name: "claims_username", err: errors.New(`db: missing required field "AuthCode.claims_username"`)}
 	}
-	if v, ok := _c.mutation.ClaimsUsername(); ok {
-		if err := authcode.ClaimsUsernameValidator(v); err != nil {
-			return &ValidationError{Name: "claims_username", err: fmt.Errorf(`db: validator failed for field "AuthCode.claims_username": %w`, err)}
-		}
-	}
 	if _, ok := _c.mutation.ClaimsEmail(); !ok {
 		return &ValidationError{Name: "claims_email", err: errors.New(`db: missing required field "AuthCode.claims_email"`)}
-	}
-	if v, ok := _c.mutation.ClaimsEmail(); ok {
-		if err := authcode.ClaimsEmailValidator(v); err != nil {
-			return &ValidationError{Name: "claims_email", err: fmt.Errorf(`db: validator failed for field "AuthCode.claims_email": %w`, err)}
-		}
 	}
 	if _, ok := _c.mutation.ClaimsEmailVerified(); !ok {
 		return &ValidationError{Name: "claims_email_verified", err: errors.New(`db: missing required field "AuthCode.claims_email_verified"`)}
@@ -379,6 +382,10 @@ func (_c *AuthCodeCreate) createSpec() (*AuthCode, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.AuthTime(); ok {
 		_spec.SetField(authcode.FieldAuthTime, field.TypeTime, value)
 		_node.AuthTime = value
+	}
+	if value, ok := _c.mutation.SessionID(); ok {
+		_spec.SetField(authcode.FieldSessionID, field.TypeString, value)
+		_node.SessionID = value
 	}
 	return _node, _spec
 }

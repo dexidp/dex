@@ -3,6 +3,8 @@
 package keys
 
 import (
+	"time"
+
 	"entgo.io/ent/dialect/sql"
 )
 
@@ -19,6 +21,8 @@ const (
 	FieldSigningKeyPub = "signing_key_pub"
 	// FieldNextRotation holds the string denoting the next_rotation field in the database.
 	FieldNextRotation = "next_rotation"
+	// FieldIDTokensValidFor holds the string denoting the id_tokens_valid_for field in the database.
+	FieldIDTokensValidFor = "id_tokens_valid_for"
 	// Table holds the table name of the keys in the database.
 	Table = "keys"
 )
@@ -30,6 +34,7 @@ var Columns = []string{
 	FieldSigningKey,
 	FieldSigningKeyPub,
 	FieldNextRotation,
+	FieldIDTokensValidFor,
 }
 
 // ValidColumn reports if the column name is valid (part of the table columns).
@@ -43,6 +48,8 @@ func ValidColumn(column string) bool {
 }
 
 var (
+	// DefaultIDTokensValidFor holds the default value on creation for the "id_tokens_valid_for" field.
+	DefaultIDTokensValidFor time.Duration
 	// IDValidator is a validator for the "id" field. It is called by the builders before save.
 	IDValidator func(string) error
 )
@@ -58,4 +65,9 @@ func ByID(opts ...sql.OrderTermOption) OrderOption {
 // ByNextRotation orders the results by the next_rotation field.
 func ByNextRotation(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldNextRotation, opts...).ToFunc()
+}
+
+// ByIDTokensValidFor orders the results by the id_tokens_valid_for field.
+func ByIDTokensValidFor(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldIDTokensValidFor, opts...).ToFunc()
 }

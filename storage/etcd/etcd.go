@@ -3,8 +3,10 @@ package etcd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand"
 	"strings"
 	"time"
 
@@ -51,6 +53,7 @@ func (c *conn) GarbageCollect(ctx context.Context, now time.Time) (result storag
 	}
 
 	var delErr error
+	var live []time.Time
 	for _, authRequest := range authRequests {
 		if now.After(authRequest.Expiry) {
 			if err := c.deleteKey(ctx, keyID(authRequestPrefix, authRequest.ID)); err != nil {
@@ -58,8 +61,11 @@ func (c *conn) GarbageCollect(ctx context.Context, now time.Time) (result storag
 				delErr = fmt.Errorf("failed to delete auth request: %v", err)
 			}
 			result.AuthRequests++
+			continue
 		}
+		live = append(live, authRequest.Expiry)
 	}
+	result.Due = storage.GCDue(live)
 	if delErr != nil {
 		return result, delErr
 	}
@@ -116,7 +122,7 @@ func (c *conn) GarbageCollect(ctx context.Context, now time.Time) (result storag
 
 	for _, authSession := range authSessions {
 		if now.After(authSession.AbsoluteExpiry) || now.After(authSession.IdleExpiry) {
-			if err := c.deleteKey(ctx, keyAuthSession(authSession.UserID, authSession.ConnectorID)); err != nil {
+			if err := c.deleteKey(ctx, keyAuthSession(authSession.ID)); err != nil {
 				c.logger.Error("failed to delete auth session", "err", err)
 				delErr = fmt.Errorf("failed to delete auth session: %v", err)
 			} else {
@@ -186,6 +192,12 @@ func (c *conn) DeleteAuthCode(ctx context.Context, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, defaultStorageTimeout)
 	defer cancel()
 	return c.deleteKey(ctx, keyID(authCodePrefix, id))
+}
+
+func (c *conn) DeleteDeviceToken(ctx context.Context, deviceCode string) error {
+	ctx, cancel := context.WithTimeout(ctx, defaultStorageTimeout)
+	defer cancel()
+	return c.deleteKey(ctx, keyID(deviceTokenPrefix, deviceCode))
 }
 
 func (c *conn) CreateRefresh(ctx context.Context, r storage.RefreshToken) error {
@@ -441,23 +453,23 @@ func (c *conn) ListUserIdentities(ctx context.Context) (identities []storage.Use
 }
 
 func (c *conn) CreateAuthSession(ctx context.Context, s storage.AuthSession) error {
-	return c.txnCreate(ctx, keyAuthSession(s.UserID, s.ConnectorID), fromStorageAuthSession(s))
+	return c.txnCreate(ctx, keyAuthSession(s.ID), fromStorageAuthSession(s))
 }
 
-func (c *conn) GetAuthSession(ctx context.Context, userID, connectorID string) (storage.AuthSession, error) {
+func (c *conn) GetAuthSession(ctx context.Context, id string) (storage.AuthSession, error) {
 	ctx, cancel := context.WithTimeout(ctx, defaultStorageTimeout)
 	defer cancel()
 	var s AuthSession
-	if err := c.getKey(ctx, keyAuthSession(userID, connectorID), &s); err != nil {
+	if err := c.getKey(ctx, keyAuthSession(id), &s); err != nil {
 		return storage.AuthSession{}, err
 	}
 	return toStorageAuthSession(s), nil
 }
 
-func (c *conn) UpdateAuthSession(ctx context.Context, userID, connectorID string, updater func(s storage.AuthSession) (storage.AuthSession, error)) error {
+func (c *conn) UpdateAuthSession(ctx context.Context, id string, updater func(s storage.AuthSession) (storage.AuthSession, error)) error {
 	ctx, cancel := context.WithTimeout(ctx, defaultStorageTimeout)
 	defer cancel()
-	return c.txnUpdate(ctx, keyAuthSession(userID, connectorID), func(currentValue []byte) ([]byte, error) {
+	return c.txnUpdate(ctx, keyAuthSession(id), func(currentValue []byte) ([]byte, error) {
 		var current AuthSession
 		if len(currentValue) > 0 {
 			if err := json.Unmarshal(currentValue, &current); err != nil {
@@ -486,10 +498,10 @@ func (c *conn) ListAuthSessions(ctx context.Context) (sessions []storage.AuthSes
 	return sessions, nil
 }
 
-func (c *conn) DeleteAuthSession(ctx context.Context, userID, connectorID string) error {
+func (c *conn) DeleteAuthSession(ctx context.Context, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, defaultStorageTimeout)
 	defer cancel()
-	return c.deleteKey(ctx, keyAuthSession(userID, connectorID))
+	return c.deleteKey(ctx, keyAuthSession(id))
 }
 
 func (c *conn) CreateConnector(ctx context.Context, connector storage.Connector) error {
@@ -560,7 +572,10 @@ func (c *conn) GetKeys(ctx context.Context) (keys storage.Keys, err error) {
 func (c *conn) UpdateKeys(ctx context.Context, updater func(old storage.Keys) (storage.Keys, error)) error {
 	ctx, cancel := context.WithTimeout(ctx, defaultStorageTimeout)
 	defer cancel()
-	return c.txnUpdate(ctx, keysName, func(currentValue []byte) ([]byte, error) {
+	// UpdateKeys does not retry on conflict: a lost compare-and-swap means
+	// another dex instance already rotated the keys. It is also the only update
+	// that creates its key when it does not exist yet.
+	return c.txnUpdateOnce(ctx, keysName, func(currentValue []byte) ([]byte, error) {
 		var current storage.Keys
 		if len(currentValue) > 0 {
 			if err := json.Unmarshal(currentValue, &current); err != nil {
@@ -572,7 +587,7 @@ func (c *conn) UpdateKeys(ctx context.Context, updater func(old storage.Keys) (s
 			return nil, err
 		}
 		return json.Marshal(updated)
-	})
+	}, true)
 }
 
 func (c *conn) deleteKey(ctx context.Context, key string) error {
@@ -661,7 +676,46 @@ func (c *conn) txnCreate(ctx context.Context, key string, value interface{}) err
 	return nil
 }
 
+// errConcurrentUpdate marks a lost compare-and-swap inside txnUpdate: another
+// writer changed the key between the read and the put.
+var errConcurrentUpdate = errors.New("concurrent conflicting update happened")
+
+// conflictRetrySteps are the base pauses, in milliseconds, before each retry of
+// a conflicting update. Each pause is its step plus up to the step again at
+// random. Concurrent writers of one object, such as parallel logins of one
+// user rotating the same refresh token, need pauses of that order to each get
+// a turn.
+var conflictRetrySteps = []int{5, 10, 20, 50, 100, 200, 400, 800}
+
+func retryOnConflict(ctx context.Context, action func() error) error {
+	err := action()
+	for attempt := 0; err != nil && errors.Is(err, errConcurrentUpdate); attempt++ {
+		if attempt == len(conflictRetrySteps) {
+			return fmt.Errorf("maximum timeout reached while retrying a conflicted request: %w", err)
+		}
+		step := conflictRetrySteps[attempt]
+		select {
+		case <-time.After(time.Duration(step+rand.Intn(step)) * time.Millisecond):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		err = action()
+	}
+	return err
+}
+
 func (c *conn) txnUpdate(ctx context.Context, key string, update func(current []byte) ([]byte, error)) error {
+	return retryOnConflict(ctx, func() error {
+		return c.txnUpdateOnce(ctx, key, update, false)
+	})
+}
+
+// txnUpdateOnce reads the current value of the key, runs the update on it and
+// writes the result back with a compare-and-swap on the key's modification
+// revision. When the key does not exist, storage.ErrNotFound is returned
+// unless createIfMissing is set: running the update on an empty value would
+// create the key again, so an object that was deleted stays deleted.
+func (c *conn) txnUpdateOnce(ctx context.Context, key string, update func(current []byte) ([]byte, error), createIfMissing bool) error {
 	getResp, err := c.db.Get(ctx, key)
 	if err != nil {
 		return err
@@ -671,6 +725,8 @@ func (c *conn) txnUpdate(ctx context.Context, key string, update func(current []
 	if len(getResp.Kvs) > 0 {
 		currentValue = getResp.Kvs[0].Value
 		modRev = getResp.Kvs[0].ModRevision
+	} else if !createIfMissing {
+		return storage.ErrNotFound
 	}
 
 	updatedValue, err := update(currentValue)
@@ -687,7 +743,7 @@ func (c *conn) txnUpdate(ctx context.Context, key string, update func(current []
 		return err
 	}
 	if !updateResp.Succeeded {
-		return fmt.Errorf("failed to update key=%q: concurrent conflicting update happened", key)
+		return fmt.Errorf("failed to update key=%q: %w", key, errConcurrentUpdate)
 	}
 	return nil
 }
@@ -702,8 +758,8 @@ func keyUserIdentity(userID, connectorID string) string {
 	return userIdentityPrefix + strings.ToLower(userID+"|"+connectorID)
 }
 
-func keyAuthSession(userID, connectorID string) string {
-	return authSessionPrefix + strings.ToLower(userID+"|"+connectorID)
+func keyAuthSession(id string) string {
+	return authSessionPrefix + id
 }
 
 func (c *conn) CreateDeviceRequest(ctx context.Context, d storage.DeviceRequest) error {

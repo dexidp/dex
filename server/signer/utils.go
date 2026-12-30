@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"errors"
 	"fmt"
@@ -38,6 +39,10 @@ func signatureAlgorithmFromKey(key any) (alg jose.SignatureAlgorithm, err error)
 		return signatureAlgorithmFromECDSACurve(key.Curve)
 	case ed25519.PublicKey, ed25519.PrivateKey:
 		return jose.EdDSA, nil
+	case *mldsa.PublicKey:
+		return signatureAlgorithmFromMLDSAParameters(key.Parameters())
+	case *mldsa.PrivateKey:
+		return signatureAlgorithmFromMLDSAParameters(key.PublicKey().Parameters())
 	default:
 		return alg, fmt.Errorf("unsupported signing key type %T", key)
 	}
@@ -59,10 +64,27 @@ func signatureAlgorithmFromECDSACurve(curve elliptic.Curve) (jose.SignatureAlgor
 	}
 }
 
-func signPayload(key *jose.JSONWebKey, alg jose.SignatureAlgorithm, payload []byte) (jws string, err error) {
+func signatureAlgorithmFromMLDSAParameters(params mldsa.Parameters) (jose.SignatureAlgorithm, error) {
+	switch params {
+	case mldsa.MLDSA44():
+		return jose.MLDSA44, nil
+	case mldsa.MLDSA65():
+		return jose.MLDSA65, nil
+	case mldsa.MLDSA87():
+		return jose.MLDSA87, nil
+	default:
+		return "", errors.New("unsupported ml-dsa parameters")
+	}
+}
+
+func signPayload(key *jose.JSONWebKey, alg jose.SignatureAlgorithm, payload []byte, typ string) (jws string, err error) {
 	signingKey := jose.SigningKey{Key: key, Algorithm: alg}
 
-	signer, err := jose.NewSigner(signingKey, &jose.SignerOptions{})
+	opts := &jose.SignerOptions{}
+	if typ != "" {
+		opts.WithType(jose.ContentType(typ))
+	}
+	signer, err := jose.NewSigner(signingKey, opts)
 	if err != nil {
 		return "", fmt.Errorf("new signer: %v", err)
 	}

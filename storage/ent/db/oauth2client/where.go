@@ -82,6 +82,21 @@ func LogoURL(v string) predicate.OAuth2Client {
 	return predicate.OAuth2Client(sql.FieldEQ(FieldLogoURL, v))
 }
 
+// BackchannelLogoutURI applies equality check predicate on the "backchannel_logout_uri" field. It's identical to BackchannelLogoutURIEQ.
+func BackchannelLogoutURI(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldEQ(FieldBackchannelLogoutURI, v))
+}
+
+// RefreshTokenLifetime applies equality check predicate on the "refresh_token_lifetime" field. It's identical to RefreshTokenLifetimeEQ.
+func RefreshTokenLifetime(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldEQ(FieldRefreshTokenLifetime, v))
+}
+
+// InitiateLoginURI applies equality check predicate on the "initiate_login_uri" field. It's identical to InitiateLoginURIEQ.
+func InitiateLoginURI(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldEQ(FieldInitiateLoginURI, v))
+}
+
 // SecretEQ applies the EQ predicate on the "secret" field.
 func SecretEQ(v string) predicate.OAuth2Client {
 	return predicate.OAuth2Client(sql.FieldEQ(FieldSecret, v))
@@ -317,6 +332,16 @@ func AllowedConnectorsNotNil() predicate.OAuth2Client {
 	return predicate.OAuth2Client(sql.FieldNotNull(FieldAllowedConnectors))
 }
 
+// GrantTypesIsNil applies the IsNil predicate on the "grant_types" field.
+func GrantTypesIsNil() predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldIsNull(FieldGrantTypes))
+}
+
+// GrantTypesNotNil applies the NotNil predicate on the "grant_types" field.
+func GrantTypesNotNil() predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldNotNull(FieldGrantTypes))
+}
+
 // MfaChainIsNil applies the IsNil predicate on the "mfa_chain" field.
 func MfaChainIsNil() predicate.OAuth2Client {
 	return predicate.OAuth2Client(sql.FieldIsNull(FieldMfaChain))
@@ -345,6 +370,231 @@ func SSOSharedWithIsNil() predicate.OAuth2Client {
 // SSOSharedWithNotNil applies the NotNil predicate on the "sso_shared_with" field.
 func SSOSharedWithNotNil() predicate.OAuth2Client {
 	return predicate.OAuth2Client(sql.FieldNotNull(FieldSSOSharedWith))
+}
+
+// BackchannelLogoutURIEQ applies the EQ predicate on the "backchannel_logout_uri" field.
+func BackchannelLogoutURIEQ(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldEQ(FieldBackchannelLogoutURI, v))
+}
+
+// BackchannelLogoutURINEQ applies the NEQ predicate on the "backchannel_logout_uri" field.
+func BackchannelLogoutURINEQ(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldNEQ(FieldBackchannelLogoutURI, v))
+}
+
+// BackchannelLogoutURIIn applies the In predicate on the "backchannel_logout_uri" field.
+func BackchannelLogoutURIIn(vs ...string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldIn(FieldBackchannelLogoutURI, vs...))
+}
+
+// BackchannelLogoutURINotIn applies the NotIn predicate on the "backchannel_logout_uri" field.
+func BackchannelLogoutURINotIn(vs ...string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldNotIn(FieldBackchannelLogoutURI, vs...))
+}
+
+// BackchannelLogoutURIGT applies the GT predicate on the "backchannel_logout_uri" field.
+func BackchannelLogoutURIGT(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldGT(FieldBackchannelLogoutURI, v))
+}
+
+// BackchannelLogoutURIGTE applies the GTE predicate on the "backchannel_logout_uri" field.
+func BackchannelLogoutURIGTE(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldGTE(FieldBackchannelLogoutURI, v))
+}
+
+// BackchannelLogoutURILT applies the LT predicate on the "backchannel_logout_uri" field.
+func BackchannelLogoutURILT(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldLT(FieldBackchannelLogoutURI, v))
+}
+
+// BackchannelLogoutURILTE applies the LTE predicate on the "backchannel_logout_uri" field.
+func BackchannelLogoutURILTE(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldLTE(FieldBackchannelLogoutURI, v))
+}
+
+// BackchannelLogoutURIContains applies the Contains predicate on the "backchannel_logout_uri" field.
+func BackchannelLogoutURIContains(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldContains(FieldBackchannelLogoutURI, v))
+}
+
+// BackchannelLogoutURIHasPrefix applies the HasPrefix predicate on the "backchannel_logout_uri" field.
+func BackchannelLogoutURIHasPrefix(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldHasPrefix(FieldBackchannelLogoutURI, v))
+}
+
+// BackchannelLogoutURIHasSuffix applies the HasSuffix predicate on the "backchannel_logout_uri" field.
+func BackchannelLogoutURIHasSuffix(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldHasSuffix(FieldBackchannelLogoutURI, v))
+}
+
+// BackchannelLogoutURIIsNil applies the IsNil predicate on the "backchannel_logout_uri" field.
+func BackchannelLogoutURIIsNil() predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldIsNull(FieldBackchannelLogoutURI))
+}
+
+// BackchannelLogoutURINotNil applies the NotNil predicate on the "backchannel_logout_uri" field.
+func BackchannelLogoutURINotNil() predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldNotNull(FieldBackchannelLogoutURI))
+}
+
+// BackchannelLogoutURIEqualFold applies the EqualFold predicate on the "backchannel_logout_uri" field.
+func BackchannelLogoutURIEqualFold(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldEqualFold(FieldBackchannelLogoutURI, v))
+}
+
+// BackchannelLogoutURIContainsFold applies the ContainsFold predicate on the "backchannel_logout_uri" field.
+func BackchannelLogoutURIContainsFold(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldContainsFold(FieldBackchannelLogoutURI, v))
+}
+
+// RefreshTokenLifetimeEQ applies the EQ predicate on the "refresh_token_lifetime" field.
+func RefreshTokenLifetimeEQ(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldEQ(FieldRefreshTokenLifetime, v))
+}
+
+// RefreshTokenLifetimeNEQ applies the NEQ predicate on the "refresh_token_lifetime" field.
+func RefreshTokenLifetimeNEQ(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldNEQ(FieldRefreshTokenLifetime, v))
+}
+
+// RefreshTokenLifetimeIn applies the In predicate on the "refresh_token_lifetime" field.
+func RefreshTokenLifetimeIn(vs ...string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldIn(FieldRefreshTokenLifetime, vs...))
+}
+
+// RefreshTokenLifetimeNotIn applies the NotIn predicate on the "refresh_token_lifetime" field.
+func RefreshTokenLifetimeNotIn(vs ...string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldNotIn(FieldRefreshTokenLifetime, vs...))
+}
+
+// RefreshTokenLifetimeGT applies the GT predicate on the "refresh_token_lifetime" field.
+func RefreshTokenLifetimeGT(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldGT(FieldRefreshTokenLifetime, v))
+}
+
+// RefreshTokenLifetimeGTE applies the GTE predicate on the "refresh_token_lifetime" field.
+func RefreshTokenLifetimeGTE(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldGTE(FieldRefreshTokenLifetime, v))
+}
+
+// RefreshTokenLifetimeLT applies the LT predicate on the "refresh_token_lifetime" field.
+func RefreshTokenLifetimeLT(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldLT(FieldRefreshTokenLifetime, v))
+}
+
+// RefreshTokenLifetimeLTE applies the LTE predicate on the "refresh_token_lifetime" field.
+func RefreshTokenLifetimeLTE(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldLTE(FieldRefreshTokenLifetime, v))
+}
+
+// RefreshTokenLifetimeContains applies the Contains predicate on the "refresh_token_lifetime" field.
+func RefreshTokenLifetimeContains(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldContains(FieldRefreshTokenLifetime, v))
+}
+
+// RefreshTokenLifetimeHasPrefix applies the HasPrefix predicate on the "refresh_token_lifetime" field.
+func RefreshTokenLifetimeHasPrefix(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldHasPrefix(FieldRefreshTokenLifetime, v))
+}
+
+// RefreshTokenLifetimeHasSuffix applies the HasSuffix predicate on the "refresh_token_lifetime" field.
+func RefreshTokenLifetimeHasSuffix(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldHasSuffix(FieldRefreshTokenLifetime, v))
+}
+
+// RefreshTokenLifetimeIsNil applies the IsNil predicate on the "refresh_token_lifetime" field.
+func RefreshTokenLifetimeIsNil() predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldIsNull(FieldRefreshTokenLifetime))
+}
+
+// RefreshTokenLifetimeNotNil applies the NotNil predicate on the "refresh_token_lifetime" field.
+func RefreshTokenLifetimeNotNil() predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldNotNull(FieldRefreshTokenLifetime))
+}
+
+// RefreshTokenLifetimeEqualFold applies the EqualFold predicate on the "refresh_token_lifetime" field.
+func RefreshTokenLifetimeEqualFold(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldEqualFold(FieldRefreshTokenLifetime, v))
+}
+
+// RefreshTokenLifetimeContainsFold applies the ContainsFold predicate on the "refresh_token_lifetime" field.
+func RefreshTokenLifetimeContainsFold(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldContainsFold(FieldRefreshTokenLifetime, v))
+}
+
+// InitiateLoginURIEQ applies the EQ predicate on the "initiate_login_uri" field.
+func InitiateLoginURIEQ(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldEQ(FieldInitiateLoginURI, v))
+}
+
+// InitiateLoginURINEQ applies the NEQ predicate on the "initiate_login_uri" field.
+func InitiateLoginURINEQ(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldNEQ(FieldInitiateLoginURI, v))
+}
+
+// InitiateLoginURIIn applies the In predicate on the "initiate_login_uri" field.
+func InitiateLoginURIIn(vs ...string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldIn(FieldInitiateLoginURI, vs...))
+}
+
+// InitiateLoginURINotIn applies the NotIn predicate on the "initiate_login_uri" field.
+func InitiateLoginURINotIn(vs ...string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldNotIn(FieldInitiateLoginURI, vs...))
+}
+
+// InitiateLoginURIGT applies the GT predicate on the "initiate_login_uri" field.
+func InitiateLoginURIGT(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldGT(FieldInitiateLoginURI, v))
+}
+
+// InitiateLoginURIGTE applies the GTE predicate on the "initiate_login_uri" field.
+func InitiateLoginURIGTE(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldGTE(FieldInitiateLoginURI, v))
+}
+
+// InitiateLoginURILT applies the LT predicate on the "initiate_login_uri" field.
+func InitiateLoginURILT(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldLT(FieldInitiateLoginURI, v))
+}
+
+// InitiateLoginURILTE applies the LTE predicate on the "initiate_login_uri" field.
+func InitiateLoginURILTE(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldLTE(FieldInitiateLoginURI, v))
+}
+
+// InitiateLoginURIContains applies the Contains predicate on the "initiate_login_uri" field.
+func InitiateLoginURIContains(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldContains(FieldInitiateLoginURI, v))
+}
+
+// InitiateLoginURIHasPrefix applies the HasPrefix predicate on the "initiate_login_uri" field.
+func InitiateLoginURIHasPrefix(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldHasPrefix(FieldInitiateLoginURI, v))
+}
+
+// InitiateLoginURIHasSuffix applies the HasSuffix predicate on the "initiate_login_uri" field.
+func InitiateLoginURIHasSuffix(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldHasSuffix(FieldInitiateLoginURI, v))
+}
+
+// InitiateLoginURIIsNil applies the IsNil predicate on the "initiate_login_uri" field.
+func InitiateLoginURIIsNil() predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldIsNull(FieldInitiateLoginURI))
+}
+
+// InitiateLoginURINotNil applies the NotNil predicate on the "initiate_login_uri" field.
+func InitiateLoginURINotNil() predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldNotNull(FieldInitiateLoginURI))
+}
+
+// InitiateLoginURIEqualFold applies the EqualFold predicate on the "initiate_login_uri" field.
+func InitiateLoginURIEqualFold(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldEqualFold(FieldInitiateLoginURI, v))
+}
+
+// InitiateLoginURIContainsFold applies the ContainsFold predicate on the "initiate_login_uri" field.
+func InitiateLoginURIContainsFold(v string) predicate.OAuth2Client {
+	return predicate.OAuth2Client(sql.FieldContainsFold(FieldInitiateLoginURI, v))
 }
 
 // ClientCredentialsClaimsIsNil applies the IsNil predicate on the "client_credentials_claims" field.
