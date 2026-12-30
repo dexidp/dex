@@ -576,16 +576,28 @@ func (c *googleConnector) getGroups(ctx context.Context, email string, fetchTran
 
 func (c *googleConnector) listGroupEmails(ctx context.Context, userKey string) ([]string, error) {
 	domain := c.extractDomainFromEmail(userKey)
-	adminSrv, _, err := c.findAdminService(domain)
+	adminSrv, adminEmail, err := c.findAdminService(domain)
 	if err != nil {
 		return nil, err
+	}
+
+	// Without an impersonated admin the Directory API cannot infer the
+	// domain from the caller, so it has to be passed explicitly. This also
+	// limits the result to groups of that domain.
+	restrictToDomain := adminEmail == "" && domain != wildcardDomainToAdminEmail
+	if restrictToDomain {
+		c.logger.Debug("no admin to impersonate, listing groups of the member's domain only; groups from other domains are skipped",
+			"member", userKey, "domain", domain)
 	}
 
 	groupEmails := []string{}
 	groupsList := &admin.Groups{}
 	for {
-		groupsList, err = adminSrv.Groups.List().
-			UserKey(userKey).PageToken(groupsList.NextPageToken).Context(ctx).Do()
+		call := adminSrv.Groups.List().UserKey(userKey).PageToken(groupsList.NextPageToken).Context(ctx)
+		if restrictToDomain {
+			call = call.Domain(domain)
+		}
+		groupsList, err = call.Do()
 		if err != nil {
 			return nil, fmt.Errorf("could not list groups: %v", err)
 		}

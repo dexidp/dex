@@ -48,6 +48,7 @@ var (
 		"groups_2@dexidp.com": {{Email: "groups_0@dexidp.com"}},
 		"groups_0@dexidp.com": {},
 	}
+	// callCounterMu guards callCounter and domainParams, groups are looked up concurrently
 	callCounterMu sync.Mutex
 	callCounter   = make(map[string]int)
 	// domain query parameter of the last groups.list call per userKey
@@ -60,7 +61,9 @@ func testSetup() *httptest.Server {
 	mux.HandleFunc("/admin/directory/v1/groups", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Content-Type", "application/json")
 		userKey := r.URL.Query().Get("userKey")
+		callCounterMu.Lock()
 		domainParams[userKey] = r.URL.Query().Get("domain")
+		callCounterMu.Unlock()
 		if groups, ok := testGroups[userKey]; ok {
 			json.NewEncoder(w).Encode(admin.Groups{Groups: groups})
 			callCounterMu.Lock()
@@ -276,7 +279,7 @@ func TestGetGroups_transitiveNoDeadlockAtConcurrentLimitOne(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/admin/directory/v1/groups/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/admin/directory/v1/groups", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Content-Type", "application/json")
 		userKey := r.URL.Query().Get("userKey")
 		if groups, ok := chain[userKey]; ok {
@@ -452,7 +455,7 @@ func TestGetGroupsDomainParam(t *testing.T) {
 			}
 
 			// The mock returns no body for unknown keys, so only the request matters here.
-			_, _ = conn.getGroups(testCase.userKey, true, make(map[string]struct{}))
+			_, _ = conn.getGroups(context.Background(), testCase.userKey, true)
 			assert.Equal(testCase.expectedDomains, domainParams)
 		})
 	}
@@ -1510,7 +1513,7 @@ func TestExternalAccountGetGroups(t *testing.T) {
 			logger:             logger,
 		}
 
-		groups, err := conn.getGroups("user_2@dexidp.com", false, make(map[string]struct{}))
+		groups, err := conn.getGroups(context.Background(), "user_2@dexidp.com", false)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"groups_1@dexidp.com"}, groups)
 		assert.Equal(t, []string{"https://www.googleapis.com/auth/cloud-platform"}, generateAccessTokenScopes)
@@ -1572,7 +1575,7 @@ func TestExternalAccountGetGroups(t *testing.T) {
 			logger:             logger,
 		}
 
-		groups, err := conn.getGroups("user_2@dexidp.com", false, make(map[string]struct{}))
+		groups, err := conn.getGroups(context.Background(), "user_2@dexidp.com", false)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"groups_1@dexidp.com"}, groups)
 		assert.Equal(t, []string{admin.AdminDirectoryGroupReadonlyScope}, generateAccessTokenScopes)
