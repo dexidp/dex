@@ -160,6 +160,7 @@ func (l *refreshTokenLock) setLockAnnotation(ctx context.Context, id string) (bo
 
 	err = l.cli.put(ctx, resourceRefreshToken, r.ObjectMeta.Name, r)
 	if err == nil {
+		l.waitingState = false
 		return false, nil
 	}
 
