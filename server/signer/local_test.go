@@ -360,3 +360,140 @@ func TestLocalSignerNextRotation(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, nextRotation.Equal(got), "got %v, want %v", got, nextRotation)
 }
+
+func TestLocalSignerRotateKeys(t *testing.T) {
+	for _, revoke := range []bool{false, true} {
+		name := "keep old keys"
+		if revoke {
+			name = "revoke old keys"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Now()
+			s := memory.New(slog.New(slog.DiscardHandler))
+			ls := newTestLocalSigner(t, LocalConfig{Algorithm: jose.ES256}, s, func() time.Time { return now })
+			keySet := &KeySet{Signer: ls}
+			payload := []byte(`{"sub":"foo"}`)
+
+			// One token signed with a key that was already rotated on schedule, and
+			// one signed with the current key.
+			require.NoError(t, ls.rotator.rotate(false))
+			firstKey := signingKeyID(t, s)
+			firstToken, err := ls.Sign(ctx, payload)
+			require.NoError(t, err)
+
+			now = now.Add(time.Hour)
+			require.NoError(t, ls.rotator.rotate(false))
+			secondKey := signingKeyID(t, s)
+			secondToken, err := ls.Sign(ctx, payload)
+			require.NoError(t, err)
+
+			now = now.Add(time.Minute)
+			require.NoError(t, ls.RotateKeys(ctx, revoke))
+
+			keys, err := s.GetKeys(ctx)
+			require.NoError(t, err)
+			newKey := keys.SigningKey.KeyID
+			require.NotContains(t, []string{firstKey, secondKey}, newKey)
+			require.Equal(t, newKey, keys.SigningKeyPub.KeyID)
+			require.Equal(t, now.Add(time.Hour), keys.NextRotation)
+
+			// The new key signs right away, although the old one was cached.
+			token, err := ls.Sign(ctx, payload)
+			require.NoError(t, err)
+			jws, err := jose.ParseSigned(token, []jose.SignatureAlgorithm{jose.ES256})
+			require.NoError(t, err)
+			require.Equal(t, newKey, jws.Signatures[0].Header.KeyID)
+			_, err = keySet.VerifySignature(ctx, token)
+			require.NoError(t, err)
+
+			published, err := ls.ValidationKeys(ctx)
+			require.NoError(t, err)
+
+			if revoke {
+				require.Len(t, published, 1)
+				require.Equal(t, newKey, published[0].KeyID)
+				for _, old := range []string{firstToken, secondToken} {
+					_, err = keySet.VerifySignature(ctx, old)
+					require.Error(t, err)
+				}
+				return
+			}
+
+			require.Len(t, published, 3)
+			require.Equal(t, []string{firstKey, secondKey}, verificationKeyIDs(t, s))
+			require.Equal(t, now.Add(time.Hour), keys.VerificationKeys[1].Expiry)
+			for _, old := range []string{firstToken, secondToken} {
+				_, err = keySet.VerifySignature(ctx, old)
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestLocalSignerRotateKeysError(t *testing.T) {
+	ctx := t.Context()
+	s := &countingStorage{Storage: memory.New(slog.New(slog.DiscardHandler))}
+	ls := newTestLocalSigner(t, LocalConfig{Algorithm: jose.ES256}, s, nil)
+	require.NoError(t, ls.rotator.rotate(false))
+	oldKey := signingKeyID(t, s)
+
+	s.failWrites.Store(1)
+	require.ErrorContains(t, ls.RotateKeys(ctx, true), "try again")
+	require.Equal(t, oldKey, signingKeyID(t, s))
+}
+
+// racingStorage runs a function between the read and the update of a rotation,
+// as another instance would.
+type racingStorage struct {
+	storage.Storage
+	beforeUpdate func()
+}
+
+func (s *racingStorage) UpdateKeys(ctx context.Context, updater func(storage.Keys) (storage.Keys, error)) error {
+	s.beforeUpdate()
+	return s.Storage.UpdateKeys(ctx, updater)
+}
+
+func TestLocalSignerRotateKeysRace(t *testing.T) {
+	ctx := t.Context()
+
+	setup := func(t *testing.T) (racing, other *localSigner, s *racingStorage) {
+		now := time.Now()
+		clock := func() time.Time { return now }
+		s = &racingStorage{Storage: memory.New(slog.New(slog.DiscardHandler))}
+		other = newTestLocalSigner(t, LocalConfig{Algorithm: jose.ES256}, s.Storage, clock)
+		racing = newTestLocalSigner(t, LocalConfig{Algorithm: jose.ES256}, s, clock)
+
+		// The next scheduled rotation is due.
+		require.NoError(t, other.rotator.rotate(false))
+		now = now.Add(time.Hour)
+		return racing, other, s
+	}
+
+	t.Run("scheduled rotation during revocation", func(t *testing.T) {
+		racing, other, s := setup(t)
+		var scheduledKey string
+		s.beforeUpdate = func() {
+			require.NoError(t, other.rotator.rotate(false))
+			scheduledKey = signingKeyID(t, s)
+		}
+
+		require.NoError(t, racing.RotateKeys(ctx, true))
+		require.NotEqual(t, scheduledKey, signingKeyID(t, s))
+		require.Empty(t, verificationKeyIDs(t, s))
+	})
+
+	t.Run("revocation during scheduled rotation", func(t *testing.T) {
+		racing, other, s := setup(t)
+		var newKey string
+		s.beforeUpdate = func() {
+			require.NoError(t, other.RotateKeys(ctx, true))
+			newKey = signingKeyID(t, s)
+		}
+
+		require.ErrorIs(t, racing.rotator.rotate(false), errAlreadyRotated)
+		require.Equal(t, newKey, signingKeyID(t, s))
+		require.Empty(t, verificationKeyIDs(t, s))
+	})
+}

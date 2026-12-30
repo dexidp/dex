@@ -48,7 +48,7 @@ func newAPIWithExpiry(t *testing.T, s storage.Storage, logger *slog.Logger, expi
 	}
 
 	serv := grpc.NewServer()
-	api.RegisterDexServer(serv, NewAPI(s, logger, "test", nil, nil, nil, expiry))
+	api.RegisterDexServer(serv, NewAPI(s, logger, "test", nil, nil, nil, expiry, nil))
 	go serv.Serve(l)
 
 	// NewClient will retry automatically if the serv.Serve() goroutine

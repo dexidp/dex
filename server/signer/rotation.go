@@ -150,12 +150,26 @@ func (k keyRotator) rotationReason(keys storage.Keys, tNow time.Time, checkAlgor
 // then takes effect immediately, while instances that share storage but are
 // configured with different algorithms do not keep rotating each other's keys.
 func (k keyRotator) rotate(checkAlgorithm bool) error {
+	return k.rotateIf(func(keys storage.Keys, tNow time.Time) string {
+		return k.rotationReason(keys, tNow, checkAlgorithm)
+	}, false)
+}
+
+// rotateNow replaces the signing key even if its rotation is not due yet. With
+// revokeOldKeys, the old public keys are removed instead of being kept until the
+// tokens they signed expire.
+func (k keyRotator) rotateNow(revokeOldKeys bool) error {
+	return k.rotateIf(func(storage.Keys, time.Time) string { return "requested" }, revokeOldKeys)
+}
+
+// rotateIf replaces the signing key if rotationReason returns a reason for it.
+func (k keyRotator) rotateIf(rotationReason func(keys storage.Keys, tNow time.Time) string, revokeOldKeys bool) error {
 	keys, err := k.GetKeys(context.Background())
 	if err != nil && err != storage.ErrNotFound {
 		return fmt.Errorf("get keys: %v", err)
 	}
 
-	reason := k.rotationReason(keys, k.now(), checkAlgorithm)
+	reason := rotationReason(keys, k.now())
 	if reason == "" {
 		return nil
 	}
@@ -174,7 +188,7 @@ func (k keyRotator) rotate(checkAlgorithm bool) error {
 	var nextRotation time.Time
 	err = k.Storage.UpdateKeys(context.Background(), func(keys storage.Keys) (storage.Keys, error) {
 		tNow := k.now()
-		reason := k.rotationReason(keys, tNow, checkAlgorithm)
+		reason := rotationReason(keys, tNow)
 
 		// if you are running multiple instances of dex, another instance
 		// could have already rotated the keys.
@@ -209,6 +223,9 @@ func (k keyRotator) rotate(checkAlgorithm bool) error {
 				Expiry: tNow.Add(max(keys.IDTokensValidFor, k.strategy.idTokenValidFor)),
 			}
 			keys.VerificationKeys = append(keys.VerificationKeys, verificationKey)
+		}
+		if revokeOldKeys {
+			keys.VerificationKeys = nil
 		}
 
 		nextRotation = k.now().Add(k.strategy.rotationFrequency)

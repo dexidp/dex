@@ -162,6 +162,17 @@ func (l *localSigner) NextRotation(ctx context.Context) (time.Time, error) {
 	return keys.NextRotation, nil
 }
 
+func (l *localSigner) RotateKeys(_ context.Context, revokeOldKeys bool) error {
+	if err := l.rotator.rotateNow(revokeOldKeys); err != nil {
+		// Some storages report a conflict with another instance as "already
+		// rotated", but that rotation did not revoke the old keys.
+		return fmt.Errorf("requested rotation failed, try again: %v", err)
+	}
+	// Drop the cached keys so that the next token is signed with the new one.
+	l.keys.keys.Store(nil)
+	return nil
+}
+
 func (l *localSigner) Algorithm(ctx context.Context) (jose.SignatureAlgorithm, error) {
 	keys, err := l.keys.get(ctx)
 	if err != nil && !errors.Is(err, storage.ErrNotFound) {
