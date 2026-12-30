@@ -31,3 +31,11 @@ type RotationScheduler interface {
 	// configured algorithm changes on restart.
 	NextRotation(ctx context.Context) (time.Time, error)
 }
+
+// Rotator is implemented by signers that can rotate their keys on request.
+type Rotator interface {
+	// RotateKeys replaces the signing key right away. The old public keys are
+	// kept until the tokens they signed expire, unless revokeOldKeys is set: then
+	// they are removed and those tokens stop passing verification.
+	RotateKeys(ctx context.Context, revokeOldKeys bool) error
+}

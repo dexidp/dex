@@ -80,7 +80,7 @@ func TestPurgeRefusesBeforeTouchingAnythingWhenThePasswordIsConfigBacked(t *test
 				CreatedAt: time.Now(), LastActivity: time.Now(),
 			}))
 
-			d := NewAPI(s, logger, "test", nil, nil, nil, nil)
+			d := NewAPI(s, logger, "test", nil, nil, nil, nil, nil)
 			_, err := d.DeleteUserIdentity(ctx, &api.DeleteUserIdentityReq{
 				UserId: userID, ConnectorId: connID,
 			})
@@ -135,7 +135,7 @@ func TestPurgeLeavesTheLocalPasswordOfAnotherConnectorsIdentity(t *testing.T) {
 				CreatedAt: time.Now(), LastLogin: time.Now(),
 			}))
 
-			d := NewAPI(s, logger, "test", nil, nil, nil, nil)
+			d := NewAPI(s, logger, "test", nil, nil, nil, nil, nil)
 			_, err := d.DeleteUserIdentity(ctx, &api.DeleteUserIdentityReq{
 				UserId: userID, ConnectorId: connID,
 			})

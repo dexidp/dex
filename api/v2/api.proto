@@ -639,6 +639,21 @@ message RevokeConsentResp {
   bool not_found = 1;
 }
 
+// RotateKeysReq is a request to rotate the signing keys.
+message RotateKeysReq {
+  // Remove all old public keys right away instead of keeping them until the
+  // tokens they signed expire. All tokens signed before stop passing
+  // verification. Use when a signing key has leaked.
+  //
+  // Clients may cache the old public keys for up to 10 minutes. Other dex
+  // instances may sign with the old key for about 30 seconds, and those tokens
+  // do not pass verification either.
+  bool revoke_old_keys = 1;
+}
+
+// RotateKeysResp returns the response from rotating the signing keys.
+message RotateKeysResp {}
+
 // Dex represents the dex gRPC service.
 service Dex {
   // GetClient gets a client.
@@ -712,4 +727,6 @@ service Dex {
   rpc DeleteMFASecret(DeleteMFASecretReq) returns (DeleteMFASecretResp) {};
   // RevokeConsent revokes consent for a specific client.
   rpc RevokeConsent(RevokeConsentReq) returns (RevokeConsentResp) {};
+  // RotateKeys replaces the signing key with a new one. It is supported only by the local signer.
+  rpc RotateKeys(RotateKeysReq) returns (RotateKeysResp) {};
 }

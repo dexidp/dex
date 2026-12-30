@@ -37,7 +37,7 @@ func TestConnectorCacheInvalidation(t *testing.T) {
 
 	// This test exercises connector-cache invalidation, not discovery, so no
 	// discovery handler is wired (GetDiscovery guards against nil).
-	apiServer := NewAPI(s, logger, "test", conns, nil, nil, nil)
+	apiServer := NewAPI(s, logger, "test", conns, nil, nil, nil, nil)
 	ctx := context.Background()
 
 	connID := "mock-conn"
@@ -157,7 +157,7 @@ func TestConnectorAPIUpdateAndDeleteCloseCachedLifecycle(t *testing.T) {
 		conns := connectors.NewCache(ctx, s, func(storage.Connector) (connector.Connector, error) {
 			return nil, errors.New("unexpected resolve")
 		})
-		apiServer := NewAPI(s, logger, "test", conns, nil, nil, nil)
+		apiServer := NewAPI(s, logger, "test", conns, nil, nil, nil, nil)
 		if err := s.CreateConnector(ctx, storage.Connector{
 			ID: connID, Type: "mock", Name: "Mock", ResourceVersion: "1",
 		}); err != nil {

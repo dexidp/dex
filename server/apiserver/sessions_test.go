@@ -86,7 +86,7 @@ func TestTerminateSessionNotifiesRelyingParties(t *testing.T) {
 			// writing to its output at that point panics.
 			d := NewAPI(s, logger, "test", nil, nil, &backchannel.Notifier{
 				Storage: s, Signer: sign, IssuerURL: issuerURL(t), Logger: slog.New(slog.DiscardHandler),
-			}, nil)
+			}, nil, nil)
 
 			require.NoError(t, tc.call(ctx, d))
 

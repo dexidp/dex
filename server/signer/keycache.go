@@ -25,7 +25,7 @@ import (
 // schedule by another instance (for example, after a change of the signing
 // algorithm) are used for signing within one rotation check. Until then this
 // instance keeps signing with the previous key, which the rotation keeps as a
-// verification key.
+// verification key unless it was requested to revoke the old keys.
 //
 // Before keys are used for signing, their recorded ID token lifetime is raised
 // to idTokenValidFor, see recordLifetime.
