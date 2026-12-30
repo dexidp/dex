@@ -2,6 +2,7 @@ package authflow
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"time"
 
@@ -47,6 +48,28 @@ func (h *Handler) trySessionLoginWithSession(ctx context.Context, r *http.Reques
 		return false
 	}
 
+	// Check max_age against THIS session's authentication time (direct client or
+	// SSO sharing source) before mutating AuthSession storage. Otherwise an SSO
+	// login rejected by max_age or missing AuthenticatedAt would persist a client
+	// state and extend session IdleExpiry.
+	//
+	// Do not fall back to the global per-identity ui.LastLogin: a fresh login on
+	// another browser/device would otherwise satisfy max_age for a stale session.
+	cs := sourceState
+	if directLogin {
+		cs = session.ClientStates[authReq.ClientID]
+	}
+	if cs == nil || cs.AuthenticatedAt.IsZero() {
+		return false
+	}
+	authenticatedAt := cs.AuthenticatedAt
+	if authReq.MaxAge >= 0 {
+		const maxDurationSeconds = math.MaxInt64 / int64(time.Second)
+		if int64(authReq.MaxAge) <= maxDurationSeconds && now.Sub(authenticatedAt) > time.Duration(authReq.MaxAge)*time.Second {
+			return false
+		}
+	}
+
 	if !directLogin {
 		// Create a new client state for the target client via SSO. It carries the
 		// source's authentication time: the user did not authenticate again here.
@@ -56,7 +79,7 @@ func (h *Handler) trySessionLoginWithSession(ctx context.Context, r *http.Reques
 				old.ClientStates = make(map[string]*storage.ClientAuthState)
 			}
 			newState = &storage.ClientAuthState{
-				AuthenticatedAt: sourceState.AuthenticatedAt,
+				AuthenticatedAt: authenticatedAt,
 				LastActivity:    now,
 				ViaSSO:          true,
 			}
@@ -78,25 +101,6 @@ func (h *Handler) trySessionLoginWithSession(ctx context.Context, r *http.Reques
 
 		h.Logger.DebugContext(ctx, "session: SSO login from sharing client",
 			"user_id", session.UserID, "connector_id", session.ConnectorID, "client_id", authReq.ClientID)
-	}
-
-	// Check max_age against THIS session's authentication time for this client,
-	// not the global per-identity LastLogin. ui.LastLogin is a single global row
-	// rewritten to now() by EVERY interactive login from ANY browser/device, so a
-	// fresh login on a second device would otherwise satisfy an RP's max_age
-	// re-authentication demand for a stale session on the first.
-	//
-	// Prefer ClientAuthState.AuthenticatedAt (direct login or SSO-carried above).
-	// If it is missing, force re-authentication rather than falling back to LastLogin.
-	cs := session.ClientStates[authReq.ClientID]
-	if cs == nil || cs.AuthenticatedAt.IsZero() {
-		return false
-	}
-	authenticatedAt := cs.AuthenticatedAt
-	if authReq.MaxAge >= 0 {
-		if now.Sub(authenticatedAt) > time.Duration(authReq.MaxAge)*time.Second {
-			return false
-		}
 	}
 
 	if directLogin {
