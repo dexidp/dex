@@ -768,3 +768,57 @@ func TestGetUserAndGroupsErrorHandling(t *testing.T) {
 		}
 	})
 }
+
+func TestGetAdminTokenChecksStatusAndHeader(t *testing.T) {
+	tests := []struct {
+		name      string
+		status    int
+		headerVal string
+		wantErr   bool
+	}{
+		{name: "unauthorized", status: http.StatusUnauthorized, headerVal: "stale-tok", wantErr: true},
+		{name: "server_error", status: http.StatusInternalServerError, wantErr: true},
+		{name: "missing_header", status: http.StatusCreated, wantErr: true},
+		{name: "created_with_token", status: http.StatusCreated, headerVal: "admin-tok", wantErr: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.headerVal != "" {
+					w.Header().Set("X-Subject-Token", tc.headerVal)
+				}
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+
+			c := conn{client: srv.Client(), Host: srv.URL, Domain: domainKeystone{ID: testDomainID}}
+			got, err := c.getAdminToken(t.Context())
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("getAdminToken() err = %v, wantErr = %t", err, tc.wantErr)
+			}
+			if !tc.wantErr && got != tc.headerVal {
+				t.Fatalf("getAdminToken() = %q, want %q", got, tc.headerVal)
+			}
+		})
+	}
+
+	t.Run("refresh_stops_on_admin_token_error", func(t *testing.T) {
+		var userCalls int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/v3/users/") {
+				userCalls++
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		defer srv.Close()
+
+		c := conn{client: srv.Client(), Host: srv.URL, Domain: domainKeystone{ID: testDomainID}}
+		_, err := c.Refresh(t.Context(), connector.Scopes{}, connector.Identity{UserID: "u1"})
+		if err == nil {
+			t.Fatal("expected Refresh to fail when admin token request returns 503")
+		}
+		if userCalls != 0 {
+			t.Fatalf("expected Refresh not to call /v3/users when admin token fails, got %d calls", userCalls)
+		}
+	})
+}

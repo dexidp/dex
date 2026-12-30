@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -261,7 +262,13 @@ func (p *conn) getAdminToken(ctx context.Context) (string, error) {
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode != http.StatusCreated {
+		return "", fmt.Errorf("keystone: unexpected HTTP status %d fetching admin token", resp.StatusCode)
+	}
 	token := resp.Header.Get("X-Subject-Token")
+	if token == "" {
+		return "", errors.New("keystone: missing X-Subject-Token header in admin token response")
+	}
 	return token, nil
 }
 
