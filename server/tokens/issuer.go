@@ -113,6 +113,9 @@ func (i *Issuer) SignIDToken(ctx context.Context, auth Authorization, accessToke
 func (i *Issuer) signToken(ctx context.Context, auth Authorization, accessToken, code, typ string) (string, time.Time, error) {
 	issuedAt := i.now()
 	expiry := issuedAt.Add(i.expiryPolicy.IDTokensValidFor(auth.ConnectorID))
+	if !auth.ExpiresAt.IsZero() && auth.ExpiresAt.Before(expiry) {
+		expiry = auth.ExpiresAt
+	}
 
 	subjectString, err := GenSubject(auth.Claims.UserID, auth.ConnectorID)
 	if err != nil {
@@ -134,6 +137,8 @@ func (i *Issuer) signToken(ctx context.Context, auth Authorization, accessToken,
 	}
 
 	tok.SessionID = auth.SessionID
+	tok.Act = auth.Act
+	tok.Scope = auth.ScopeClaim
 
 	signingAlg, err := i.signer.Algorithm(ctx)
 	if err != nil {
@@ -190,7 +195,10 @@ func (i *Issuer) signToken(ctx context.Context, auth Authorization, accessToken,
 		}
 	}
 
-	tok.Audience = GetAudience(clientID, auth.Scopes)
+	tok.Audience = withAudiences(clientID, auth.Audience, GetAudience(clientID, auth.Scopes))
+	if auth.Act != nil {
+		tok.ClientID = clientID
+	}
 	if len(tok.Audience) > 1 {
 		tok.AuthorizingParty = clientID
 	}
@@ -205,6 +213,27 @@ func (i *Issuer) signToken(ctx context.Context, auth Authorization, accessToken,
 		return "", expiry, fmt.Errorf("failed to sign payload: %v", err)
 	}
 	return token, expiry, nil
+}
+
+// withAudiences puts the extra audiences an exchange named in front of aud,
+// leaving out the client's own ID and duplicates, so the client stays last as
+// GetAudience places it.
+func withAudiences(clientID string, extra []string, aud Audience) Audience {
+	if len(extra) == 0 {
+		return aud
+	}
+	var out Audience
+	for _, a := range extra {
+		if a != clientID && !out.contains(a) {
+			out = append(out, a)
+		}
+	}
+	for _, a := range aud {
+		if !out.contains(a) {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // crossClientTrusted reports whether peerID's client trusts clientID as a peer.
