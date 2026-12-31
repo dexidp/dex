@@ -316,6 +316,42 @@ func TestHandleTokenExchangeDelegationBoundedBySubject(t *testing.T) {
 	require.Empty(t, res.Scope)
 }
 
+// A delegated exchange refuses a subject token whose scope claim is present but
+// is not a string. A string scope still bounds the issued token.
+func TestHandleTokenExchangeDelegationSubjectScopeNotString(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name    string
+		scope   any
+		refused bool
+	}{
+		{"string", "openid tools:read", false},
+		{"array", []any{"openid", "tools:read"}, true},
+		{"empty array", []any{}, true},
+		{"null", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			httpServer, s, subjectConn, actorConn := delegationServer(t, now, nil)
+			defer httpServer.Close()
+			subjectConn.Claims = map[string]any{"iss": "https://people.example.test", "sub": "person-1", "aud": "gateway", "exp": float64(now.Add(30 * time.Minute).Unix()), "scope": tc.scope}
+			actorConn.Claims = map[string]any{"iss": delegationActorIssuer, "sub": delegationActorSubject, "aud": "gateway", "exp": float64(now.Add(10 * time.Minute).Unix())}
+
+			vals := exchangeValues("gateway", "mock", "subject", oauth2.TokenTypeID, true)
+			vals.Set("scope", "openid tools:read tools:write")
+			rr := postToken(t, s, httpServer, vals)
+			if tc.refused {
+				require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+				require.Contains(t, rr.Body.String(), "Invalid subject_token.")
+				return
+			}
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+			var res tokens.Response
+			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &res))
+			require.ElementsMatch(t, []string{"openid", "tools:read"}, strings.Fields(res.Scope))
+		})
+	}
+}
+
 func TestHandleTokenExchangeDelegationIntrospection(t *testing.T) {
 	httpServer, s, subjectConn, actorConn := delegationServer(t, time.Now(), nil)
 	defer httpServer.Close()
