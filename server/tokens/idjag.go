@@ -32,15 +32,21 @@ type IDJAGClaims struct {
 
 	EmailVerified bool     `json:"email_verified,omitempty"`
 	Groups        []string `json:"groups,omitempty"`
+
+	Act *ActorClaims `json:"act,omitempty"`
 }
 
-// SignIDJAG fills in iss, jti, iat and exp and signs the claims as an ID-JAG.
+// SignIDJAG fills in iss, jti, iat and exp and signs the claims as an ID-JAG. An
+// Expiry already set caps the lifetime validFor gives.
 func (i *Issuer) SignIDJAG(ctx context.Context, claims IDJAGClaims, validFor time.Duration) (string, IDJAGClaims, error) {
 	issuedAt := i.now()
 	claims.Issuer = i.issuerURL.String()
 	claims.JWTID = uuid.New().String()
 	claims.IssuedAt = issuedAt.Unix()
-	claims.Expiry = issuedAt.Add(validFor).Unix()
+	expiry := issuedAt.Add(validFor).Unix()
+	if claims.Expiry == 0 || expiry < claims.Expiry {
+		claims.Expiry = expiry
+	}
 
 	payload, err := json.Marshal(claims)
 	if err != nil {

@@ -80,7 +80,7 @@ func (g *tokenExchange) ScopePolicy() ScopePolicy {
 // subject token is one this server issued, which names the connector the user
 // logged in through.
 func (g *tokenExchange) ConnectorID(ctx context.Context, req *Request, client storage.Client) (string, *oauth2.Error) {
-	if req.ConnectorID == "" && g.idJAG != nil && req.RequestedTokenType == oauth2.TokenTypeIDJAG {
+	if req.ConnectorID == "" && req.ActorToken == "" && g.idJAG != nil && req.RequestedTokenType == oauth2.TokenTypeIDJAG {
 		return g.idJAG.subjectConnectorID(ctx, req, client), nil
 	}
 	return req.ConnectorID, nil
@@ -91,7 +91,7 @@ func (g *tokenExchange) Authorize(ctx context.Context, req *Request, client stor
 		return nil, invalidRequest("actor_token and actor_token_type must be sent together")
 	}
 	if g.idJAG != nil && req.RequestedTokenType == oauth2.TokenTypeIDJAG {
-		return g.idJAG.Authorize(ctx, req, client, g.checkLock)
+		return g.authorizeIDJAG(ctx, req, client)
 	}
 
 	switch requestedTokenType(req) {
@@ -215,18 +215,18 @@ func (g *tokenExchange) verifySubject(ctx context.Context, req *Request, client 
 		if !delegating {
 			return nil, invalidRequest("an actor_token is required without a connector_id")
 		}
-		return g.selfSubject(ctx, req, client)
+		return g.selfSubject(ctx, req, client, g.issuer.VerifyIssuedToken)
 	}
 	return g.connectorSubject(ctx, req, client, conn, delegating)
 }
 
-// selfSubject verifies a subject token Dex issued itself, using its own keys and
-// the session check of the client it was issued to. The identity is rebuilt from
-// the token so the issued sub is the same; the token's aud must name the
-// requesting client, and the connector encoded in its sub must be one the
-// requesting client may use for token exchange.
-func (g *tokenExchange) selfSubject(ctx context.Context, req *Request, client storage.Client) (*subject, *oauth2.Error) {
-	verified, err := g.issuer.VerifyIssuedToken(ctx, req.SubjectToken)
+// selfSubject verifies a subject token Dex issued itself with verify, which uses
+// Dex's own keys and the session check of the client it was issued to. The
+// identity is rebuilt from the token so the issued sub is the same; the token's
+// aud must name the requesting client, and the connector encoded in its sub must
+// be one the requesting client may use for token exchange.
+func (g *tokenExchange) selfSubject(ctx context.Context, req *Request, client storage.Client, verify func(context.Context, string) (*tokens.VerifiedToken, error)) (*subject, *oauth2.Error) {
+	verified, err := verify(ctx, req.SubjectToken)
 	switch {
 	case errors.Is(err, tokens.ErrSessionEnded):
 		return nil, invalidRequest("subject token session has ended")

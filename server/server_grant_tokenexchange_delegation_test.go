@@ -680,9 +680,19 @@ func TestHandleTokenExchangeDelegationLockedAccountDenied(t *testing.T) {
 		{"Dex-issued subject", func(t *testing.T, s *Server) url.Values {
 			return exchangeValues("gateway", "", delegationSubjectToken(t, s, userID, "mock"), oauth2.TokenTypeID, true)
 		}},
+		{"ID-JAG", func(t *testing.T, s *Server) url.Values {
+			vals := exchangeValues("gateway", "", delegationSubjectToken(t, s, userID, "mock"), oauth2.TokenTypeID, true)
+			vals.Set("requested_token_type", oauth2.TokenTypeIDJAG)
+			vals.Set("audience", idJAGAudience)
+			vals.Del("scope")
+			return vals
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			httpServer, s, subjectConn, actorConn := delegationServer(t, time.Now(), func(c *Config) { c.SessionConfig = testSessionConfig() })
+			httpServer, s, subjectConn, actorConn := delegationServer(t, time.Now(), func(c *Config) {
+				c.SessionConfig = testSessionConfig()
+				c.IDJAG = &grants.IDJAGConfig{Policies: map[string]grants.IDJAGPolicy{"gateway": {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}}}}
+			})
 			defer httpServer.Close()
 			subjectConn.Claims = gatewayClaims("person-1")
 			actorConn.Claims = gatewayClaims(delegationActorSubject)
@@ -724,9 +734,30 @@ func TestHandleTokenExchangeDelegationSubjectWithoutConnector(t *testing.T) {
 	require.Contains(t, rr.Body.String(), "Invalid subject_token.")
 }
 
-// An ID-JAG names no actor yet, so a request that involves one is refused
-// rather than answered without it.
-func TestTokenExchangeIDJAGRefusesActor(t *testing.T) {
+// A subject that already names an actor keeps it nested under the new one, and
+// its scope bounds the issued scope (RFC 8693 §4.1).
+func TestHandleTokenExchangeDelegatedConnectorSubject(t *testing.T) {
+	httpServer, s, subjectConn, actorConn := delegationServer(t, time.Now(), nil)
+	defer httpServer.Close()
+	subjectConn.Claims = gatewayClaims("person-1")
+	subjectConn.Claims["act"] = map[string]any{"iss": "https://earlier.example.test", "sub": "earlier"}
+	subjectConn.Claims["scope"] = "openid tools:read"
+	actorConn.Claims = gatewayClaims(delegationActorSubject)
+
+	vals := exchangeValues("gateway", "mock", "subject", oauth2.TokenTypeID, true)
+	vals.Set("scope", "openid tools:read tools:write")
+	claims := jwtPayload(t, exchangedToken(t, s, httpServer, vals))
+	require.Equal(t, map[string]any{
+		"iss": delegationActorIssuer,
+		"sub": delegationActorSubject,
+		"act": map[string]any{"iss": "https://earlier.example.test", "sub": "earlier"},
+	}, claims["act"])
+	require.Equal(t, "openid tools:read", claims["scope"])
+}
+
+// An ID-JAG request for a delegated subject needs an actor token, so the actor
+// the subject names is not dropped.
+func TestTokenExchangeIDJAGKeepsActor(t *testing.T) {
 	httpServer, s, subjectConn, actorConn := delegationServer(t, time.Now(), func(c *Config) {
 		c.IDJAG = &grants.IDJAGConfig{Policies: map[string]grants.IDJAGPolicy{"gateway": {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}}}}
 	})
@@ -751,31 +782,9 @@ func TestTokenExchangeIDJAGRefusesActor(t *testing.T) {
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 
 	rr = postToken(t, s, httpServer, idJAGValues(own, true))
-	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
-	require.Contains(t, rr.Body.String(), "actor_token is not supported for an ID-JAG")
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 
 	rr = postToken(t, s, httpServer, idJAGValues(exchangedToken(t, s, httpServer, delegated), false))
 	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
 	require.Contains(t, rr.Body.String(), "delegated subject tokens require an actor_token")
-}
-
-// A subject that already names an actor keeps it nested under the new one, and
-// its scope bounds the issued scope (RFC 8693 §4.1).
-func TestHandleTokenExchangeDelegatedConnectorSubject(t *testing.T) {
-	httpServer, s, subjectConn, actorConn := delegationServer(t, time.Now(), nil)
-	defer httpServer.Close()
-	subjectConn.Claims = gatewayClaims("person-1")
-	subjectConn.Claims["act"] = map[string]any{"iss": "https://earlier.example.test", "sub": "earlier"}
-	subjectConn.Claims["scope"] = "openid tools:read"
-	actorConn.Claims = gatewayClaims(delegationActorSubject)
-
-	vals := exchangeValues("gateway", "mock", "subject", oauth2.TokenTypeID, true)
-	vals.Set("scope", "openid tools:read tools:write")
-	claims := jwtPayload(t, exchangedToken(t, s, httpServer, vals))
-	require.Equal(t, map[string]any{
-		"iss": delegationActorIssuer,
-		"sub": delegationActorSubject,
-		"act": map[string]any{"iss": "https://earlier.example.test", "sub": "earlier"},
-	}, claims["act"])
-	require.Equal(t, "openid tools:read", claims["scope"])
 }

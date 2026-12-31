@@ -292,7 +292,18 @@ type VerifiedToken struct {
 // (RFC 7662 §4 reports such a token inactive). It returns ErrInvalidToken or
 // ErrSessionEnded for those refusals. Any other error is a server error.
 func (i *Issuer) VerifyIssuedToken(ctx context.Context, raw string) (*VerifiedToken, error) {
-	verifier := oidc.NewVerifier(i.issuerURL.String(), &signer.KeySet{Signer: i.signer, AcceptAccessTokens: true}, &oidc.Config{
+	return i.verifyIssued(ctx, raw, true)
+}
+
+// VerifyIdentityAssertion is VerifyIssuedToken for an ID token only: a typed
+// access token is refused, as an identity assertion must be a token issued for
+// that purpose (draft-ietf-oauth-identity-assertion-authz-grant §4.3.3).
+func (i *Issuer) VerifyIdentityAssertion(ctx context.Context, raw string) (*VerifiedToken, error) {
+	return i.verifyIssued(ctx, raw, false)
+}
+
+func (i *Issuer) verifyIssued(ctx context.Context, raw string, acceptAccessTokens bool) (*VerifiedToken, error) {
+	verifier := oidc.NewVerifier(i.issuerURL.String(), &signer.KeySet{Signer: i.signer, AcceptAccessTokens: acceptAccessTokens}, &oidc.Config{
 		SkipClientIDCheck:    true,
 		Now:                  i.now,
 		SupportedSigningAlgs: signer.SupportedSigningAlgs(),
