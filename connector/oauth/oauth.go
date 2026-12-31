@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"golang.org/x/oauth2"
@@ -182,9 +183,13 @@ func (c *oauthConnector) HandleCallback(s connector.Scopes, _ []byte, r *http.Re
 		return identity, fmt.Errorf("OAuth Connector: not found %v claim", c.userIDKey)
 	}
 
-	switch userID.(type) {
-	case float64, int64, string:
-		identity.UserID = fmt.Sprintf("%v", userID)
+	switch userID := userID.(type) {
+	case float64:
+		identity.UserID = strconv.FormatFloat(userID, 'f', -1, 64)
+	case int64:
+		identity.UserID = strconv.FormatInt(userID, 10)
+	case string:
+		identity.UserID = userID
 	default:
 		return identity, fmt.Errorf("OAuth Connector: %v claim should be string or number, got %T", c.userIDKey, userID)
 	}
