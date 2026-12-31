@@ -57,6 +57,29 @@ func TestOpen(t *testing.T) {
 	expectEquals(t, oc.oauth2Config.Endpoint.TokenURL, fmt.Sprintf("%s/oauth/token", s.URL))
 }
 
+func TestOpenFailsOnDiscoveryErrorStatus(t *testing.T) {
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"kind":"Status","status":"Failure","reason":"Forbidden","code":403}`)
+	}))
+	defer s.Close()
+
+	c := Config{
+		Issuer:       s.URL,
+		ClientID:     "testClientId",
+		ClientSecret: "testClientSecret",
+		RedirectURI:  "https://localhost/callback",
+		InsecureCA:   true,
+	}
+
+	_, err := c.Open("id", slog.New(slog.DiscardHandler))
+	if err == nil {
+		t.Fatal("expected Open to fail when discovery returns 403")
+	}
+	expectEquals(t, strings.Contains(err.Error(), "403 Forbidden"), true)
+}
+
 func TestGetUser(t *testing.T) {
 	s := newTestServer(map[string]interface{}{
 		"/apis/user.openshift.io/v1/users/~": user{
