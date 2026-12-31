@@ -20,38 +20,47 @@ import (
 
 const testIssuer = "https://test.tech/non-root-path"
 
-func testHandler(t *testing.T) *Handler {
-	t.Helper()
-	sig, err := signer.NewMockSigner(nil)
-	require.NoError(t, err)
-	return &Handler{Issuer: testIssuer, Signer: sig, Logger: slog.New(slog.DiscardHandler)}
-}
+// endedSessions reports sessions as enabled and every one of them as ended.
+type endedSessions struct{}
 
-// testIssuerFor returns a token issuer that signs with the handler's signer
-// and uses now as its clock.
-func testIssuerFor(t *testing.T, h *Handler, now func() time.Time) *tokens.Issuer {
+func (endedSessions) Enabled() bool { return true }
+
+func (endedSessions) Alive(context.Context, string) bool { return false }
+
+func testTokenIssuer(t *testing.T, s storage.Storage, sig signer.Signer, now func() time.Time) *tokens.Issuer {
 	t.Helper()
 	issURL, err := url.Parse(testIssuer)
 	require.NoError(t, err)
-	return tokens.NewIssuer(memory.New(h.Logger), h.Signer, *issURL, tokens.NewExpiryPolicy(time.Hour, nil, h.Logger), now, h.Logger)
+	logger := slog.New(slog.DiscardHandler)
+	issuer := tokens.NewIssuer(s, sig, *issURL, tokens.NewExpiryPolicy(time.Hour, nil, logger), now, logger)
+	issuer.Sessions = endedSessions{}
+	return issuer
 }
 
-func signAccessToken(t *testing.T, issuer *tokens.Issuer) string {
+func signAccessToken(t *testing.T, issuer *tokens.Issuer, clientID, sessionID string) string {
 	t.Helper()
 	token, _, err := issuer.SignAccessToken(context.Background(), tokens.Authorization{
-		Client:      storage.Client{ID: "test"},
+		Client:      storage.Client{ID: clientID},
 		Claims:      storage.Claims{UserID: "1", Username: "jane", Email: "jane@example.com"},
 		Scopes:      []string{"openid", "email"},
 		ConnectorID: "test",
+		SessionID:   sessionID,
 	})
 	require.NoError(t, err)
 	return token
 }
 
 func TestUserInfo(t *testing.T) {
-	h := testHandler(t)
-	issuer := testIssuerFor(t, h, time.Now)
-	expiredIssuer := testIssuerFor(t, h, func() time.Time { return time.Now().Add(-2 * time.Hour) })
+	logger := slog.New(slog.DiscardHandler)
+	sig, err := signer.NewMockSigner(nil)
+	require.NoError(t, err)
+	store := memory.New(logger)
+	require.NoError(t, store.CreateClient(t.Context(), storage.Client{ID: "standalone"}))
+	require.NoError(t, store.CreateClient(t.Context(), storage.Client{ID: "bound", RefreshTokenLifetime: storage.RefreshTokenLifetimeSession}))
+
+	issuer := testTokenIssuer(t, store, sig, time.Now)
+	expiredIssuer := testTokenIssuer(t, store, sig, func() time.Time { return time.Now().Add(-2 * time.Hour) })
+	h := &Handler{TokenIssuer: issuer, Logger: logger}
 
 	tests := []struct {
 		name             string
@@ -62,7 +71,7 @@ func TestUserInfo(t *testing.T) {
 	}{
 		{
 			name:          "valid access token",
-			authorization: "Bearer " + signAccessToken(t, issuer),
+			authorization: "Bearer " + signAccessToken(t, issuer, "standalone", ""),
 			wantStatus:    http.StatusOK,
 		},
 		{
@@ -80,7 +89,26 @@ func TestUserInfo(t *testing.T) {
 		},
 		{
 			name:             "expired token",
-			authorization:    "Bearer " + signAccessToken(t, expiredIssuer),
+			authorization:    "Bearer " + signAccessToken(t, expiredIssuer, "standalone", ""),
+			wantStatus:       http.StatusUnauthorized,
+			wantError:        "invalid_token",
+			wantAuthenticate: `Bearer error="invalid_token"`,
+		},
+		{
+			name:             "ended session of a session-bound client",
+			authorization:    "Bearer " + signAccessToken(t, issuer, "bound", "ended"),
+			wantStatus:       http.StatusUnauthorized,
+			wantError:        "invalid_token",
+			wantAuthenticate: `Bearer error="invalid_token"`,
+		},
+		{
+			name:          "ended session of a standalone client",
+			authorization: "Bearer " + signAccessToken(t, issuer, "standalone", "ended"),
+			wantStatus:    http.StatusOK,
+		},
+		{
+			name:             "deleted client",
+			authorization:    "Bearer " + signAccessToken(t, issuer, "deleted", ""),
 			wantStatus:       http.StatusUnauthorized,
 			wantError:        "invalid_token",
 			wantAuthenticate: `Bearer error="invalid_token"`,

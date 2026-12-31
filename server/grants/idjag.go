@@ -2,6 +2,7 @@ package grants
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -14,7 +15,6 @@ import (
 
 	"github.com/dexidp/dex/server/internal"
 	"github.com/dexidp/dex/server/oauth2"
-	"github.com/dexidp/dex/server/session"
 	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
 )
@@ -82,23 +82,20 @@ const (
 	idJAGNoScopeAllowed     = "no_scope_allowed"
 )
 
-const idJAGInvalidSubjectTokenDescription = "Invalid subject_token."
-
 // idJAG issues ID-JAGs for token-exchange requests with requested_token_type
 // urn:ietf:params:oauth:token-type:id-jag.
 type idJAG struct {
-	config   IDJAGConfig
-	issuer   *tokens.Issuer
-	sessions *session.Manager
-	metrics  *IDJAGMetrics
-	logger   *slog.Logger
+	config  IDJAGConfig
+	issuer  *tokens.Issuer
+	metrics *IDJAGMetrics
+	logger  *slog.Logger
 }
 
-func newIDJAG(config *IDJAGConfig, issuer *tokens.Issuer, sessions *session.Manager, metrics *IDJAGMetrics, logger *slog.Logger) *idJAG {
+func newIDJAG(config *IDJAGConfig, issuer *tokens.Issuer, metrics *IDJAGMetrics, logger *slog.Logger) *idJAG {
 	if config == nil {
 		return nil
 	}
-	g := &idJAG{config: *config, issuer: issuer, sessions: sessions, metrics: metrics, logger: logger}
+	g := &idJAG{config: *config, issuer: issuer, metrics: metrics, logger: logger}
 	if g.config.ValidFor == 0 {
 		g.config.ValidFor = 5 * time.Minute
 	}
@@ -165,6 +162,9 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 	if len(req.Resource) == 1 && !validResource(req.Resource[0]) {
 		return nil, reject("invalid_resource", &oauth2.Error{Type: oauth2.InvalidTarget, Description: "resource must be an absolute URI without a fragment.", Status: http.StatusBadRequest})
 	}
+	if req.ActorToken != "" {
+		return nil, reject("unsupported_actor_token", invalidRequest("actor_token is not supported for an ID-JAG"))
+	}
 	if req.SubjectTokenType != oauth2.TokenTypeID {
 		return nil, reject("invalid_subject_token_type", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Invalid subject_token_type.", Status: http.StatusBadRequest})
 	}
@@ -174,11 +174,11 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 
 	idToken, err := g.verifySubjectToken(ctx, req, client)
 	if err != nil {
-		return nil, reject("invalid_subject_token", &oauth2.Error{Type: oauth2.InvalidRequest, Description: idJAGInvalidSubjectTokenDescription, Status: http.StatusBadRequest}, "err", err)
+		return nil, reject("invalid_subject_token", &oauth2.Error{Type: oauth2.InvalidRequest, Description: invalidSubjectTokenDescription, Status: http.StatusBadRequest}, "err", err)
 	}
 	var subject internal.IDTokenSubject
 	if err := internal.Unmarshal(idToken.Subject, &subject); err != nil || subject.ConnId == "" {
-		return nil, reject("invalid_subject_token", &oauth2.Error{Type: oauth2.InvalidRequest, Description: idJAGInvalidSubjectTokenDescription, Status: http.StatusBadRequest})
+		return nil, reject("invalid_subject_token", &oauth2.Error{Type: oauth2.InvalidRequest, Description: invalidSubjectTokenDescription, Status: http.StatusBadRequest})
 	}
 	if req.ConnectorID != "" && subject.ConnId != req.ConnectorID {
 		return nil, reject("connector_mismatch", &oauth2.Error{Type: oauth2.InvalidRequest, Description: "subject_token was not issued through the requested connector.", Status: http.StatusBadRequest})
@@ -192,15 +192,20 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 		SessionID     string   `json:"sid"`
 		AuthTime      int64    `json:"auth_time"`
 		Groups        []string `json:"groups"`
+
+		Act json.RawMessage `json:"act"`
 	}
 	if err := idToken.Claims(&subjectClaims); err != nil {
 		g.logger.ErrorContext(ctx, "failed to decode subject token claims", "err", err)
 		return nil, &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
 	}
+	if subjectClaims.Act != nil {
+		return nil, reject("delegated_subject", invalidRequest("delegated subject tokens require an actor_token"))
+	}
 	// Same rule as introspection: ending the session revokes the tokens of a
 	// client bound to it.
-	if subjectClaims.SessionID != "" && client.RefreshBoundToSession() && !g.sessions.Alive(ctx, subjectClaims.SessionID) {
-		return nil, reject("session_ended", &oauth2.Error{Type: oauth2.InvalidRequest, Description: idJAGInvalidSubjectTokenDescription, Status: http.StatusBadRequest})
+	if !g.issuer.SessionAlive(ctx, client, subjectClaims.SessionID) {
+		return nil, reject("session_ended", &oauth2.Error{Type: oauth2.InvalidRequest, Description: invalidSubjectTokenDescription, Status: http.StatusBadRequest})
 	}
 
 	if oerr := checkLock(ctx, subject.UserId, subject.ConnId); oerr != nil {
