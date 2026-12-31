@@ -148,7 +148,7 @@ func validateRedirectURI(client storage.Client, redirectURI string) bool {
 // isHostLocal reports whether host, without a port and without the square
 // brackets of an IPv6 literal, is "localhost" or a loopback IP address.
 func isHostLocal(host string) bool {
-	return host == "localhost" || net.ParseIP(host).IsLoopback()
+	return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
 }
 
 func validateConnectorID(connectors []storage.Connector, connectorID string) bool {
