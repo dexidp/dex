@@ -155,8 +155,8 @@ web:
 #     # carries the actor in its "act" claim and may only name, with the audience
 #     # parameter, the audiences listed in allowedAudiences (backends that read
 #     # "act"), and carry only the standard scopes and those listed in
-#     # allowedScopes. An actor connector cannot be used as the client's
-#     # connector_id.
+#     # allowedScopes. Without a connector_id the actor_token is required. An
+#     # actor connector cannot be used as the client's connector_id.
 #     delegation:
 #       - clientID: gateway
 #         actorConnectors: [agent-runtime]

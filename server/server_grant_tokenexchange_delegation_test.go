@@ -11,12 +11,14 @@ import (
 	"testing"
 	"time"
 
+	jose "github.com/go-jose/go-jose/v4"
 	"github.com/stretchr/testify/require"
 
 	"github.com/dexidp/dex/connector"
 	"github.com/dexidp/dex/connector/mock"
 	"github.com/dexidp/dex/server/grants"
 	"github.com/dexidp/dex/server/oauth2"
+	"github.com/dexidp/dex/server/signer"
 	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
 )
@@ -395,8 +397,307 @@ func exchangedToken(t *testing.T, s *Server, httpServer *httptest.Server, vals u
 	return res.AccessToken
 }
 
+// A subject token Dex issued itself is verified with Dex's keys when no
+// connector_id is sent, and the issued token keeps its sub.
+func TestHandleTokenExchangeSelfIssuedSubject(t *testing.T) {
+	now := time.Now()
+	httpServer, s, subjectConn, actorConn := delegationServer(t, now, nil)
+	defer httpServer.Close()
+	subjectConn.Claims = map[string]any{"sub": "person-1", "aud": []any{"gateway", "plain"}}
+	actorConn.Claims = map[string]any{"iss": delegationActorIssuer, "sub": delegationActorSubject, "aud": "gateway"}
+
+	t.Run("without an actor", func(t *testing.T) {
+		own := exchangedToken(t, s, httpServer, exchangeValues("plain", "mock", "subject", oauth2.TokenTypeID, false))
+		rr := postToken(t, s, httpServer, exchangeValues("plain", "", own, oauth2.TokenTypeAccess, false))
+		require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+		require.Contains(t, rr.Body.String(), "an actor_token is required without a connector_id")
+	})
+
+	t.Run("delegation keeps sub", func(t *testing.T) {
+		forGateway := exchangeValues("plain", "mock", "subject", oauth2.TokenTypeID, false)
+		forGateway.Set("scope", "openid audience:server:client_id:gateway")
+		first := exchangedToken(t, s, httpServer, forGateway)
+		second := exchangedToken(t, s, httpServer, exchangeValues("gateway", "", first, oauth2.TokenTypeAccess, true))
+		a, b := jwtPayload(t, first), jwtPayload(t, second)
+		require.Equal(t, a["sub"], b["sub"])
+		require.Equal(t, a["email"], b["email"])
+		require.Equal(t, a["groups"], b["groups"])
+		require.Equal(t, a["name"], b["name"])
+		require.Equal(t, a["exp"], b["exp"], "never outlives the subject token")
+		require.Equal(t, map[string]any{"iss": delegationActorIssuer, "sub": delegationActorSubject}, b["act"])
+	})
+
+	t.Run("issued to another client", func(t *testing.T) {
+		first := exchangedToken(t, s, httpServer, exchangeValues("plain", "mock", "subject", oauth2.TokenTypeID, false))
+		rr := postToken(t, s, httpServer, exchangeValues("gateway", "", first, oauth2.TokenTypeAccess, true))
+		require.Equal(t, http.StatusBadRequest, rr.Code)
+		require.Contains(t, rr.Body.String(), "subject token audience does not include this client")
+	})
+
+	t.Run("delegated token without actor", func(t *testing.T) {
+		forBackend := exchangeValues("gateway", "mock", "subject", oauth2.TokenTypeID, true)
+		forBackend.Set("audience", "backend")
+		first := exchangedToken(t, s, httpServer, forBackend)
+		rr := postToken(t, s, httpServer, exchangeValues("backend", "", first, oauth2.TokenTypeAccess, false))
+		require.Equal(t, http.StatusBadRequest, rr.Code)
+		require.Contains(t, rr.Body.String(), "an actor_token is required without a connector_id")
+	})
+
+	t.Run("not a Dex token", func(t *testing.T) {
+		rr := postToken(t, s, httpServer, exchangeValues("gateway", "", "foobar", oauth2.TokenTypeID, true))
+		require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+		require.Contains(t, rr.Body.String(), "Invalid subject_token.")
+	})
+}
+
+// The connector encoded in a Dex-issued subject token's sub must pass the
+// requesting client's connector policy and must not be one of its own actor
+// connectors.
+func TestHandleTokenExchangeSelfIssuedSubjectConnector(t *testing.T) {
+	httpServer, s, _, actorConn := delegationServer(t, time.Now(), func(c *Config) {
+		require.NoError(t, c.Storage.CreateClient(t.Context(), storage.Client{ID: "restricted", Secret: "secret", AllowedConnectors: []string{"actor"}}))
+		c.TokenExchangeDelegation = append(c.TokenExchangeDelegation,
+			grants.DelegationPolicy{ClientID: "restricted", ActorConnectors: []string{"actor"}},
+			grants.DelegationPolicy{ClientID: "plain", ActorConnectors: []string{"other-actor"}})
+	})
+	defer httpServer.Close()
+	actorConn.Claims = map[string]any{"iss": delegationActorIssuer, "sub": delegationActorSubject, "aud": "plain"}
+	otherActor, ok := s.connectors.Cached("other-actor")
+	require.True(t, ok)
+	otherActor.Connector.(*mock.Callback).Claims = actorConn.Claims
+	sign := func(client, connectorID string) string {
+		token, _, err := s.issuer.SignAccessToken(t.Context(), tokens.Authorization{
+			Client: storage.Client{ID: client}, Claims: storage.Claims{UserID: "person-1"}, ConnectorID: connectorID,
+		})
+		require.NoError(t, err)
+		return token
+	}
+
+	rr := postToken(t, s, httpServer, exchangeValues("restricted", "", sign("restricted", "mock"), oauth2.TokenTypeAccess, true))
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "Connector not allowed for this client.")
+
+	rr = postToken(t, s, httpServer, exchangeValues("gateway", "", sign("gateway", "actor"), oauth2.TokenTypeAccess, true))
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "connector only verifies actor tokens")
+
+	rr = postToken(t, s, httpServer, exchangeValues("plain", "", sign("plain", "actor"), oauth2.TokenTypeAccess, true))
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+}
+
+// A Dex-issued subject token bound to a session is refused once the session
+// ends, and only exchanged by a client that is bound to it as well; the issued
+// token keeps the sid, so introspection follows the session.
+func TestHandleTokenExchangeSelfIssuedSubjectSession(t *testing.T) {
+	httpServer, s, _, actorConn := delegationServer(t, time.Now(), func(c *Config) {
+		c.SessionConfig = testSessionConfig()
+		for _, client := range []storage.Client{
+			{ID: "app", Secret: "secret", RefreshTokenLifetime: storage.RefreshTokenLifetimeSession},
+			{ID: "bound", Secret: "secret", RefreshTokenLifetime: storage.RefreshTokenLifetimeSession, TrustedPeers: []string{"app"}},
+			{ID: "unbound", Secret: "secret", TrustedPeers: []string{"app"}},
+		} {
+			require.NoError(t, c.Storage.CreateClient(t.Context(), client))
+			c.TokenExchangeDelegation = append(c.TokenExchangeDelegation, grants.DelegationPolicy{ClientID: client.ID, ActorConnectors: []string{"actor"}})
+		}
+	})
+	defer httpServer.Close()
+	actorConn.Claims = map[string]any{"iss": delegationActorIssuer, "sub": delegationActorSubject, "aud": []any{"bound", "unbound"}}
+	newTestAuthSession(t, s, "person-1", "mock", "session-1")
+	token, _, err := s.issuer.SignAccessToken(t.Context(), tokens.Authorization{
+		Client:      storage.Client{ID: "app"},
+		Claims:      storage.Claims{UserID: "person-1"},
+		Scopes:      []string{"openid", "audience:server:client_id:bound", "audience:server:client_id:unbound"},
+		ConnectorID: "mock",
+		SessionID:   "session-1",
+	})
+	require.NoError(t, err)
+
+	rr := postToken(t, s, httpServer, exchangeValues("unbound", "", token, oauth2.TokenTypeAccess, true))
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "subject token is bound to a session this client does not end with")
+
+	exchanged := exchangedToken(t, s, httpServer, exchangeValues("bound", "", token, oauth2.TokenTypeAccess, true))
+	require.Equal(t, "session-1", jwtPayload(t, exchanged)["sid"])
+	require.Equal(t, true, introspect(t, s, httpServer, exchanged)["active"])
+
+	require.NoError(t, s.storage.DeleteAuthSession(t.Context(), "session-1"))
+	require.Equal(t, false, introspect(t, s, httpServer, exchanged)["active"], "ending the session deactivates the exchanged token")
+	rr = postToken(t, s, httpServer, exchangeValues("bound", "", token, oauth2.TokenTypeAccess, true))
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "subject token session has ended")
+}
+
+// A Dex-issued subject is verified with whatever algorithm Dex signs with.
+func TestHandleTokenExchangeSelfIssuedSubjectES256(t *testing.T) {
+	httpServer, s, _, actorConn := delegationServer(t, time.Now(), func(c *Config) {
+		localConfig := signer.LocalConfig{KeysRotationPeriod: time.Hour.String(), Algorithm: jose.ES256}
+		sig, err := localConfig.Open(t.Context(), c.Storage, time.Hour, time.Now, c.Logger)
+		require.NoError(t, err)
+		c.Signer = sig
+	})
+	defer httpServer.Close()
+	actorConn.Claims = map[string]any{"iss": delegationActorIssuer, "sub": delegationActorSubject, "aud": "gateway"}
+
+	subjectToken := signSubjectToken(t, s, "gateway", "mock", true)
+	exchanged := exchangedToken(t, s, httpServer, exchangeValues("gateway", "", subjectToken, oauth2.TokenTypeID, true))
+	require.Equal(t, jwtPayload(t, subjectToken)["sub"], jwtPayload(t, exchanged)["sub"])
+}
+
+// Gateway obtains a delegated token for relay, and relay
+// exchanges it with its own actor token. The earlier actor is nested (RFC 8693
+// §4.1), and scope and exp only narrow.
+func TestHandleTokenExchangeDelegationChain(t *testing.T) {
+	now := time.Now()
+	httpServer, s, subjectConn, actorConn := delegationServer(t, now, nil)
+	defer httpServer.Close()
+	subjectConn.Claims = map[string]any{"sub": "person-1", "aud": "gateway"}
+	actorConn.Claims = map[string]any{"iss": delegationActorIssuer, "sub": delegationActorSubject, "aud": "gateway", "exp": float64(now.Add(10 * time.Minute).Unix())}
+
+	forRelay := exchangeValues("gateway", "mock", "subject", oauth2.TokenTypeID, true)
+	forRelay.Set("scope", "openid tools:read tools:write")
+	forRelay.Set("audience", "relay")
+	first := exchangedToken(t, s, httpServer, forRelay)
+	a := jwtPayload(t, first)
+	require.Equal(t, "openid tools:read tools:write", a["scope"])
+	require.Equal(t, []any{"relay", "gateway"}, a["aud"])
+
+	actorConn.Claims = map[string]any{"iss": "https://cluster.example.test", "sub": "system:serviceaccount:apps:relay", "aud": "relay", "exp": float64(now.Add(time.Hour).Unix())}
+	again := exchangeValues("relay", "", first, oauth2.TokenTypeAccess, true)
+	again.Set("scope", "tools:read")
+	rr := postToken(t, s, httpServer, again)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var res tokens.Response
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &res))
+	b := jwtPayload(t, res.AccessToken)
+
+	require.Equal(t, a["sub"], b["sub"])
+	require.Equal(t, "relay", b["client_id"])
+	require.Equal(t, map[string]any{
+		"iss": "https://cluster.example.test",
+		"sub": "system:serviceaccount:apps:relay",
+		"act": map[string]any{"iss": delegationActorIssuer, "sub": delegationActorSubject},
+	}, b["act"])
+	require.Equal(t, "tools:read", b["scope"])
+	require.Equal(t, "tools:read", res.Scope)
+	require.Equal(t, a["exp"], b["exp"], "never outlives the subject token")
+
+	intro := introspect(t, s, httpServer, res.AccessToken)
+	require.Equal(t, b["act"], intro["act"])
+	require.Equal(t, "tools:read", intro["scope"])
+
+	t.Run("a scope the subject does not carry", func(t *testing.T) {
+		v := exchangeValues("relay", "", first, oauth2.TokenTypeAccess, true)
+		v.Set("scope", "tools:read")
+		forOnlyRead := exchangeValues("gateway", "mock", "subject", oauth2.TokenTypeID, true)
+		forOnlyRead.Set("scope", "openid tools:write")
+		forOnlyRead.Set("audience", "relay")
+		actorConn.Claims = map[string]any{"iss": delegationActorIssuer, "sub": delegationActorSubject, "aud": "gateway"}
+		v.Set("subject_token", exchangedToken(t, s, httpServer, forOnlyRead))
+		actorConn.Claims = map[string]any{"iss": "https://cluster.example.test", "sub": "system:serviceaccount:apps:relay", "aud": "relay"}
+		rr := postToken(t, s, httpServer, v)
+		require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+		require.Contains(t, rr.Body.String(), "subject token does not carry the requested scopes")
+	})
+
+	t.Run("a delegated subject without scope grants none", func(t *testing.T) {
+		noScope := exchangeValues("gateway", "mock", "subject", oauth2.TokenTypeID, true)
+		noScope.Del("scope")
+		noScope.Set("audience", "relay")
+		actorConn.Claims = map[string]any{"iss": delegationActorIssuer, "sub": delegationActorSubject, "aud": "gateway"}
+		subjectToken := exchangedToken(t, s, httpServer, noScope)
+		require.NotContains(t, jwtPayload(t, subjectToken), "scope")
+		actorConn.Claims = map[string]any{"iss": "https://cluster.example.test", "sub": "system:serviceaccount:apps:relay", "aud": "relay"}
+		v := exchangeValues("relay", "", subjectToken, oauth2.TokenTypeAccess, true)
+		v.Set("scope", "tools:read")
+		rr := postToken(t, s, httpServer, v)
+		require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+		require.Contains(t, rr.Body.String(), "subject token does not carry the requested scopes")
+	})
+}
+
+// A client that re-exchanges its own delegated token with the same actor token
+// nests one more actor each time, up to four.
+func TestHandleTokenExchangeDelegationChainDepth(t *testing.T) {
+	now := time.Now()
+	httpServer, s, subjectConn, actorConn := delegationServer(t, now, nil)
+	defer httpServer.Close()
+	subjectConn.Claims = map[string]any{"sub": "person-1", "aud": "gateway"}
+	actorConn.Claims = map[string]any{"iss": delegationActorIssuer, "sub": delegationActorSubject, "aud": "gateway", "exp": float64(now.Add(10 * time.Minute).Unix())}
+
+	first := exchangeValues("gateway", "mock", "subject", oauth2.TokenTypeID, true)
+	first.Set("scope", "openid tools:read")
+	token := exchangedToken(t, s, httpServer, first)
+
+	again := exchangeValues("gateway", "", token, oauth2.TokenTypeAccess, true)
+	again.Set("scope", "openid tools:read")
+	var act map[string]any
+	for range 4 {
+		next := map[string]any{"iss": delegationActorIssuer, "sub": delegationActorSubject}
+		if act != nil {
+			next["act"] = act
+			again.Set("subject_token", token)
+			token = exchangedToken(t, s, httpServer, again)
+		}
+		act = next
+		require.Equal(t, act, jwtPayload(t, token)["act"])
+	}
+
+	again.Set("subject_token", token)
+	rr := postToken(t, s, httpServer, again)
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "delegation chain is too deep")
+}
+
+// delegationSubjectToken signs an ID token this server issued to the gateway
+// client for the user userID signed in through connectorID.
+func delegationSubjectToken(t *testing.T, s *Server, userID, connectorID string) string {
+	t.Helper()
+	token, _, err := s.issuer.SignIDToken(t.Context(), tokens.Authorization{
+		Client:      storage.Client{ID: "gateway"},
+		Claims:      storage.Claims{UserID: userID},
+		Scopes:      []string{tokens.ScopeOpenID},
+		ConnectorID: connectorID,
+	}, "", "")
+	require.NoError(t, err)
+	return token
+}
+
 func gatewayClaims(sub string) map[string]any {
 	return map[string]any{"iss": delegationActorIssuer, "sub": sub, "aud": "gateway", "exp": float64(time.Now().Add(10 * time.Minute).Unix())}
+}
+
+// An actor token does not get around the lock of the subject's account, whether
+// a connector or this server verifies the subject.
+func TestHandleTokenExchangeDelegationLockedAccountDenied(t *testing.T) {
+	const userID = "0-385-28089-0"
+	for _, tc := range []struct {
+		name    string
+		request func(t *testing.T, s *Server) url.Values
+	}{
+		{"connector-verified subject", func(*testing.T, *Server) url.Values {
+			return exchangeValues("gateway", "mock", "subject", oauth2.TokenTypeID, true)
+		}},
+		{"Dex-issued subject", func(t *testing.T, s *Server) url.Values {
+			return exchangeValues("gateway", "", delegationSubjectToken(t, s, userID, "mock"), oauth2.TokenTypeID, true)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			httpServer, s, subjectConn, actorConn := delegationServer(t, time.Now(), func(c *Config) { c.SessionConfig = testSessionConfig() })
+			defer httpServer.Close()
+			subjectConn.Claims = gatewayClaims("person-1")
+			actorConn.Claims = gatewayClaims(delegationActorSubject)
+			vals := tc.request(t, s)
+
+			createLockedIdentity(t, s, userID, "mock")
+			rr := postToken(t, s, httpServer, vals)
+			require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+			require.Contains(t, rr.Body.String(), oauth2.InvalidGrant)
+
+			unlockIdentity(t, s, userID, "mock")
+			rr = postToken(t, s, httpServer, vals)
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		})
+	}
 }
 
 // A provider outage says nothing about the actor token, so the client is told
@@ -410,6 +711,17 @@ func TestHandleTokenExchangeDelegationActorUpstreamUnavailable(t *testing.T) {
 	rr := postToken(t, s, httpServer, exchangeValues("gateway", "mock", "subject", oauth2.TokenTypeID, true))
 	require.Equal(t, http.StatusServiceUnavailable, rr.Code, rr.Body.String())
 	require.NotEmpty(t, rr.Header().Get("Retry-After"))
+}
+
+// A token whose sub names no connector belongs to a client, not to a user.
+func TestHandleTokenExchangeDelegationSubjectWithoutConnector(t *testing.T) {
+	httpServer, s, _, actorConn := delegationServer(t, time.Now(), nil)
+	defer httpServer.Close()
+	actorConn.Claims = gatewayClaims(delegationActorSubject)
+
+	rr := postToken(t, s, httpServer, exchangeValues("gateway", "", delegationSubjectToken(t, s, "gateway", ""), oauth2.TokenTypeID, true))
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "Invalid subject_token.")
 }
 
 // An ID-JAG names no actor yet, so a request that involves one is refused
@@ -445,25 +757,6 @@ func TestTokenExchangeIDJAGRefusesActor(t *testing.T) {
 	rr = postToken(t, s, httpServer, idJAGValues(exchangedToken(t, s, httpServer, delegated), false))
 	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
 	require.Contains(t, rr.Body.String(), "delegated subject tokens require an actor_token")
-}
-
-// An actor token does not get around the lock of the subject's account.
-func TestHandleTokenExchangeDelegationLockedAccountDenied(t *testing.T) {
-	const userID = "0-385-28089-0"
-	httpServer, s, subjectConn, actorConn := delegationServer(t, time.Now(), func(c *Config) { c.SessionConfig = testSessionConfig() })
-	defer httpServer.Close()
-	subjectConn.Claims = gatewayClaims("person-1")
-	actorConn.Claims = gatewayClaims(delegationActorSubject)
-	vals := exchangeValues("gateway", "mock", "subject", oauth2.TokenTypeID, true)
-
-	createLockedIdentity(t, s, userID, "mock")
-	rr := postToken(t, s, httpServer, vals)
-	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
-	require.Contains(t, rr.Body.String(), oauth2.InvalidGrant)
-
-	unlockIdentity(t, s, userID, "mock")
-	rr = postToken(t, s, httpServer, vals)
-	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 }
 
 // A subject that already names an actor keeps it nested under the new one, and

@@ -2,10 +2,13 @@ package grants
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/dexidp/dex/connector"
+	"github.com/dexidp/dex/server/internal"
 	"github.com/dexidp/dex/server/oauth2"
 	"github.com/dexidp/dex/server/tokens"
 )
@@ -223,4 +226,33 @@ func delegatedScopes(requested []string, subjectScope any, delegatedSubject bool
 		}
 	}
 	return kept
+}
+
+// identityFromClaims rebuilds the identity a Dex-issued token was minted from:
+// the user ID and connector ID encoded in its sub, and the profile claims it
+// carries. Issuing from this identity reproduces the token's sub. A sub without
+// a connector ID belongs to a client, not to a user, and is an error.
+func identityFromClaims(claims map[string]any) (connector.Identity, string, error) {
+	var subject internal.IDTokenSubject
+	if err := internal.Unmarshal(claimString(claims, "sub"), &subject); err != nil {
+		return connector.Identity{}, "", fmt.Errorf("decode subject: %w", err)
+	}
+	if subject.ConnId == "" {
+		return connector.Identity{}, "", errors.New("subject names no connector")
+	}
+	identity := connector.Identity{
+		UserID:            subject.UserId,
+		Username:          claimString(claims, "name"),
+		PreferredUsername: claimString(claims, "preferred_username"),
+		Email:             claimString(claims, "email"),
+	}
+	identity.EmailVerified, _ = claims["email_verified"].(bool)
+	if groups, ok := claims["groups"].([]any); ok {
+		for _, g := range groups {
+			if s, ok := g.(string); ok {
+				identity.Groups = append(identity.Groups, s)
+			}
+		}
+	}
+	return identity, subject.ConnId, nil
 }

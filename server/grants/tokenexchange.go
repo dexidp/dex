@@ -76,9 +76,9 @@ func (g *tokenExchange) ScopePolicy() ScopePolicy {
 	return ScopePolicy{}
 }
 
-// ConnectorID reads the connector_id parameter (a Dex extension). An
-// ID-JAG request may omit it: its subject token is an ID token this server
-// issued, which names the connector the user logged in through.
+// ConnectorID reads the connector_id parameter (a Dex extension). Without it the
+// subject token is one this server issued, which names the connector the user
+// logged in through.
 func (g *tokenExchange) ConnectorID(ctx context.Context, req *Request, client storage.Client) (string, *oauth2.Error) {
 	if req.ConnectorID == "" && g.idJAG != nil && req.RequestedTokenType == oauth2.TokenTypeIDJAG {
 		return g.idJAG.subjectConnectorID(ctx, req, client), nil
@@ -145,7 +145,7 @@ func (g *tokenExchange) Authorize(ctx context.Context, req *Request, client stor
 			}
 		}
 	}
-	subject, oerr := g.connectorSubject(ctx, req, client, conn, delegating)
+	subject, oerr := g.verifySubject(ctx, req, client, conn, delegating)
 	if oerr != nil {
 		return nil, oerr
 	}
@@ -172,6 +172,7 @@ func (g *tokenExchange) Authorize(ctx context.Context, req *Request, client stor
 		Claims:      tokens.ClaimsFromIdentity(subject.identity),
 		Scopes:      scopes,
 		ConnectorID: subject.connectorID,
+		SessionID:   subject.sessionID,
 		Act:         actor,
 		ScopeClaim:  granted,
 		Audience:    audience,
@@ -192,12 +193,77 @@ func (g *tokenExchange) Authorize(ctx context.Context, req *Request, client stor
 }
 
 // subject is the verified subject token: the identity to issue for, the
-// connector that becomes part of the sub, and the token's own claims when the
-// connector exposes them (nil for one without TokenClaimsConnector).
+// connector that becomes part of the sub, the browser session it is bound to,
+// and the token's own claims when the verifier exposes them (nil for a
+// connector without TokenClaimsConnector).
 type subject struct {
 	identity    connector.Identity
 	connectorID string
+	sessionID   string
 	claims      map[string]any
+}
+
+// verifySubject verifies the subject token: with Dex's own keys when no
+// connector_id was sent, otherwise through that connector. A token that does
+// not verify is refused with invalid_request on every path (RFC 8693 §2.2.2).
+//
+// A Dex-issued subject needs an actor_token. Without one, a client named in the
+// aud of another client's token could turn it into a token issued to itself,
+// and use that where only its own tokens are accepted, as in an ID-JAG request.
+func (g *tokenExchange) verifySubject(ctx context.Context, req *Request, client storage.Client, conn connectors.Connector, delegating bool) (*subject, *oauth2.Error) {
+	if req.ConnectorID == "" {
+		if !delegating {
+			return nil, invalidRequest("an actor_token is required without a connector_id")
+		}
+		return g.selfSubject(ctx, req, client)
+	}
+	return g.connectorSubject(ctx, req, client, conn, delegating)
+}
+
+// selfSubject verifies a subject token Dex issued itself, using its own keys and
+// the session check of the client it was issued to. The identity is rebuilt from
+// the token so the issued sub is the same; the token's aud must name the
+// requesting client, and the connector encoded in its sub must be one the
+// requesting client may use for token exchange.
+func (g *tokenExchange) selfSubject(ctx context.Context, req *Request, client storage.Client) (*subject, *oauth2.Error) {
+	verified, err := g.issuer.VerifyIssuedToken(ctx, req.SubjectToken)
+	switch {
+	case errors.Is(err, tokens.ErrSessionEnded):
+		return nil, invalidRequest("subject token session has ended")
+	case errors.Is(err, tokens.ErrInvalidToken):
+		g.logger.InfoContext(ctx, "failed to verify subject token", "err", err)
+		return nil, invalidRequest(invalidSubjectTokenDescription)
+	case err != nil:
+		g.logger.ErrorContext(ctx, "failed to verify subject token", "err", err)
+		return nil, &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
+	}
+	var claims map[string]any
+	if err := verified.Token.Claims(&claims); err != nil {
+		g.logger.ErrorContext(ctx, "failed to decode subject token claims", "err", err)
+		return nil, &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
+	}
+	sessionID := claimString(claims, "sid")
+	if !audienceContains(claims["aud"], client.ID) {
+		return nil, invalidRequest("subject token audience does not include this client")
+	}
+	identity, connectorID, err := identityFromClaims(claims)
+	if err != nil {
+		g.logger.InfoContext(ctx, "failed to decode subject token", "err", err)
+		return nil, invalidRequest(invalidSubjectTokenDescription)
+	}
+	if _, oerr := g.resolveConnector(ctx, connectorID, client, oauth2.GrantTypeTokenExchange); oerr != nil {
+		if oerr.Type == oauth2.ServerError {
+			return nil, oerr
+		}
+		return nil, invalidRequest(oerr.Description)
+	}
+	if g.delegation.isActorConnector(client.ID, connectorID) {
+		return nil, invalidRequest("connector only verifies actor tokens")
+	}
+	if sessionID != "" && verified.Client.RefreshBoundToSession() && !client.RefreshBoundToSession() {
+		return nil, invalidRequest("subject token is bound to a session this client does not end with")
+	}
+	return &subject{identity: identity, connectorID: connectorID, sessionID: sessionID, claims: claims}, nil
 }
 
 // connectorSubject verifies a subject token through its connector. Delegation
