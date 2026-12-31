@@ -14,7 +14,6 @@ import (
 
 	"github.com/dexidp/dex/server/internal"
 	"github.com/dexidp/dex/server/oauth2"
-	"github.com/dexidp/dex/server/session"
 	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
 )
@@ -87,18 +86,17 @@ const idJAGInvalidSubjectTokenDescription = "Invalid subject_token."
 // idJAG issues ID-JAGs for token-exchange requests with requested_token_type
 // urn:ietf:params:oauth:token-type:id-jag.
 type idJAG struct {
-	config   IDJAGConfig
-	issuer   *tokens.Issuer
-	sessions *session.Manager
-	metrics  *IDJAGMetrics
-	logger   *slog.Logger
+	config  IDJAGConfig
+	issuer  *tokens.Issuer
+	metrics *IDJAGMetrics
+	logger  *slog.Logger
 }
 
-func newIDJAG(config *IDJAGConfig, issuer *tokens.Issuer, sessions *session.Manager, metrics *IDJAGMetrics, logger *slog.Logger) *idJAG {
+func newIDJAG(config *IDJAGConfig, issuer *tokens.Issuer, metrics *IDJAGMetrics, logger *slog.Logger) *idJAG {
 	if config == nil {
 		return nil
 	}
-	g := &idJAG{config: *config, issuer: issuer, sessions: sessions, metrics: metrics, logger: logger}
+	g := &idJAG{config: *config, issuer: issuer, metrics: metrics, logger: logger}
 	if g.config.ValidFor == 0 {
 		g.config.ValidFor = 5 * time.Minute
 	}
@@ -199,7 +197,7 @@ func (g *idJAG) Authorize(ctx context.Context, req *Request, client storage.Clie
 	}
 	// Same rule as introspection: ending the session revokes the tokens of a
 	// client bound to it.
-	if subjectClaims.SessionID != "" && client.RefreshBoundToSession() && !g.sessions.Alive(ctx, subjectClaims.SessionID) {
+	if !g.issuer.SessionAlive(ctx, client, subjectClaims.SessionID) {
 		return nil, reject("session_ended", &oauth2.Error{Type: oauth2.InvalidRequest, Description: idJAGInvalidSubjectTokenDescription, Status: http.StatusBadRequest})
 	}
 
