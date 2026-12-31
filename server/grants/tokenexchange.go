@@ -110,6 +110,21 @@ func (g *tokenExchange) Authorize(ctx context.Context, req *Request, client stor
 	if oerr := g.checkLock(ctx, identity.UserID, req.ConnectorID); oerr != nil {
 		return nil, oerr
 	}
+	if claimsConn, ok := conn.Connector.(connector.TokenClaimsConnector); ok && req.SubjectTokenType == oauth2.TokenTypeID {
+		claims, err := claimsConn.TokenClaims(ctx, req.SubjectTokenType, req.SubjectToken)
+		if errors.As(err, &unavailableErr) {
+			g.logger.ErrorContext(ctx, "failed to verify subject token claims: upstream unavailable", "connector_id", req.ConnectorID, "err", err)
+			return nil, &oauth2.Error{Type: oauth2.ServerError, Description: "The connector's upstream identity provider is unavailable.", Status: http.StatusServiceUnavailable, RetryAfter: 30 * time.Second}
+		}
+		if err != nil {
+			g.logger.ErrorContext(ctx, "failed to verify subject token claims", "connector_id", req.ConnectorID, "err", err)
+			return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Invalid subject_token.", Status: http.StatusBadRequest}
+		}
+		if oerr := checkImpersonation(claims, client.ID); oerr != nil {
+			g.logger.InfoContext(ctx, "token exchange refused", "connector_id", req.ConnectorID, "client_id", client.ID, "reason", oerr.Description)
+			return nil, oerr
+		}
+	}
 
 	email := identity.Email
 	if !identity.EmailVerified {
