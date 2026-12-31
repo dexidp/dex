@@ -299,9 +299,8 @@ func (s *Server) mount(routes router.Mux, c Config, rc resolvedConfig) {
 			IDJAGMetrics:        idJAGMetrics(c),
 		},
 		&userinfo.Handler{
-			Issuer: s.issuerURL.String(),
-			Signer: c.Signer,
-			Logger: s.logger,
+			TokenIssuer: s.issuer,
+			Logger:      s.logger,
 		},
 		&introspection.Handler{
 			Issuer:       s.issuerURL.String(),
