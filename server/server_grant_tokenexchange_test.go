@@ -457,3 +457,55 @@ func TestHandleTokenExchangeLockedAccountDenied(t *testing.T) {
 		})
 	}
 }
+
+// An exchange without an actor token must not drop what an external subject
+// token says about actors.
+func TestHandleTokenExchangeActorClaims(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		claims      map[string]any
+		tokenType   string
+		description string
+	}{
+		{name: "no actor claims", claims: map[string]any{"sub": "1"}},
+		{name: "act", claims: map[string]any{"act": map[string]any{"sub": "workload"}}, description: "delegated subject tokens require an actor_token"},
+		{name: "act on an access token is not visible", claims: map[string]any{"act": map[string]any{"sub": "workload"}}, tokenType: oauth2.TokenTypeAccess},
+		{name: "may_act names the client", claims: map[string]any{"may_act": map[string]any{"client_id": "client_1", "email": "a@example.com"}}},
+		{name: "may_act names another client", claims: map[string]any{"may_act": map[string]any{"client_id": "client_2"}}, description: "may_act"},
+		{name: "may_act names a subject", claims: map[string]any{"may_act": map[string]any{"client_id": "client_1", "sub": "workload"}}, description: "may_act"},
+		{name: "may_act has an unknown member", claims: map[string]any{"may_act": map[string]any{"client_id": "client_1", "tenant": "a"}}, description: "may_act"},
+		{name: "may_act identifies nobody", claims: map[string]any{"may_act": map[string]any{"email": "a@example.com"}}, description: "may_act"},
+		{name: "may_act is not an object", claims: map[string]any{"may_act": "client_1"}, description: "may_act"},
+		{name: "may_act is null", claims: map[string]any{"may_act": nil}, description: "may_act"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			httpServer, s := newTestServer(t, func(c *Config) {
+				require.NoError(t, c.Storage.CreateClient(t.Context(), storage.Client{ID: "client_1", Secret: "secret_1"}))
+			})
+			defer httpServer.Close()
+			conn, ok := s.connectors.Cached("mock")
+			require.True(t, ok)
+			conn.Connector.(*mock.Callback).Claims = tc.claims
+
+			tokenType := tc.tokenType
+			if tokenType == "" {
+				tokenType = oauth2.TokenTypeID
+			}
+			vals := make(url.Values)
+			vals.Set("grant_type", oauth2.GrantTypeTokenExchange)
+			vals.Set("connector_id", "mock")
+			vals.Set("scope", "openid")
+			vals.Set("subject_token_type", tokenType)
+			vals.Set("subject_token", "foobar")
+			vals.Set("client_id", "client_1")
+			vals.Set("client_secret", "secret_1")
+			rr := postToken(t, s, httpServer, vals)
+			if tc.description == "" {
+				require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+				return
+			}
+			require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+			require.Contains(t, rr.Body.String(), tc.description)
+		})
+	}
+}
