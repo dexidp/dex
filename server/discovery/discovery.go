@@ -76,6 +76,10 @@ type Document struct {
 	Scopes                   []string `json:"scopes_supported"`
 	AuthMethods              []string `json:"token_endpoint_auth_methods_supported"`
 	Claims                   []string `json:"claims_supported"`
+	// AuthorizationResponseIss advertises the "iss" parameter in authorization
+	// responses (RFC 9207 section 3).
+	AuthorizationResponseIss bool `json:"authorization_response_iss_parameter_supported"`
+
 	// IdentityChainingTokenTypes advertises ID-JAG issuance
 	// (draft-ietf-oauth-identity-assertion-authz-grant §7.1).
 	IdentityChainingTokenTypes []string `json:"identity_chaining_requested_token_types_supported,omitempty"`
@@ -221,6 +225,7 @@ func (h *Handler) construct(ctx context.Context) (Document, error) {
 			"locale", "name", "preferred_username", "at_hash", "groups",
 			"federated_claims",
 		},
+		AuthorizationResponseIss: true,
 	}
 
 	// Determine signing algorithm from signer.

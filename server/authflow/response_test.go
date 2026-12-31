@@ -15,8 +15,9 @@ import (
 
 // RFC 6749 sections 4.1.2, 4.1.2.1 and 4.2.2 return "state" only if it was
 // present in the authorization request. Clients that sent none reject a
-// response that carries an empty one.
-func TestAuthResponseState(t *testing.T) {
+// response that carries an empty one. RFC 9207 section 2 requires "iss" in every
+// response, errors included.
+func TestAuthResponseStateAndIssuer(t *testing.T) {
 	_, server := newTestHandler(t, nil)
 	require.NoError(t, server.Storage.CreateClient(t.Context(), storage.Client{ID: "example-app"}))
 
@@ -63,12 +64,14 @@ func TestAuthResponseState(t *testing.T) {
 				require.NoError(t, err)
 			}
 			requireState(t, params, tc.state)
+			require.Equal(t, []string{server.IssuerURL.String()}, params["iss"])
 		})
 	}
 
 	for name, state := range map[string]string{"error with state": "abc", "error without state": ""} {
 		t.Run(name, func(t *testing.T) {
 			authErr := &redirectedAuthErr{
+				Issuer:      "https://dex.example.com",
 				State:       state,
 				RedirectURI: "https://example.com/callback",
 				Type:        oauth2.AccessDenied,
@@ -82,6 +85,7 @@ func TestAuthResponseState(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, oauth2.AccessDenied, u.Query().Get("error"))
 			requireState(t, u.Query(), state)
+			require.Equal(t, []string{"https://dex.example.com"}, u.Query()["iss"])
 		})
 	}
 }

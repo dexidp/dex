@@ -63,10 +63,12 @@ func (h *Handler) writeResponse(w http.ResponseWriter, r *http.Request, authReq 
 		}
 	}
 
-	// "state" is returned only if the client sent one (RFC 6749 sections
-	// 4.1.2 and 4.2.2). A client that sent none rejects an empty one.
+	// "iss" lets a client that uses several issuers tell which one answered
+	// (RFC 9207). "state" is returned only if the client sent one (RFC 6749
+	// sections 4.1.2 and 4.2.2). A client that sent none rejects an empty one.
 	if resp.implicitOrHybrid {
 		v := url.Values{}
+		v.Set("iss", h.IssuerURL.String())
 		if resp.accessToken != "" {
 			v.Set("access_token", resp.accessToken)
 			v.Set("token_type", "bearer")
@@ -98,6 +100,7 @@ func (h *Handler) writeResponse(w http.ResponseWriter, r *http.Request, authReq 
 		//     &id_token=eyJ0 ... NiJ9.eyJ1c ... I6IjIifX0.DeWt4Qu ... ZXso
 		//     &expires_in=3600
 		//     &state=af0ifjsldkj
+		//     &iss=https%3A%2F%2Fserver.example.com
 		//
 		// u.Fragment holds the decoded form, so the encoded values go in
 		// u.RawFragment to avoid percent-encoding them a second time.
@@ -110,8 +113,10 @@ func (h *Handler) writeResponse(w http.ResponseWriter, r *http.Request, authReq 
 		//   Location: https://client.example.org/cb?
 		//     code=SplxlOBeZQQYbYS6WxSbIA
 		//     &state=af0ifjsldkj
+		//     &iss=https%3A%2F%2Fserver.example.com
 		//
 		q := u.Query()
+		q.Set("iss", h.IssuerURL.String())
 		q.Set("code", resp.code.ID)
 		if authReq.State != "" {
 			q.Set("state", authReq.State)

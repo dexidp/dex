@@ -424,6 +424,9 @@ func TestParseAuthorizationRequest(t *testing.T) {
 					if e.RedirectURI != tc.queryParams["redirect_uri"] {
 						t.Errorf("%s: expected error to be returned in redirect to %v", tc.name, tc.queryParams["redirect_uri"])
 					}
+					if e.Issuer != server.IssuerURL.String() {
+						t.Errorf("%s: expected issuer %v, got %v", tc.name, server.IssuerURL.String(), e.Issuer)
+					}
 				case *displayedAuthErr:
 					e, ok := err.(*displayedAuthErr)
 					if !ok {
