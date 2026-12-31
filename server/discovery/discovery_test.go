@@ -61,6 +61,17 @@ func TestConstruct(t *testing.T) {
 	require.Equal(t, "https://dex.example.com/logout", doc.EndSession)
 }
 
+// A client reads a missing "request_uri_parameter_supported" as true, so the
+// document has to carry the false value.
+func TestDocumentStatesRequestURIUnsupported(t *testing.T) {
+	data, err := json.Marshal(testHandler(t, false).Construct(t.Context()))
+	require.NoError(t, err)
+
+	var doc map[string]any
+	require.NoError(t, json.Unmarshal(data, &doc))
+	require.Equal(t, false, doc["request_uri_parameter_supported"])
+}
+
 func TestConstructNoSessions(t *testing.T) {
 	doc := testHandler(t, false).Construct(context.Background())
 	require.Empty(t, doc.EndSession)

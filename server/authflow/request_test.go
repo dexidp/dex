@@ -338,6 +338,42 @@ func TestParseAuthorizationRequest(t *testing.T) {
 			},
 		},
 		{
+			name: "request parameter is not supported",
+			clients: []storage.Client{
+				{
+					ID:           "bar",
+					RedirectURIs: []string{"https://example.com/bar"},
+				},
+			},
+			supportedResponseTypes: []string{"code"},
+			queryParams: map[string]string{
+				"client_id":     "bar",
+				"redirect_uri":  "https://example.com/bar",
+				"response_type": "code",
+				"scope":         "openid",
+				"request":       "e30.e30.",
+			},
+			expectedError: &redirectedAuthErr{Type: oauth2.RequestNotSupported},
+		},
+		{
+			name: "request_uri parameter is not supported",
+			clients: []storage.Client{
+				{
+					ID:           "bar",
+					RedirectURIs: []string{"https://example.com/bar"},
+				},
+			},
+			supportedResponseTypes: []string{"code"},
+			queryParams: map[string]string{
+				"client_id":     "bar",
+				"redirect_uri":  "https://example.com/bar",
+				"response_type": "code",
+				"scope":         "openid",
+				"request_uri":   "https://example.com/request.jwt",
+			},
+			expectedError: &redirectedAuthErr{Type: oauth2.RequestURINotSupported},
+		},
+		{
 			name: "PKCE only S256 allowed, plain rejected",
 			clients: []storage.Client{
 				{

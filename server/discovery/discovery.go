@@ -76,6 +76,10 @@ type Document struct {
 	Scopes                   []string `json:"scopes_supported"`
 	AuthMethods              []string `json:"token_endpoint_auth_methods_supported"`
 	Claims                   []string `json:"claims_supported"`
+	// RequestURIParameter is always present because clients read a missing value as
+	// true (OpenID Connect Discovery section 3).
+	RequestURIParameter bool `json:"request_uri_parameter_supported"`
+
 	// IdentityChainingTokenTypes advertises ID-JAG issuance
 	// (draft-ietf-oauth-identity-assertion-authz-grant §7.1).
 	IdentityChainingTokenTypes []string `json:"identity_chaining_requested_token_types_supported,omitempty"`
