@@ -297,6 +297,7 @@ func (s *Server) mount(routes router.Mux, c Config, rc resolvedConfig) {
 			SupportedGrantTypes: rc.grantTypes,
 			IDJAG:               c.IDJAG,
 			IDJAGMetrics:        idJAGMetrics(c),
+			Delegation:          c.TokenExchangeDelegation,
 		},
 		&userinfo.Handler{
 			TokenIssuer: s.issuer,
