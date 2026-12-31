@@ -40,10 +40,10 @@ func TestLookupRefreshTokenUsesConnectorExpiryOverride(t *testing.T) {
 
 	// The strict connector's override has aged its token out; the lax one
 	// runs on the global strategy, which never expires it.
-	_, err := LookupRefreshToken(ctx, store, e, logger, nil, &internal.RefreshToken{RefreshId: "r1", Token: "token"})
+	_, _, err := LookupRefreshToken(ctx, store, e, logger, nil, nil, &internal.RefreshToken{RefreshId: "r1", Token: "token"})
 	require.ErrorIs(t, err, ErrRefreshTokenExpired)
 
-	got, err := LookupRefreshToken(ctx, store, e, logger, nil, &internal.RefreshToken{RefreshId: "r2", Token: "token"})
+	got, _, err := LookupRefreshToken(ctx, store, e, logger, nil, nil, &internal.RefreshToken{RefreshId: "r2", Token: "token"})
 	require.NoError(t, err)
 	require.Equal(t, "r2", got.ID)
 }
@@ -68,7 +68,7 @@ func TestLookupRefreshTokenReadsStoredExpiry(t *testing.T) {
 		ID: "r1", Token: "token", ClientID: "client", ConnectorID: "strict", CreatedAt: t0, LastUsed: t0,
 	}))
 
-	_, err := LookupRefreshToken(ctx, store, e, logger, nil, &internal.RefreshToken{RefreshId: "r1", Token: "token"})
+	_, _, err := LookupRefreshToken(ctx, store, e, logger, nil, nil, &internal.RefreshToken{RefreshId: "r1", Token: "token"})
 	require.ErrorIs(t, err, ErrRefreshTokenExpired)
 	require.Equal(t, time.Minute, e.RefreshStrategy("strict").AbsoluteLifetime())
 }
@@ -95,11 +95,11 @@ func TestLookupRefreshTokenUsesClientExpiryOverride(t *testing.T) {
 		}))
 	}
 
-	_, err := LookupRefreshToken(ctx, store, e, logger, nil, &internal.RefreshToken{RefreshId: "r1", Token: "token"})
+	_, _, err := LookupRefreshToken(ctx, store, e, logger, nil, nil, &internal.RefreshToken{RefreshId: "r1", Token: "token"})
 	require.ErrorIs(t, err, ErrRefreshTokenExpired)
 
 	for _, id := range []string{"r2", "r3"} {
-		got, err := LookupRefreshToken(ctx, store, e, logger, nil, &internal.RefreshToken{RefreshId: id, Token: "token"})
+		got, _, err := LookupRefreshToken(ctx, store, e, logger, nil, nil, &internal.RefreshToken{RefreshId: id, Token: "token"})
 		require.NoError(t, err)
 		require.Equal(t, id, got.ID)
 	}

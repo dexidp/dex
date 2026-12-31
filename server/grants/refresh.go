@@ -59,7 +59,7 @@ func (g *refresh) ConnectorID(ctx context.Context, req *Request, client storage.
 		return "", oerr
 	}
 
-	refreshToken, err := tokens.LookupRefreshToken(ctx, g.storage, g.expiry, g.logger, &client.ID, token)
+	refreshToken, _, err := tokens.LookupRefreshToken(ctx, g.storage, g.expiry, g.logger, &client.ID, &client, token)
 	if err != nil {
 		return "", refreshLookupError(err)
 	}

@@ -237,17 +237,53 @@ func (e *ExpiryPolicy) RefreshStrategyForClient(connID string, client *storage.C
 	if o.RefreshStrategy == nil {
 		return s
 	}
+	rt := client.Expiry.RefreshTokens
 	c := o.RefreshStrategy
+	// No connector or global strategy to combine with. build already resolved
+	// the client override against the (absent) global ceilings.
 	if s == nil {
 		return c
 	}
-	return NewRefreshStrategy(
-		s.rotate || c.rotate,
-		stricterLimit(s.absoluteLifetime, c.absoluteLifetime),
-		stricterLimit(s.validIfNotUsedFor, c.validIfNotUsedFor),
-		min(s.reuseInterval, c.reuseInterval),
-		s.now,
-	)
+	rotate := s.rotate
+	if rt.DisableRotation != nil {
+		rotate = s.rotate || c.rotate
+	}
+	absolute := s.absoluteLifetime
+	if rt.AbsoluteLifetime != "" {
+		absolute = stricterLimit(s.absoluteLifetime, c.absoluteLifetime)
+	}
+	valid := s.validIfNotUsedFor
+	if rt.ValidIfNotUsedFor != "" {
+		valid = stricterLimit(s.validIfNotUsedFor, c.validIfNotUsedFor)
+	}
+	// A reuse interval left unset is not 0. The default global value is 0, and
+	// min would throw away a 30s set by the client, or the connector's interval
+	// when the client only sets another field.
+	reuse := s.reuseInterval
+	if rt.ReuseInterval != "" {
+		reuse = stricterReuse(s.reuseInterval, e.connectorSetReuse(connID), c.reuseInterval)
+	}
+	return NewRefreshStrategy(rotate, absolute, valid, reuse, s.now)
+}
+
+// stricterReuse returns the shorter reuse interval. An unset base of 0 is not
+// a limit, so the client's value stands. An interval either side set, including
+// an explicit 0, is a real value and the shorter one wins.
+func stricterReuse(base time.Duration, baseSet bool, client time.Duration) time.Duration {
+	if !baseSet && base == 0 {
+		return client
+	}
+	return min(base, client)
+}
+
+// connectorSetReuse reports whether the connector's stored override sets a
+// reuse interval. The resolved strategy cannot say so: an unset interval and
+// an explicit 0 are the same duration.
+func (e *ExpiryPolicy) connectorSetReuse(connID string) bool {
+	e.mu.Lock()
+	o := e.overrides[connID]
+	e.mu.Unlock()
+	return o.source != nil && o.source.RefreshTokens != nil && o.source.RefreshTokens.ReuseInterval != ""
 }
 
 // stricterLimit returns the shorter of two lifetimes where 0 means no limit.

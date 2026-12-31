@@ -272,6 +272,37 @@ func TestExpiryRefreshStrategyForClientNoGlobal(t *testing.T) {
 	require.Equal(t, time.Hour, s.absoluteLifetime)
 }
 
+func TestExpiryRefreshStrategyForClientUnsetReuse(t *testing.T) {
+	// The default global reuse interval is 0, which is "unset", not a limit.
+	// A client that sets 30s must keep it. An explicit connector 0s is a real
+	// value and wins over the client. A client that sets only another field
+	// must not drop the connector's interval.
+	e := NewExpiryPolicy(time.Hour, NewRefreshStrategy(true, 0, 0, 0, nil), slog.New(slog.DiscardHandler))
+	require.NoError(t, e.Upsert("conn", &storage.ConnectorExpiry{
+		RefreshTokens: &storage.ConnectorRefreshExpiry{ReuseInterval: "2s"},
+	}))
+	require.NoError(t, e.Upsert("explicit-zero", &storage.ConnectorExpiry{
+		RefreshTokens: &storage.ConnectorRefreshExpiry{ReuseInterval: "0s"},
+	}))
+
+	client := &storage.Client{ID: "c", Expiry: &storage.ConnectorExpiry{
+		RefreshTokens: &storage.ConnectorRefreshExpiry{ReuseInterval: "30s"},
+	}}
+	require.Equal(t, 30*time.Second, e.RefreshStrategyForClient("other", client).reuseInterval,
+		"a client interval wins over an unset global 0")
+	require.Equal(t, 2*time.Second, e.RefreshStrategyForClient("conn", client).reuseInterval,
+		"the shorter connector interval wins")
+	require.Equal(t, time.Duration(0), e.RefreshStrategyForClient("explicit-zero", client).reuseInterval,
+		"an explicit connector 0s is a real value")
+
+	absoluteOnly := &storage.Client{ID: "c", Expiry: &storage.ConnectorExpiry{
+		RefreshTokens: &storage.ConnectorRefreshExpiry{AbsoluteLifetime: "1h"},
+	}}
+	require.Equal(t, 2*time.Second, e.RefreshStrategyForClient("conn", absoluteOnly).reuseInterval,
+		"a client that sets only another field keeps the connector interval")
+	require.Equal(t, time.Hour, e.RefreshStrategyForClient("conn", absoluteOnly).absoluteLifetime)
+}
+
 func TestExpiryCheckClients(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&buf, nil))
