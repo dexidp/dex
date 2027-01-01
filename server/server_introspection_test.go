@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path"
+	"strings"
 	"testing"
 	"time"
 
@@ -158,6 +159,10 @@ func TestHandleIntrospect(t *testing.T) {
 	defer httpServer.Close()
 
 	mockTestStorage(t, s.storage, t0)
+	require.NoError(t, s.storage.UpdateRefreshToken(ctx, "test", func(old storage.RefreshToken) (storage.RefreshToken, error) {
+		old.Scopes = append(old.Scopes, "groups")
+		return old, nil
+	}))
 
 	activeAccessToken, expiry, err := s.issuer.SignIDToken(ctx, tokens.Authorization{
 		Client: storage.Client{ID: "test"},
@@ -336,6 +341,42 @@ func TestHandleIntrospectRefreshTokenWithoutAbsoluteLifetime(t *testing.T) {
 	require.Equal(t, "refresh_token", resp["token_use"])
 	require.Contains(t, resp, "iat")
 	require.NotContains(t, resp, "exp", "a refresh token without an absolute lifetime must not report an expiry")
+}
+
+func TestHandleIntrospectRefreshTokenGroupsScope(t *testing.T) {
+	for _, tc := range []struct {
+		scopes []string
+		want   any
+	}{
+		{scopes: []string{"openid", "offline_access"}},
+		{scopes: []string{"openid", "offline_access", "groups"}, want: []any{"admins"}},
+	} {
+		t.Run(strings.Join(tc.scopes, " "), func(t *testing.T) {
+			httpServer, s := newTestServerWithSessions(t, nil)
+			defer httpServer.Close()
+
+			mockTestStorage(t, s.storage, time.Now())
+			require.NoError(t, s.storage.UpdateRefreshToken(t.Context(), "test", func(old storage.RefreshToken) (storage.RefreshToken, error) {
+				old.Scopes = tc.scopes
+				old.Claims.Groups = []string{"admins"}
+				return old, nil
+			}))
+			refreshToken, err := internal.Marshal(&internal.RefreshToken{RefreshId: "test", Token: "bar"})
+			require.NoError(t, err)
+
+			data := url.Values{"token": {refreshToken}}
+			req := httptest.NewRequest(http.MethodPost, s.issuerURL.JoinPath("token", "introspect").String(), strings.NewReader(data.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			rr := httptest.NewRecorder()
+			s.ServeHTTP(rr, req)
+			require.Equal(t, http.StatusOK, rr.Code)
+
+			var resp map[string]any
+			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+			require.Equal(t, true, resp["active"])
+			require.Equal(t, tc.want, resp["ext"].(map[string]any)["groups"])
+		})
+	}
 }
 
 // TestHandleIntrospectTypedAccessToken checks that introspection and userinfo
