@@ -16,7 +16,8 @@ import (
 // Handler owns the consent step. The /auth dispatcher decides whether consent is
 // needed (via Satisfied) and, if so, routes to the approval screen here; on
 // approve it records the granted scopes and returns to the dispatcher with the
-// "approved" verifier. It holds no reference to the other flow steps.
+// "approved" verifier, otherwise with the "rejected" one. It holds no reference
+// to the other flow steps.
 type Handler struct {
 	Storage      storage.Storage
 	Templates    *templates.Templates
@@ -41,6 +42,12 @@ func (h *Handler) Mount(mux router.Mux) {
 // user consented and can issue.
 func (h *Handler) buildApprovedURL(authReq storage.AuthRequest) string {
 	return internal.StepURL(h.IssuerURL.AbsPath("/auth"), authReq, internal.StepApproved, nil)
+}
+
+// buildRejectedURL is the counterpart of buildApprovedURL for a user who declined:
+// the dispatcher reports the denial to the client.
+func (h *Handler) buildRejectedURL(authReq storage.AuthRequest) string {
+	return internal.StepURL(h.IssuerURL.AbsPath("/auth"), authReq, internal.StepRejected, nil)
 }
 
 // Satisfied reports whether the approval screen can be skipped: the client did
@@ -102,7 +109,7 @@ func (h *Handler) handleApproval(w http.ResponseWriter, r *http.Request) {
 		}
 	case http.MethodPost:
 		if r.FormValue("approval") != "approve" {
-			h.renderError(r, w, http.StatusInternalServerError, "Approval rejected.")
+			http.Redirect(w, r, h.buildRejectedURL(authReq), http.StatusSeeOther)
 			return
 		}
 		// Persist the approved scopes so a future request skips consent, then return

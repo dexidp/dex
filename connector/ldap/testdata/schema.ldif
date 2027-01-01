@@ -598,3 +598,28 @@ objectClass: groupOfNames
 cn: extra-parent
 description: extraParent
 member: cn=direct-only,ou=Groups,ou=TestNestedGroupMatchers,dc=example,dc=org
+
+########################################################################
+
+dn: ou=TestUsernameWithSpecialCharacters,dc=example,dc=org
+objectClass: organizationalUnit
+ou: TestUsernameWithSpecialCharacters
+
+# The uid is "jürgen".
+dn: cn=juergen,ou=TestUsernameWithSpecialCharacters,dc=example,dc=org
+objectClass: person
+objectClass: inetOrgPerson
+sn: doe
+cn: juergen
+uid:: asO8cmdlbg==
+mail: juergen@example.com
+userpassword: foo
+
+dn: cn=jane,ou=TestUsernameWithSpecialCharacters,dc=example,dc=org
+objectClass: person
+objectClass: inetOrgPerson
+sn: doe
+cn: jane
+uid: EXAMPLE\jane (ops)*
+mail: janedoe@example.com
+userpassword: foo

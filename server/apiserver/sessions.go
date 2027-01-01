@@ -135,7 +135,10 @@ func (d dexAPI) terminateSessions(ctx context.Context, match func(storage.AuthSe
 		return 0, fmt.Errorf("list auth sessions: %v", err)
 	}
 
-	var terminated int64
+	var (
+		terminated int64
+		deleteErrs []error
+	)
 	for _, s := range sessionList {
 		if !match(s) {
 			continue
@@ -147,13 +150,17 @@ func (d dexAPI) terminateSessions(ctx context.Context, match func(storage.AuthSe
 		d.revokeUserRefreshTokens(ctx, s.UserID, s.ConnectorID)
 
 		if err := d.s.DeleteAuthSession(ctx, s.ID); err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				continue
+			}
 			d.logger.Error("api: failed to delete auth session during batch terminate",
 				"session_id", s.ID, "user_id", s.UserID, "err", err)
+			deleteErrs = append(deleteErrs, fmt.Errorf("delete auth session %s: %w", s.ID, err))
 			continue
 		}
 		terminated++
 	}
-	return terminated, nil
+	return terminated, errors.Join(deleteErrs...)
 }
 
 func (d dexAPI) TerminateSessionsByConnector(ctx context.Context, req *api.TerminateSessionsByConnectorReq) (*api.TerminateSessionsByConnectorResp, error) {

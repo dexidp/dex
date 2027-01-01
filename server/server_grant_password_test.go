@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/dexidp/dex/connector"
 	"github.com/dexidp/dex/server/connectors"
 	"github.com/dexidp/dex/storage"
 	"github.com/dexidp/dex/storage/memory"
@@ -328,4 +329,54 @@ func TestHandlePasswordAllowedConnectors(t *testing.T) {
 			}
 		})
 	}
+}
+
+// groupsPasswordConnector is a PasswordConnector that returns groups only when
+// it is asked for them.
+type groupsPasswordConnector struct{}
+
+func (groupsPasswordConnector) Prompt() string { return "" }
+
+func (groupsPasswordConnector) Login(_ context.Context, s connector.Scopes, _, _ string) (connector.Identity, bool, error) {
+	identity := connector.Identity{UserID: "user-1", Username: "User", Email: "user@example.com", EmailVerified: true}
+	if s.Groups {
+		identity.Groups = []string{"admins"}
+	}
+	return identity, true, nil
+}
+
+// With sessions enabled the password grant stores the identity for other logins
+// of the user, so it asks the connector for groups whatever scopes the request
+// has. A request without the groups scope must not wipe the stored groups.
+func TestPasswordGrantStoresGroupsWithSessions(t *testing.T) {
+	httpServer, s := newTestServer(t, func(c *Config) {
+		c.PasswordConnector = "test"
+		c.SessionConfig = testSessionConfig()
+	})
+	defer httpServer.Close()
+
+	mockConnectorDataTestStorage(t, s.storage)
+	s.connectors.Set("test", connectors.Connector{Connector: groupsPasswordConnector{}})
+
+	u, err := url.Parse(s.issuerURL.String())
+	require.NoError(t, err)
+	u.Path = path.Join(u.Path, "/token")
+
+	v := url.Values{}
+	v.Add("scope", "openid email")
+	v.Add("grant_type", "password")
+	v.Add("username", "user@example.com")
+	v.Add("password", "secret")
+
+	req, _ := http.NewRequest("POST", u.String(), bytes.NewBufferString(v.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.SetBasicAuth("test", "barfoo")
+
+	rr := httptest.NewRecorder()
+	s.ServeHTTP(rr, req)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+	ui, err := s.storage.GetUserIdentity(t.Context(), "user-1", "test")
+	require.NoError(t, err)
+	require.Equal(t, []string{"admins"}, ui.Claims.Groups)
 }

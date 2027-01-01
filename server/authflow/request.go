@@ -104,7 +104,8 @@ func (err *redirectedAuthErr) Handler() http.Handler {
 }
 
 // redirectWithError redirects back to the client with an OAuth2 error response.
-// Used for prompt=none when login or consent is required.
+// Used for prompt=none when login or consent is required, and when the user
+// declines on the consent screen.
 func (h *Handler) redirectWithError(w http.ResponseWriter, r *http.Request, authReq *storage.AuthRequest, errType, description string) {
 	err := &redirectedAuthErr{
 		State:       authReq.State,
