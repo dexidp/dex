@@ -10,7 +10,7 @@ type Field struct {
 	Value       string
 	Options     []Option
 	Required    bool
-	Wide        bool // full-width control, for tokens rather than identifiers
+	Wide        bool // takes a whole row, for tokens rather than identifiers
 }
 
 // Option is one choice in a select or scope field.
@@ -33,6 +33,7 @@ type FormPageData struct {
 // Result is the output of a tool.
 type Result struct {
 	Verdict string
+	State   string // a one word answer shown beside the verdict
 	Body    string
 }
 

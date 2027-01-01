@@ -91,7 +91,6 @@ func (s *Tester) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /tokens", s.handleTokens)
 
 	// Tools for looking at a token you already hold.
-	mux.HandleFunc("GET /tools", s.handleTools)
 	mux.HandleFunc("GET /tools/{id}", s.handleToolForm)
 	mux.HandleFunc("POST /tools/{id}", s.handleTool)
 }

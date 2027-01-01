@@ -17,6 +17,12 @@
     --s6: 32px;
     --control: 34px;
     --control-small: 28px;
+
+    /* The whole type scale: page title, group title, body and labels, hint. */
+    --title: 22px;
+    --group: 15px;
+    --body: 14px;
+    --small: 13px;
 }
 
 * {
@@ -31,7 +37,7 @@
 body {
     background: var(--page);
     color: var(--ink);
-    font: 14px/1.5 -apple-system, system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font: var(--body)/1.5 -apple-system, system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     margin: 0;
 }
 
@@ -53,17 +59,17 @@ h3 {
 }
 
 h1 {
-    font-size: 22px;
+    font-size: var(--title);
     font-weight: 600;
 }
 
 h2 {
-    font-size: 15px;
+    font-size: var(--group);
     font-weight: 600;
 }
 
 h3 {
-    font-size: 14px;
+    font-size: var(--body);
     font-weight: 600;
 }
 
@@ -78,9 +84,9 @@ form {
 /* Shell: sidebar and main. The shell paints the sidebar's column, because the
    sidebar itself is only as tall as the window. */
 .shell {
-    background: linear-gradient(to right, var(--tint) 219px, var(--line) 219px 220px, transparent 220px);
+    background: linear-gradient(to right, var(--tint) 239px, var(--line) 239px 240px, transparent 240px);
     display: grid;
-    grid-template-columns: 220px minmax(0, 1fr);
+    grid-template-columns: 240px minmax(0, 1fr);
     min-height: 100vh;
 }
 
@@ -100,7 +106,7 @@ form {
     align-items: center;
     color: var(--ink);
     display: flex;
-    font-size: 15px;
+    font-size: var(--group);
     font-weight: 600;
     gap: 10px;
     padding: 0 8px;
@@ -120,7 +126,7 @@ form {
     border-radius: 4px;
     color: var(--muted);
     flex: 1;
-    font-size: 13px;
+    font-size: var(--small);
     padding: 5px 6px;
     text-align: center;
     text-decoration: none;
@@ -147,6 +153,7 @@ form {
 
 .nav a {
     text-decoration: none;
+    white-space: nowrap;
 }
 
 .nav a:hover {
@@ -161,7 +168,7 @@ form {
 
 .nav-group {
     color: var(--muted);
-    font-size: 12px;
+    font-size: var(--small);
     font-weight: 600;
     padding: var(--s3) var(--s2) var(--s1);
 }
@@ -172,7 +179,7 @@ form {
 
 .nav-off small {
     display: block;
-    font-size: 12px;
+    font-size: var(--small);
     line-height: 1.4;
 }
 
@@ -181,10 +188,7 @@ form {
     flex-direction: column;
     gap: var(--s4);
     min-width: 0;
-    /* Named for the bar below, which has to reach these edges. */
-    --side: var(--s6);
-    --tail: 64px;
-    padding: 28px var(--side) var(--tail);
+    padding: 28px var(--s6) 64px;
 }
 
 /* Page head: the h1 and what can be done from here. */
@@ -204,21 +208,11 @@ form {
     justify-content: space-between;
 }
 
-.section-head--start {
-    justify-content: flex-start;
-}
-
-.narrow,
-.form:not(.form-grid) {
-    max-width: 760px;
-}
-
-.narrow,
 .pane,
 .pane section,
 .request,
 .request section,
-.container > section:not(.strip) {
+.container > section:not(.card) {
     display: flex;
     flex-direction: column;
     gap: var(--s3);
@@ -230,20 +224,38 @@ form {
     gap: var(--s5);
 }
 
-.request > section {
+/* Two equal columns, one when narrow. */
+.request-groups {
+    align-items: start;
+    display: grid;
+    gap: var(--s5);
+    grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr));
+}
+
+.request-column {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s5);
+    min-width: 0;
+}
+
+.request-groups section {
     border-top: 1px solid var(--line);
     padding-top: var(--s4);
 }
 
+.request-groups .form-grid > * {
+    flex-basis: 40%;
+}
+
 .pane--aside h2 {
     color: var(--muted);
-    font-size: 13px;
+    font-size: var(--small);
 }
 
 /* What does not belong with the actions above it. */
 .container .apart {
     border-top: 1px solid var(--line);
-    margin-top: var(--s4);
     padding-top: var(--s4);
 }
 
@@ -262,59 +274,47 @@ form {
     gap: var(--s6);
 }
 
-/* The sign-in state, quiet and on one line where there is room. */
-.strip {
-    align-items: center;
-    border-bottom: 1px solid var(--line);
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--s2) var(--s4);
-    padding-bottom: var(--s3);
-}
-
-.strip-body {
-    flex: 1 1 320px;
-    min-width: 0;
-}
-
-.strip details {
-    flex-basis: 100%;
-}
-
-.strip summary {
-    color: var(--blue);
-    cursor: pointer;
-    font-size: 13px;
-    width: fit-content;
-}
-
-.badge {
-    background: var(--tint);
+/* The sign-in card, and the notice that it ended. */
+.card {
     border: 1px solid var(--line);
-    border-radius: 4px;
-    font-weight: 600;
-    max-width: 100%;
-    overflow-wrap: anywhere;
-    padding: 2px 10px;
+    border-radius: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: var(--s3);
+    padding: var(--s3) var(--s4);
 }
 
-.badge--on {
-    background: #e0eaf2;
-    border-color: #c5d8e6;
+.card--line {
+    align-items: center;
+    flex-direction: row;
+    flex-wrap: wrap;
 }
 
 .banner {
     background: var(--tint);
-    border: 1px solid var(--blue);
-    border-radius: 6px;
-    padding: var(--s3) var(--s4);
+    border-color: var(--blue);
+}
+
+/* The sign-in state: the word says it, the dot is decoration. */
+.status::before {
+    background: var(--muted);
+    border-radius: 50%;
+    content: "";
+    display: inline-block;
+    height: 8px;
+    margin-right: var(--s2);
+    vertical-align: 1px;
+    width: 8px;
+}
+
+.status--on::before {
+    background: #227a4b;
 }
 
 .facts {
     display: flex;
     flex-wrap: wrap;
-    gap: var(--s2) var(--s5);
-    padding-top: var(--s2);
+    gap: var(--s2) var(--s4);
 }
 
 .facts > div {
@@ -324,12 +324,12 @@ form {
 
 .facts .k {
     color: var(--muted);
-    font-size: 12px;
+    font-size: var(--small);
 }
 
 .hint {
     color: var(--muted);
-    font-size: 13px;
+    font-size: var(--small);
     max-width: 90ch;
 }
 
@@ -337,7 +337,7 @@ form {
 .note {
     background: var(--tint);
     border-left: 3px solid var(--blue);
-    font-size: 13px;
+    font-size: var(--small);
     overflow-wrap: anywhere;
     padding: 8px 12px;
 }
@@ -360,7 +360,7 @@ form {
 /* Label and value pairs. */
 .kv {
     display: grid;
-    font-size: 13px;
+    font-size: var(--small);
     gap: 6px 16px;
     grid-template-columns: minmax(0, 180px) minmax(0, 1fr);
 }
@@ -382,26 +382,39 @@ form {
 .mono,
 code {
     font-family: var(--mono);
-    font-size: 12.5px;
+    font-size: var(--small);
 }
 
 .small {
-    font-size: 12px;
+    font-size: var(--small);
 }
 
 .user-code code {
-    font-size: 24px;
+    font-size: var(--title);
     letter-spacing: 0.08em;
 }
 
+/* The one pill, for every state. */
 .tag {
     border: 1px solid var(--line);
-    border-radius: 4px;
+    border-radius: 6px;
     color: var(--muted);
-    font-size: 11px;
+    font-size: var(--small);
     font-weight: 400;
-    padding: 1px 5px;
+    padding: 1px 6px;
     white-space: nowrap;
+}
+
+.tag--on {
+    background: #e0eaf2;
+    border-color: #c5d8e6;
+    color: var(--ink);
+}
+
+.tag--bad {
+    background: #fbefef;
+    border-color: var(--red);
+    color: var(--red);
 }
 
 pre {
@@ -409,7 +422,7 @@ pre {
     border: 1px solid var(--line);
     border-radius: 6px;
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--small);
     margin: 0;
     max-height: 440px;
     overflow: auto;
@@ -424,6 +437,7 @@ pre {
 
 .row,
 .form-actions {
+    align-items: center;
     display: flex;
     flex-wrap: wrap;
     gap: var(--s2);
@@ -473,7 +487,7 @@ pre {
 }
 
 .button-small {
-    font-size: 13px;
+    font-size: var(--small);
     min-height: var(--control-small);
     padding: 0 10px;
 }
@@ -496,16 +510,23 @@ pre {
 }
 
 /* Fixed column counts, so that a group fills its last row. */
+/* Short fields share a row and fill it; wide ones take one to themselves. */
 .form-grid {
-    display: grid;
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
     gap: var(--s4) var(--s5);
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    max-width: 1120px;
 }
 
-.form-grid--4 {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    max-width: 1600px;
+/* Half a row at most, so that a field left alone lines up with the pairs. */
+.form-grid > * {
+    flex: 1 1 260px;
+    max-width: calc(50% - var(--s5) / 2);
+    min-width: 0;
+}
+
+.form-grid > .form-row--half {
+    flex-basis: 40%;
 }
 
 .form-grid > input[type="hidden"] {
@@ -517,18 +538,68 @@ pre {
 }
 
 .form-row > label,
+.label-row > label,
 .label {
-    font-size: 13px;
     font-weight: 600;
+}
+
+.label-row {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s1) var(--s2);
+}
+
+/* "?" beside a label. The details box is dissolved into the label's row, so
+   that the "?" stays put and the opened text takes a line under both. */
+.help {
+    display: contents;
+}
+
+.help::details-content,
+.help p {
+    width: 100%;
+}
+
+.help:not([open])::details-content {
+    display: none;
+}
+
+.help summary {
+    border: 1px solid #c3ced7;
+    border-radius: 6px;
+    color: var(--blue);
+    cursor: pointer;
+    font-size: var(--small);
+    line-height: 16px;
+    list-style: none;
+    text-align: center;
+    width: 20px;
+}
+
+.help summary::-webkit-details-marker {
+    display: none;
 }
 
 .form-control {
     gap: var(--s2);
 }
 
-.form-row--wide,
+.form-grid > .form-row--wide,
 .form-grid > .form-actions {
-    grid-column: 1 / -1;
+    flex-basis: 100%;
+    max-width: none;
+}
+
+@media (max-width: 640px) {
+    .form-grid > * {
+        max-width: none;
+    }
+
+    .form-grid > .form-row--half,
+    .request-groups .form-grid > * {
+        flex-basis: 100%;
+    }
 }
 
 .short {
@@ -574,8 +645,7 @@ select {
 textarea {
     display: block;
     font-family: var(--mono);
-    font-size: 12px;
-    max-width: 1120px;
+    font-size: var(--small);
     overflow-wrap: anywhere;
     resize: vertical;
 }
@@ -604,11 +674,6 @@ input[type="checkbox"] {
     gap: var(--s2) var(--s4);
 }
 
-.scopes-list--grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr));
-}
-
 .inline-input {
     display: flex;
     gap: 8px;
@@ -630,7 +695,7 @@ input[type="checkbox"] {
     border: 1px solid var(--line);
     border-radius: 4px;
     display: inline-flex;
-    font-size: 13px;
+    font-size: var(--small);
     gap: 6px;
     max-width: 100%;
     overflow-wrap: anywhere;
@@ -652,28 +717,6 @@ input[type="checkbox"] {
     font-weight: 400;
 }
 
-/* Things to open: grants and tools. */
-.list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-}
-
-.list li {
-    align-items: center;
-    border-top: 1px solid var(--line);
-    display: flex;
-    gap: 16px;
-    justify-content: space-between;
-    padding: 10px 0;
-}
-
-.list--grid {
-    display: grid;
-    gap: 0 40px;
-    grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr));
-}
-
 /* Tables scroll inside their own wrapper, never the page. The padding keeps
    focus outlines at the edges from being clipped. */
 .table-wrap {
@@ -685,7 +728,7 @@ input[type="checkbox"] {
 .table {
     border-collapse: separate;
     border-spacing: 0;
-    font-size: 13px;
+    font-size: var(--small);
     width: 100%;
 }
 
@@ -708,7 +751,7 @@ input[type="checkbox"] {
 }
 
 .table .hint {
-    font-size: 12px;
+    font-size: var(--small);
 }
 
 .table td.mono:first-child:not(.meta-name) {
@@ -722,6 +765,10 @@ input[type="checkbox"] {
 .table .agent {
     min-width: 160px;
     overflow-wrap: anywhere;
+}
+
+.table .nowrap {
+    white-space: nowrap;
 }
 
 .meta-name {
@@ -794,19 +841,6 @@ input[type="checkbox"] {
     }
 }
 
-@media (max-width: 1360px) {
-    .form-grid--4 {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-}
-
-@media (max-width: 640px) {
-    .form-grid,
-    .form-grid--4 {
-        grid-template-columns: minmax(0, 1fr);
-    }
-}
-
 @media (max-width: 1100px) {
     .split {
         grid-template-columns: minmax(0, 1fr);
@@ -854,10 +888,6 @@ input[type="checkbox"] {
         flex: none;
     }
 
-    .nav a {
-        white-space: nowrap;
-    }
-
     .nav-group {
         padding: 0 0 0 var(--s3);
     }
@@ -871,9 +901,7 @@ input[type="checkbox"] {
     }
 
     .container {
-        --side: var(--s4);
-        --tail: 48px;
-        padding-top: 20px;
+        padding: 20px var(--s4) 48px;
     }
 }
 
@@ -898,7 +926,7 @@ input[type="checkbox"] {
 .rpc {
     color: var(--muted);
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--small);
     font-weight: 400;
     margin-left: var(--s2);
 }
@@ -921,49 +949,13 @@ input[type="checkbox"] {
 
 .server {
     color: var(--muted);
-    font-size: 12px;
+    font-size: var(--small);
     margin-top: auto;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
     padding: var(--s3) var(--s2) 0;
 }
 
 /* Discovery's values are long URLs: they wrap before the table scrolls. */
 .meta-name + td {
     overflow-wrap: anywhere;
-}
-
-/* The front page's form is long: its button stays in view, as a bar across the
-   main column. The scroll padding keeps a field reached by keyboard from ending
-   up underneath. */
-.form-actions--stuck {
-    align-items: center;
-    background: var(--page);
-    border-top: 1px solid var(--line);
-    bottom: 0;
-    box-shadow: 0 -6px 12px rgb(23 36 47 / 12%);
-    margin: 0 calc(-1 * var(--side));
-    padding: var(--s3) var(--side);
-    position: sticky;
-    z-index: 1;
-}
-
-/* The shadow says there is more underneath, so it goes once the bar comes to
-   rest, which is the container's bottom padding short of the end of the page.
-   Without scroll timelines it stays. */
-@supports (animation-timeline: scroll()) {
-    .form-actions--stuck {
-        animation: rest linear both;
-        animation-timeline: scroll(root);
-        animation-range: calc(100% - var(--tail) - 1px) calc(100% - var(--tail));
-    }
-
-    @keyframes rest {
-        to {
-            box-shadow: none;
-        }
-    }
-}
-
-html:has(.form-actions--stuck) {
-    scroll-padding-bottom: 72px;
 }

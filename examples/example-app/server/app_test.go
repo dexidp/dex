@@ -701,9 +701,12 @@ func TestProviderTools(t *testing.T) {
 	b := app.browser()
 	b.signIn(alice)
 
-	expectContains(t, b.get("/tools/discovery"), `action="/tools/discovery"`)
-	resp := b.post("/tools/discovery", nil)
+	// A tool with nothing to ask answers on the first load.
+	resp := b.get("/tools/discovery")
 	expectStatus(t, resp, http.StatusOK)
+	if strings.Contains(resp.raw, `action="/tools/discovery"`) {
+		t.Error("discovery still asks before it answers")
+	}
 	expectContains(t, resp, "Sessions and end_session: on", "Back-channel logout: off", "ID-JAG: on", "jwks_uri")
 
 	resp = b.post("/tools/keys", url.Values{"token": {app.idp.IDToken(alice, "")}})
@@ -758,7 +761,7 @@ func TestSilentCheckAnswers(t *testing.T) {
 
 		bob := fakeidp.User{Subject: "bob-sub", Name: "Bob", Email: "bob@example.com", SessionID: "sid-bob"}
 		expectRedirect(t, b.get(app.idp.Authorize(recheck(t, b), bob)), http.StatusFound, "/")
-		expectContains(t, b.get("/"), "Signed in as Bob")
+		expectContains(t, b.get("/"), signedInMarker, "bob@example.com")
 		// alice's tokens are not shown beside bob's claims.
 		expectContains(t, b.get("/tokens"), "No result yet")
 	})
@@ -938,6 +941,84 @@ func TestRetryIsNotInterrupted(t *testing.T) {
 	page := b.get("/?retry=1")
 	expectStatus(t, page, http.StatusOK)
 	expectContains(t, page, `value="typed-connector"`)
+}
+
+func TestRememberedHint(t *testing.T) {
+	app := newApp(t)
+	b := app.browser()
+	run := func() {
+		t.Helper()
+		authURL := b.loginURL(url.Values{"id_token_hint": {""}})
+		expectRedirect(t, b.get(app.idp.Authorize(authURL, alice)), http.StatusSeeOther, "/tokens")
+	}
+	empty := `name="id_token_hint" rows="4"></textarea>`
+
+	// Sent with no token to clear: the one held now is filled in.
+	run()
+	if strings.Contains(b.get("/").raw, empty) {
+		t.Error("an empty hint was remembered, though there was no token to clear")
+	}
+	// Sent empty while a token was held: cleared on purpose.
+	run()
+	expectContains(t, b.get("/"), empty)
+}
+
+func TestSessionCard(t *testing.T) {
+	app := newApp(t)
+	b := app.browser()
+	expectContains(t, b.get("/grant/password"), "Not signed in")
+	b.signIn(alice)
+
+	pages := []response{
+		b.get("/"), b.get("/device/new"), b.get("/grant/refresh"), b.get("/tokens"),
+		b.get("/tools/introspect"), b.post("/tools/keys", nil), b.get("/no-such-page"), b.get("/callback"),
+		b.post("/grant/client-credentials", url.Values{"scopes": {"openid"}}),
+	}
+	for i, page := range pages {
+		if !strings.Contains(page.body, signedInMarker) || !strings.Contains(page.body, alice.Email) {
+			t.Errorf("page %d has no sign-in card", i)
+		}
+	}
+	if strings.Contains(b.get("/admin").body, "signed-out-card") {
+		t.Error("an admin page has the card")
+	}
+}
+
+// A page that connects after the logout, having been hidden or still loading,
+// is told at once. A new sign-in is owed nothing.
+func TestEventStreamAfterLogout(t *testing.T) {
+	app := newApp(t)
+	b := app.browser()
+	b.signIn(alice)
+	expectStatus(t, app.backchannel(app.idp.LogoutToken(alice)), http.StatusOK)
+
+	told := func(wait time.Duration) bool {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), wait)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, app.url+"/events", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := b.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		for lines := bufio.NewScanner(resp.Body); lines.Scan(); {
+			if lines.Text() == "event: backchannel-logout" {
+				return true
+			}
+		}
+		return false
+	}
+	if !told(5 * time.Second) {
+		t.Error("a late stream was not told of the logout")
+	}
+	b.signIn(alice)
+	if told(300 * time.Millisecond) {
+		t.Error("a signed-in browser was told of an earlier logout")
+	}
 }
 
 // silentCheck loads the home page and expects to be sent to the provider.
@@ -1305,7 +1386,7 @@ func TestNavigation(t *testing.T) {
 
 	idp := fakeidp.New(t)
 	idp.DisableIDJAG()
-	if strings.Contains(newAppFor(t, idp).browser().get("/tools").raw, `href="/grant/id-jag"`) {
+	if strings.Contains(newAppFor(t, idp).browser().get("/").raw, `href="/grant/id-jag"`) {
 		t.Error("a grant the provider does not offer is listed")
 	}
 }
@@ -1425,7 +1506,7 @@ func TestReadingPagesCreatesNoSession(t *testing.T) {
 	app := newApp(t)
 
 	for _, path := range []string{
-		"/tools", "/tools/introspect", "/tools/verify", "/tools/userinfo",
+		"/tools/introspect", "/tools/verify", "/tools/userinfo",
 		"/grant/refresh", "/tokens", "/device", "/device/new", "/device/result", "/events",
 		"/callback?state=unknown",
 	} {

@@ -1,6 +1,7 @@
 package flows
 
 import (
+	"net/http"
 	"net/url"
 	"time"
 
@@ -15,7 +16,7 @@ const (
 	navCode   = "/"
 	navDevice = "/device/new"
 	navTokens = "/tokens"
-	navTools  = "/tools"
+	navTools  = "/tools" // the prefix of the tool pages
 )
 
 // Groups of the flow tester's navigation.
@@ -49,40 +50,58 @@ func (s *Tester) nav() []web.NavItem {
 	}
 
 	items = append(items,
-		web.NavItem{Group: groupResults, Label: "Tokens", URL: navTokens},
-		web.NavItem{Group: groupResults, Label: "All tools", URL: navTools})
+		web.NavItem{Group: groupResults, Label: "Tokens", URL: navTokens})
 	for _, t := range tools {
 		items = append(items, web.NavItem{Group: groupResults, Label: t.Title, URL: navTools + "/" + t.ID})
 	}
 	return items
 }
 
-// page builds the layout data of a flow tester page.
-func (s *Tester) page(current, title string) web.Page {
-	return web.NewPage(web.ModeFlows, title, current, s.nav())
+// page builds the layout data of a flow tester page. Call it after anything the
+// request does to the sign-in, which the card has to show.
+func (s *Tester) page(r *http.Request, current, title string) web.Page {
+	page := web.NewPage(web.ModeFlows, title, current, s.nav())
+
+	st := s.sessionState(r)
+	card := sessionCard{Ended: st.Ended, NoSessions: !s.providerSessions()}
+	if st.SignedIn() {
+		card.User, card.Token, card.Ended = st.Claims, tokenSummary(st.Token), ""
+	}
+	page.Card = card
+	return page
 }
 
-// TokenSummary is what the index page says about the tokens this browser holds.
+// sessionCard is who is signed in to this app.
+type sessionCard struct {
+	User       *session.UserClaims // nil when not signed in
+	Token      *TokenSummary
+	Ended      string // why the last sign-in ended
+	NoSessions bool   // the provider has no session to check
+}
+
+// TokenSummary is what the sign-in card says about the tokens this browser holds.
 type TokenSummary struct {
 	AccessToken  string
-	IDToken      string
 	RefreshToken bool
 	Expiry       string
 	Expired      bool
 }
 
 // tokenSummary describes a token set without printing it in full.
-func tokenSummary(token *oauth2.Token, rawIDToken string) *TokenSummary {
+func tokenSummary(token *oauth2.Token) *TokenSummary {
 	if token == nil {
 		return nil
 	}
 	s := &TokenSummary{
-		AccessToken:  abbreviate(token.AccessToken),
-		IDToken:      abbreviate(rawIDToken),
+		AccessToken:  token.AccessToken,
 		RefreshToken: token.RefreshToken != "",
 	}
+	// Shorter than elsewhere, so that the card's facts fit in one row.
+	if t := token.AccessToken; len(t) > 15 {
+		s.AccessToken = t[:8] + "…" + t[len(t)-6:]
+	}
 	if !token.Expiry.IsZero() {
-		s.Expiry = token.Expiry.Format(time.RFC3339)
+		s.Expiry = token.Expiry.UTC().Format("2 Jan 2006, 15:04 UTC") // as the admin pages write times
 		s.Expired = time.Now().After(token.Expiry)
 	}
 	return s
@@ -99,15 +118,10 @@ func abbreviate(token string) string {
 // IndexPageData holds data for the index page template.
 type IndexPageData struct {
 	web.Page
-	Scopes       []web.Option
-	Audiences    []string
-	Form         url.Values // a failed request's values, else nil
-	Ended        string     // why the last sign-in ended
-	Filled       bool       // the form holds submitted values, not the defaults
-	PKCE         bool
-	SessionCheck time.Duration
-	// ProviderSessions is false when there is no session to check.
-	ProviderSessions bool
+	Scopes    []web.Option
+	Audiences []string
+	Form      url.Values // the values to fill in, else nil
+	Filled    bool       // the form holds submitted values, not the defaults
 
 	// The authorization request options.
 	PromptValues  []string
@@ -118,9 +132,6 @@ type IndexPageData struct {
 
 	ClientID string
 	Public   bool
-
-	User  *session.UserClaims
-	Token *TokenSummary
 }
 
 // TokenPageData holds data for the token display template.
@@ -155,10 +166,4 @@ type DevicePageData struct {
 	UserCode        string
 	VerificationURI string
 	PollInterval    int
-}
-
-// ToolsPageData holds data for the token tools page.
-type ToolsPageData struct {
-	web.Page
-	Tools []Tool
 }

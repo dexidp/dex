@@ -1,11 +1,10 @@
-{{define "content"}}
+{{define "head"}}
 <div class="head">
     <h1>{{.Title}}</h1>
-    <div class="row">
-        {{if .LastGrant}}<a href="/tokens" class="button">Back to the {{.LastGrant}} tokens</a>{{end}}
-        <a href="/tools" class="button">Tools</a>
-    </div>
+    {{if .LastGrant}}<a href="/tokens">Back to the {{.LastGrant}} tokens</a>{{end}}
 </div>
-{{if .Verdict}}<p class="verdict">{{.Verdict}}</p>{{end}}
+{{end}}
+{{define "content"}}
+{{if .Verdict}}<p class="verdict">{{if eq .State "active"}}<span class="tag tag--on">active</span> {{else if .State}}<span class="tag tag--bad">{{.State}}</span> {{end}}{{.Verdict}}</p>{{end}}
 <pre class="json json--full">{{.Body}}</pre>
 {{end}}

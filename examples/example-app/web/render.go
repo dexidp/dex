@@ -27,7 +27,7 @@ type Renderer struct {
 // NewRenderer parses the embedded templates.
 func NewRenderer() (*Renderer, error) {
 	r := &Renderer{pages: make(map[string]*template.Template)}
-	for _, name := range []string{"index", "token", "device", "devicenew", "tools", "form", "result", "fragment", "admin", "detail", "error"} {
+	for _, name := range []string{"index", "token", "device", "devicenew", "form", "result", "fragment", "admin", "detail", "error"} {
 		t, err := template.ParseFS(templatesFS, "templates/layout.html", "templates/partials.html", "templates/"+name+".html")
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %v", name, err)

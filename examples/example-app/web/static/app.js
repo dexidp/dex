@@ -298,26 +298,38 @@ document.querySelectorAll(".chip-remove").forEach(function (btn) {
 
 // Back-channel logout arrives over an event stream rather than on the next page
 // load, because when it arrives is the whole point: a push that only surfaces
-// when you reload is indistinguishable from the prompt=none check this app
-// already runs on every load.
+// when you reload is indistinguishable from the prompt=none check.
+//
+// Every flow page has the card, and a browser allows six connections per host,
+// so only the visible tab holds a stream. Nothing is missed: the server sends
+// the notice again to a stream that connects after the logout.
 (function () {
     if (!window.EventSource) return;
 
-    // Only where the notice has something to say. A stream is a connection held
-    // open for as long as the page lives, and a browser allows six of them per
-    // host, so opening one from every page, the admin screens included, is how
-    // you starve the rest of the site of connections.
-    if (!document.getElementById("signed-in-card")) return;
+    // Only while there is a sign-in for the notice to end.
+    const card = document.getElementById("signed-in-card");
+    if (!card) return;
 
-    const stream = new EventSource("/events");
+    let stream = null;
+    function close() {
+        stream?.close();
+        stream = null;
+    }
+    function sync() {
+        if (document.hidden || !card.isConnected) {
+            close();
+        } else if (!stream) {
+            stream = new EventSource("/events");
+            stream.addEventListener("backchannel-logout", signedOutByDex);
+        }
+    }
+    document.addEventListener("visibilitychange", sync);
+    // Also around the back/forward cache, where a page is kept rather than closed.
+    window.addEventListener("pagehide", close);
+    window.addEventListener("pageshow", sync);
+    sync();
 
-    // Release the connection as the page goes away rather than waiting for the
-    // browser to notice, so a reload does not briefly hold two.
-    window.addEventListener("pagehide", function () {
-        stream.close();
-    });
-
-    stream.addEventListener("backchannel-logout", function (event) {
+    function signedOutByDex(event) {
         let notice = {};
         try {
             notice = JSON.parse(event.data);
@@ -326,41 +338,36 @@ document.querySelectorAll(".chip-remove").forEach(function (btn) {
         }
 
         const signedOut = document.getElementById("signed-out-card");
-        if (!signedOut || document.getElementById("backchannel-banner")) return;
+        if (!signedOut || !card.isConnected) return;
 
-        // The session is over, so the page must stop showing one. Leaving the
-        // signed-in card up next to a notice saying you are signed out is the
-        // page contradicting itself.
-        document.getElementById("signed-in-card")?.remove();
+        // The session is over, so the page must stop showing one.
+        card.remove();
         signedOut.removeAttribute("hidden");
+        close();
 
-        const card = document.createElement("section");
-        card.className = "strip banner";
-        card.id = "backchannel-banner";
+        const banner = document.createElement("section");
+        banner.className = "card banner";
+        banner.setAttribute("role", "alert");
 
+        const head = document.createElement("div");
+        head.className = "section-head";
         const title = document.createElement("h2");
         title.textContent = "Signed out by back-channel logout";
-
-        const hint = document.createElement("p");
-        hint.className = "hint";
-        const at = notice.at ? new Date(notice.at).toLocaleTimeString() : "just now";
-        hint.textContent =
-            "dex pushed a logout token to this app at " + at +
-            ". Nothing was loaded here to find that out" +
-            (notice.sid ? ", session " + notice.sid : "") + ".";
-
         const dismiss = document.createElement("button");
         dismiss.type = "button";
         dismiss.className = "button";
         dismiss.textContent = "Dismiss";
-        dismiss.addEventListener("click", function () { card.remove(); });
+        dismiss.addEventListener("click", () => banner.remove());
+        head.append(title, dismiss);
 
-        const body = document.createElement("div");
-        body.className = "strip-body";
-        body.append(title, hint);
-        card.append(body, dismiss);
-        signedOut.before(card);
-    });
+        const hint = document.createElement("p");
+        hint.className = "hint";
+        const at = notice.at ? new Date(notice.at).toLocaleTimeString() : "just now";
+        hint.textContent = "dex sent a logout token at " + at + (notice.sid ? ", session " + notice.sid : "") + ".";
+
+        banner.append(head, hint);
+        signedOut.before(banner);
+    }
 })();
 
 // On a narrow screen the navigation is one scrolling row: bring the current

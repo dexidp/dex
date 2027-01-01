@@ -13,6 +13,7 @@ type Page struct {
 	Title string
 
 	Footer Footer // at the bottom of the sidebar
+	Card   any    // the flow tester's sign-in card; nil elsewhere
 }
 
 // Footer says which server the console is talking to.

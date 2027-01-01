@@ -71,7 +71,8 @@ the Flow tester do not authenticate anything in the Admin API.
 ## Flow tester
 
 Each flow and tool is its own page. The sidebar lists browser flows, direct
-grants, then tokens and tools.
+grants, then tokens and tools. Every page starts with a card that says who is
+signed in to the app.
 
 ### Browser flows
 
@@ -97,10 +98,10 @@ type is picked.
 |---|---|---|
 | Scopes | Adds scopes, including ones you type in. | `offline_access` returns a refresh token if the connector supports it. |
 | No scope parameter | Leaves `scope` out. dex adds a client's `defaultScopes` to every request, so this asks for exactly those. | `defaultScopes` on the client, including `openid`. |
-| Cross-client audience | Asks for a token another client accepts. | That client lists `example-app` in `trustedPeers`. |
-| Connector | Sends `connector_id` and skips the connector list. | A connector with that ID. |
+| `audience` | Asks for a token another client accepts, as the scope `audience:server:client_id:<id>`. | That client lists `example-app` in `trustedPeers`. |
+| `connector_id` | Skips the connector list. | A connector with that ID. |
 | `response_type` | Code, implicit or hybrid flow. | `oauth2.responseTypes` for anything but `code`. |
-| PKCE | `S256`, `plain` or off. | `plain` is offered only if dex advertises it. |
+| `code_challenge_method` | PKCE: `S256`, `plain` or off. | `plain` is offered only if dex advertises it. |
 | `prompt` | `none`, `login`, `consent` or `select_account`. | `none` needs sessions. |
 | `max_age` | How old the sign-in at dex may be, in seconds. | Sessions. |
 | `login_hint` | Prefills the username on the password form. | The local connector or another one that uses the hint. |
@@ -126,7 +127,9 @@ dex advertises it in discovery.
 
 An Identity Assertion JWT Authorization Grant (ID-JAG) is a short-lived JWT
 naming the user, addressed to another authorization server. dex issues one
-through token exchange. The sidebar lists it when discovery advertises it, which
+through token exchange. The subject token must be an ID token dex issued to this
+client, and dex requires `connector_id` for a token exchange: the connector is
+what verifies the subject token. The sidebar lists it when discovery advertises it, which
 takes `oauth2.tokenExchange.tokenTypes`, and dex grants it only under an
 `idJAGPolicies` entry of the client. The form is filled with your ID token once
 you are signed in. The result page shows the header and claims of the grant.
@@ -139,7 +142,8 @@ you are signed in. The result page shows the header and claims of the grant.
   introspection.
 - UserInfo fetches claims with an access token.
 - Keys lists the signing keys and says which one signed a JWT.
-- Discovery prints the metadata document and summarizes what is enabled.
+- Discovery prints the metadata document and summarizes what is enabled. The app
+  itself keeps what it read at startup.
 - Refresh redeems a refresh token.
 
 A request that fails shows the error and the provider's answer, with a link back
@@ -180,13 +184,13 @@ the last sign-in ended.
 `--session-check-interval=0` turns the check off for both.
 
 Without sessions there is no check, whatever the flag says. The app's sign-in
-then lasts until its tokens can no longer be refreshed, and the front page says
-so.
+then lasts until its tokens can no longer be refreshed, and the card says so.
 
 ### Back-channel logout
 
-When a session ends at dex, dex posts a logout token to the app. An open front
+When a session ends at dex, dex posts a logout token to the app. A Flow tester
 page learns of it over server-sent events and shows a notice without a reload.
+Only the visible tab holds the stream, and a hidden one hears when it is shown.
 This needs sessions, and `backchannelLogoutURI` on the client:
 
 ```yaml
@@ -224,6 +228,16 @@ how to connect it.
 | Users | See identities, consents and MFA devices. Lock, unlock and delete. | `DEX_API_SESSIONS_IDENTITIES_CRUD` |
 | Sessions | See and end sessions, all or one user's, and that user's refresh tokens. | `DEX_API_SESSIONS_IDENTITIES_CRUD` |
 | Discovery | Read dex's metadata over gRPC. | |
+
+The API's `UpdateClient` carries no secret and no public flag. To change either,
+delete the client and create it again. `UpdatePassword` finds an entry by email
+and changes the username and the password only.
+
+Revoke a user's refresh token in Sessions, then let the app refresh: the sign-in
+ends.
+
+A client's refresh token lifetime is `standalone`, where refresh tokens outlive
+the browser session, or `session`, where they stop refreshing when it ends.
 
 A locked account is refused new logins, token exchange and refresh. Its sessions
 carry on until you terminate them.

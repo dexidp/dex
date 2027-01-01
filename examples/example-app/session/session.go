@@ -137,6 +137,10 @@ type Session struct {
 	// ended says why the last sign-in ended, until the next one.
 	ended string
 
+	// logout is the notice of a back-channel logout that ended the last
+	// sign-in, for a page that connects after it.
+	logout *Notice
+
 	// retry holds, by page, the forms to fill in again.
 	retry map[string]*Retry
 
@@ -224,6 +228,7 @@ func (s *Session) SignIn(claims *UserClaims, token *oauth2.Token, rawIDToken str
 
 	s.generation++
 	s.ended = ""
+	s.logout = nil
 	s.setTokensLocked(claims, token, rawIDToken)
 }
 
@@ -307,6 +312,7 @@ func (s *Session) signOutLocked(reason string) string {
 	// user's tokens back on screen.
 	s.last = nil
 	s.retry = nil // it may hold their tokens
+	s.logout = nil
 	s.dropDeviceLocked()
 	// lastProviderCheck deliberately survives: it records when the provider was
 	// last asked, and signing out here does not make that answer any older.
@@ -549,7 +555,8 @@ type Notice struct {
 }
 
 // Watch returns a channel carrying notices for one session, and a function that
-// stops watching. Every open page gets its own.
+// stops watching. Every open page gets its own. A session a back-channel logout
+// has already ended gets the notice at once: the page may not have heard it.
 func (st *Store) Watch(sessionID string) (<-chan Notice, func()) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -558,6 +565,11 @@ func (st *Store) Watch(sessionID string) (<-chan Notice, func()) {
 	s, ok := st.sessions[sessionID]
 	if ok {
 		s.watchers = append(s.watchers, ch)
+		s.mu.Lock()
+		if s.logout != nil {
+			ch <- *s.logout
+		}
+		s.mu.Unlock()
 	}
 
 	return ch, func() {
@@ -590,11 +602,10 @@ func (st *Store) SignOutByBackchannel(sid, subject string) int {
 	now := time.Now()
 	matched := 0
 	for _, s := range st.sessions {
-		ended, ok := s.signOutMatching(sid, subject)
+		notice, ok := s.signOutMatching(sid, subject, now)
 		if !ok {
 			continue
 		}
-		notice := Notice{At: now, SessionID: ended}
 		matched++
 
 		// Non-blocking: a page that has not drained its last notice is already
@@ -610,26 +621,26 @@ func (st *Store) SignOutByBackchannel(sid, subject string) int {
 }
 
 // signOutMatching signs the session out if a logout token naming sid and
-// subject is about it, and returns the sid it was signed in under.
-func (s *Session) signOutMatching(sid, subject string) (string, bool) {
+// subject is about it, and returns the notice of it.
+func (s *Session) signOutMatching(sid, subject string, now time.Time) (Notice, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if s.claims == nil {
-		return "", false
+		return Notice{}, false
 	}
 
 	switch {
 	case sid != "" && s.claims.SessionID != "":
 		if s.claims.SessionID != sid {
-			return "", false
+			return Notice{}, false
 		}
 	case subject != "":
 		if s.claims.Subject != subject {
-			return "", false
+			return Notice{}, false
 		}
 	default:
-		return "", false
+		return Notice{}, false
 	}
 
 	// Read the sid before signing out, which drops the claims it lives on.
@@ -639,7 +650,8 @@ func (s *Session) signOutMatching(sid, subject string) (string, bool) {
 		reason += " for session " + ended
 	}
 	s.signOutLocked(reason)
-	return ended, true
+	s.logout = &Notice{At: now, SessionID: ended}
+	return *s.logout, true
 }
 
 // sweepLocked drops expired sessions. Called on the way in, which is often

@@ -37,12 +37,12 @@ type ErrorPageData struct {
 // fail shows a failure in the app's layout.
 func (s *Tester) fail(w http.ResponseWriter, r *http.Request, f failure) {
 	data := ErrorPageData{
-		Page:        s.page(f.back, f.what),
+		Page:        s.page(r, f.back, f.what),
 		Description: f.err.Error(),
 		Back:        f.back,
 	}
 	if f.status == http.StatusNotFound {
-		data.Page = s.page("", f.what) // an unknown address is no item's page
+		data.Page = s.page(r, "", f.what) // an unknown address is no item's page
 	}
 	var answered *tokenError
 	if errors.As(f.err, &answered) && answered.code != "" {

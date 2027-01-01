@@ -57,7 +57,7 @@ var grants = []Grant{
 		ID:          "client-credentials",
 		GrantType:   grantClientCredentials,
 		Title:       "Client credentials",
-		Description: "A token for this application itself. There is no user in this flow, and so no ID token — what comes back says only which client it belongs to.",
+		Description: "A token for this app itself, with no user.",
 		Submit:      "Request token",
 		NeedsSecret: true,
 		Fields: func(c *Client, _ session.State) []web.Field {
@@ -73,7 +73,7 @@ var grants = []Grant{
 		ID:          "refresh",
 		GrantType:   grantRefreshToken,
 		Title:       "Refresh token",
-		Description: "Redeems a refresh token for a new set of tokens. dex rotates the refresh token, so the one that comes back replaces the one you sent.",
+		Description: "Trades a refresh token for new tokens.",
 		Submit:      "Redeem",
 		Fields: func(_ *Client, st session.State) []web.Field {
 			value := heldTokens(st).RefreshToken
@@ -81,7 +81,7 @@ var grants = []Grant{
 				value = st.Token.RefreshToken
 			}
 			return []web.Field{
-				{Name: "refresh_token", Label: "Refresh token", Type: "textarea", Required: true, Wide: true, Value: value},
+				{Name: "refresh_token", Label: "refresh_token", Type: "textarea", Required: true, Wide: true, Value: value},
 			}
 		},
 		Run: func(ctx context.Context, c *Client, form url.Values) (*TokenResult, error) {
@@ -95,23 +95,21 @@ var grants = []Grant{
 		ID:          "token-exchange",
 		GrantType:   grantTokenExchange,
 		Title:       "Token exchange",
-		Description: "RFC 8693. Trades a token issued elsewhere for one issued by dex.",
-		// connector_id is dex's extension to the RFC.
-		Note:   "dex requires connector_id, which is an extension to the RFC: the connector is what verifies the subject token, so it must be one that can.",
-		Submit: "Exchange",
+		Description: "Trades a token from elsewhere for a dex token.",
+		Submit:      "Exchange",
 		Fields: func(c *Client, _ session.State) []web.Field {
 			return []web.Field{
-				{Name: "subject_token", Label: "Subject token", Type: "textarea", Required: true, Wide: true, Hint: "The token you are trading in."},
-				{Name: "connector_id", Label: "Connector", Type: "text", Placeholder: "mock", Required: true, Hint: "Which connector verifies the subject token."},
+				{Name: "subject_token", Label: "subject_token", Type: "textarea", Required: true, Wide: true},
+				{Name: "connector_id", Label: "connector_id", Type: "text", Placeholder: "mock", Required: true, Hint: "Verifies the subject token."},
 				{
-					Name: "subject_token_type", Label: "Subject token type", Type: "select",
+					Name: "subject_token_type", Label: "subject_token_type", Type: "select",
 					Options: []web.Option{
 						{Value: tokenTypeAccess, Label: "Access token"},
 						{Value: tokenTypeID, Label: "ID token"},
 					},
 				},
 				{
-					Name: "requested_token_type", Label: "Requested token type", Type: "select",
+					Name: "requested_token_type", Label: "requested_token_type", Type: "select",
 					Options: []web.Option{
 						{Value: "", Label: "Default (access token)"},
 						{Value: tokenTypeID, Label: "ID token"},
@@ -143,8 +141,8 @@ var grants = []Grant{
 		ID:          "id-jag",
 		GrantType:   grantTokenExchange,
 		Title:       "Identity assertion (ID-JAG)",
-		Description: "Token exchange that returns an Identity Assertion JWT Authorization Grant: a short-lived JWT naming the user, addressed to another authorization server, which redeems it for an access token of its own.",
-		Note:        "dex issues one only to a confidential client with an idJAGPolicies entry for the audience. The subject token must be an ID token dex issued to this client.",
+		Description: "A short-lived JWT naming the user for another authorization server.",
+		Note:        "Needs an idJAGPolicies entry for the audience.",
 		Submit:      "Request ID-JAG",
 		NeedsSecret: true,
 		Available: func(c *Client) bool {
@@ -153,11 +151,11 @@ var grants = []Grant{
 		Fields: func(_ *Client, st session.State) []web.Field {
 			subject := heldIDToken(st)
 			return []web.Field{
-				{Name: "subject_token", Label: "Subject token", Type: "textarea", Required: true, Wide: true, Value: subject, Hint: "An ID token. Yours is filled in once you sign in."},
-				{Name: "audience", Label: "Audience", Type: "text", Placeholder: "https://chat.example/", Required: true, Hint: "The issuer of the authorization server that will redeem the grant."},
-				{Name: "resource", Label: "Resource", Type: "text", Hint: "Optional. An absolute URI of the API the grant is for."},
-				{Name: "scope", Label: "Scopes", Type: "text", Placeholder: "chat.read chat.history", Hint: "Optional, separated by spaces. dex grants those the policy allows."},
-				{Name: "connector_id", Label: "Connector", Type: "text", Hint: "Optional. dex reads it from the subject token."},
+				{Name: "subject_token", Label: "subject_token", Type: "textarea", Required: true, Wide: true, Value: subject, Hint: "An ID token of this client."},
+				{Name: "audience", Label: "audience", Type: "text", Placeholder: "https://chat.example/", Required: true, Hint: "Issuer of the redeeming server."},
+				{Name: "resource", Label: "resource", Type: "text", Hint: "Absolute URI of the API."},
+				{Name: "scope", Label: "scope", Type: "text", Placeholder: "chat.read chat.history", Hint: "Separated by spaces."},
+				{Name: "connector_id", Label: "connector_id", Type: "text", Hint: "Read from the token if empty."},
 			}
 		},
 		Run: func(ctx context.Context, c *Client, form url.Values) (*TokenResult, error) {
@@ -179,14 +177,14 @@ var grants = []Grant{
 		ID:          "password",
 		GrantType:   grantPassword,
 		Title:       "Password",
-		Description: "Exchanges a username and password for tokens directly.",
-		Note:        "Deprecated. The password passes through this application instead of staying at the provider, which is the thing OAuth exists to avoid. dex allows it only when oauth2.passwordConnector names a connector.",
+		Description: "Sends a username and password to dex through this app.",
+		Note:        "Needs oauth2.passwordConnector in dex.",
 		Tag:         "deprecated",
 		Submit:      "Request token",
 		Fields: func(c *Client, _ session.State) []web.Field {
 			return []web.Field{
-				{Name: "username", Label: "Username", Type: "text", Placeholder: "user@example.com", Required: true},
-				{Name: "password", Label: "Password", Type: "password", Required: true},
+				{Name: "username", Label: "username", Type: "text", Placeholder: "user@example.com", Required: true},
+				{Name: "password", Label: "password", Type: "password", Required: true},
 				c.scopeField(oidc.ScopeOpenID, "profile", "email", oidc.ScopeOfflineAccess),
 			}
 		},
@@ -245,7 +243,7 @@ func (s *Tester) handleGrantForm(w http.ResponseWriter, r *http.Request) {
 
 	st := s.sessionState(r)
 	s.web.Render(w, "form", web.FormPageData{
-		Page:        s.page("/grant/"+g.ID, g.Title),
+		Page:        s.page(r, "/grant/"+g.ID, g.Title),
 		Description: g.Description,
 		Note:        g.Note,
 		Action:      "/grant/" + g.ID,
@@ -292,5 +290,5 @@ func (s *Tester) handleGrant(w http.ResponseWriter, r *http.Request) {
 	// If the token redeemed was the signed-in session's own, dex has just
 	// rotated it; keep the session's copy usable.
 	sess.ReplaceRefreshToken(r.PostForm.Get("refresh_token"), result.RefreshToken)
-	s.renderTokens(w, result)
+	s.renderTokens(w, r, result)
 }

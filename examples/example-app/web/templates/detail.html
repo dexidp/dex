@@ -1,15 +1,17 @@
-{{define "content"}}
+{{define "head"}}
 <div class="head">
     <div>
         <h1>{{.Title}}</h1>
         <p class="hint">{{.Kind}}</p>
     </div>
     <div class="row">
-        <a href="{{.BackURL}}" class="button">Back to {{.Kind}}s</a>
+        <a href="{{.BackURL}}">Back to {{.Kind}}s</a>
         {{with .Identity}}<a href="/admin?section=sessions&amp;user_id={{.UserID}}&amp;connector_id={{.ConnectorID}}" class="button">Sessions</a>{{end}}
         {{with .Client}}<a href="/admin?section=clients&amp;mode=edit&amp;edit={{.ID}}" class="button button-primary">Edit</a>{{end}}
     </div>
 </div>
+{{end}}
+{{define "content"}}
 {{if .Notice}}<p class="verdict verdict-good" role="status">{{.Notice}}</p>{{end}}
 {{if .Error}}<p class="verdict verdict-bad" role="alert">{{.Error}}</p>{{end}}
 
@@ -21,14 +23,9 @@
     <div class="kv">
         <div class="k">ID</div><div class="v mono">{{.ID}}</div>
         <div class="k">Name</div><div class="v">{{if .Name}}{{.Name}}{{else}}<span class="hint">not set</span>{{end}}</div>
-        <div class="k">Type</div><div class="v">{{if .Public}}public, no secret{{else}}confidential{{end}}</div>
+        <div class="k">Type</div><div class="v"><span class="tag">{{if .Public}}public{{else}}confidential{{end}}</span></div>
         {{if .Secret}}<div class="k">Secret</div><div class="v mono">{{.Secret}}</div>{{end}}
     </div>
-    <p class="note">
-        The API's UpdateClient does not carry a secret or the public flag, so
-        neither can be changed here: dex expects a client that needs a new secret
-        to be deleted and created again.
-    </p>
 </section>
 </div>
 <div class="pane">
@@ -45,17 +42,17 @@
         <div class="k">Default scopes</div>
         <div class="v mono">{{range .DefaultScopes}}{{.}}<br>{{else}}<span class="hint">none</span>{{end}}</div>
         <div class="k">SSO shared with</div>
-        <div class="v mono">{{range .SSOSharedWith}}{{.}}<br>{{else}}<span class="hint">the sessions default</span>{{end}}</div>
+        <div class="v mono">{{range .SSOSharedWith}}{{.}}<br>{{else}}<span class="hint">sessions default</span>{{end}}</div>
         <div class="k">Post-logout redirect URIs</div>
-        <div class="v mono">{{range .PostLogoutRedirectURIs}}{{.}}<br>{{else}}<span class="hint">none, logout cannot redirect back</span>{{end}}</div>
+        <div class="v mono">{{range .PostLogoutRedirectURIs}}{{.}}<br>{{else}}<span class="hint">none</span>{{end}}</div>
         <div class="k">Back-channel logout URI</div>
-        <div class="v mono">{{if .BackchannelLogoutURI}}{{.BackchannelLogoutURI}}{{else}}<span class="hint">not set, this client is not notified when a session ends</span>{{end}}</div>
+        <div class="v mono">{{if .BackchannelLogoutURI}}{{.BackchannelLogoutURI}}{{else}}<span class="hint">not set</span>{{end}}</div>
         <div class="k">Grant types</div>
         <div class="v mono">{{range .GrantTypes}}{{.}}<br>{{else}}<span class="hint">unrestricted</span>{{end}}</div>
         <div class="k">Initiate login URI</div>
         <div class="v mono">{{if .InitiateLoginURI}}{{.InitiateLoginURI}}{{else}}<span class="hint">not set</span>{{end}}</div>
         <div class="k">Refresh token lifetime</div>
-        <div class="v mono">{{if eq .RefreshTokenLifetime "session"}}session: refreshing stops when the browser session ends{{else}}standalone: refresh tokens outlive the browser session{{end}}</div>
+        <div class="v mono">{{if eq .RefreshTokenLifetime "session"}}session{{else}}standalone{{end}}</div>
     </div>
 </section>
 </div>
@@ -102,13 +99,13 @@
             <label for="u_config">Config</label>
             <div class="form-control">
                 <textarea id="u_config" name="config" rows="8">{{.Config}}</textarea>
-                <small class="hint">Left empty, the stored configuration is kept.</small>
+                <small class="hint">Empty keeps the stored configuration.</small>
             </div>
         </div>
         <div class="form-row form-row--wide">
             <span class="label">Grant types</span>
             <div class="form-control">
-                <div class="scopes-list scopes-list--grid">
+                <div class="scopes-list">
                     {{range $g := $.ConnectorGrantTypes}}
                     <div class="scope-item">
                         <input type="checkbox" name="grant_types" value="{{$g.Value}}" id="cg_{{$g.Label}}"{{if $g.Selected}} checked{{end}}>
@@ -144,11 +141,6 @@
         {{if .Created}}<div class="k">First seen</div><div class="v">{{.Created}}</div>{{end}}
         {{if .LastLogin}}<div class="k">Last sign-in</div><div class="v">{{.LastLogin}}</div>{{end}}
     </div>
-    <p class="note">
-        None of this is editable: it is what the connector said about the user at
-        their last sign-in, and dex re-records it at the next one. For the local
-        connector, the entry behind it is in the Passwords section.
-    </p>
 </section>
 <section>
     <h2>Consents</h2>
@@ -175,9 +167,8 @@
         {{end}}
     </table>
     </div>
-    <p class="hint">Revoking one puts the consent screen back in front of the user for that client.</p>
     {{else}}
-    <p class="hint">Nothing approved yet, or the client skips the consent screen.</p>
+    <p class="hint">No consents.</p>
     {{end}}
 </section>
 <section>
@@ -238,7 +229,7 @@
             <input type="hidden" name="user_id" value="{{.UserID}}">
             <input type="hidden" name="connector_id" value="{{.ConnectorID}}">
             <input type="hidden" name="back" value="/admin/user/{{.ConnectorID}}/{{.UserID}}">
-            <p class="hint">Clears every factor above at once; the user enrols again on their next sign-in.</p>
+            <p class="hint">Clears every factor above.</p>
             <div class="form-actions"><button type="submit" class="button button-danger">Reset all MFA</button></div>
         </form>
     </div>
@@ -252,13 +243,9 @@
     <h2>Account lock</h2>
     <div class="kv">
         <div class="k">State</div>
-        <div class="v">{{if .LockedUntil}}<span class="tag">locked</span> until {{.LockedUntil}}{{else}}not locked{{end}}</div>
+        <div class="v">{{if .LockedUntil}}<span class="tag tag--bad">locked</span> until {{.LockedUntil}}{{else}}<span class="tag tag--on">not locked</span>{{end}}</div>
     </div>
-    <p class="hint">
-        A locked account is refused new logins, token exchange and refresh tokens.
-        Its current sessions carry on until they are terminated. Needs sessions
-        enabled in dex.
-    </p>
+    <p class="hint">Current sessions stay until terminated.</p>
     <form action="/admin/identity/lock" method="post" class="form short">
         <input type="hidden" name="user_id" value="{{.UserID}}">
         <input type="hidden" name="connector_id" value="{{.ConnectorID}}">
@@ -286,11 +273,7 @@
 </div>
 <section class="apart">
     <h2>Delete identity</h2>
-    <p class="hint">
-        Removes everything dex holds about this user: the identity, sessions,
-        refresh tokens and, for the local connector, the password entry. The next
-        sign-in through another connector records the user again.
-    </p>
+    <p class="hint">Removes identity, sessions, refresh tokens and password.</p>
     <form action="/admin/identity/delete" method="post" data-confirm="Delete the identity of {{if .Email}}{{.Email}}{{else}}{{.UserID}}{{end}}?">
         <input type="hidden" name="section" value="identities">
         <input type="hidden" name="user_id" value="{{.UserID}}">

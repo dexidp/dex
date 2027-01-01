@@ -1,61 +1,26 @@
-{{define "content"}}
+{{define "head"}}
 <div class="head">
     <h1>Authorization code</h1>
-    <p class="hint">{{if .Public}}public client{{else}}confidential client{{end}}, client ID <span class="mono">{{.ClientID}}</span></p>
+    <p class="hint"><span class="tag">{{if .Public}}public client{{else}}confidential client{{end}}</span> <span class="mono">{{.ClientID}}</span></p>
 </div>
-{{if .User}}
-<section class="strip" id="signed-in-card">
-    <p class="k">App session</p>
-    <p class="badge badge--on">Signed in as {{if .User.Name}}{{.User.Name}}{{else if .User.Email}}{{.User.Email}}{{else}}{{.User.Subject}}{{end}}</p>
-    <p class="hint strip-body">
-        {{if not .ProviderSessions}}The provider has no sessions, so this app's sign-in lasts until its tokens can no longer be refreshed.
-        {{else if .SessionCheck}}Loading this page confirms the session with dex using prompt=none, so signing out of dex elsewhere ends this session too.{{end}}
-    </p>
-    <div class="row">
-        <a href="/tools" class="button">Inspect tokens</a>
-        <form action="/logout" method="post">
-            <button type="submit" class="button">Log out</button>
-        </form>
-    </div>
-    <details>
-        <summary>Session details</summary>
-        <div class="facts">
-            {{if .User.Email}}<div><div class="k">Email</div><div class="v">{{.User.Email}}</div></div>{{end}}
-            <div><div class="k">Subject</div><div class="v mono">{{.User.Subject}}</div></div>
-            {{if .User.SessionID}}<div><div class="k">Session (sid)</div><div class="v mono">{{.User.SessionID}}</div></div>{{end}}
-            {{with .Token}}
-            {{if .AccessToken}}<div><div class="k">Access token</div><div class="v mono">{{.AccessToken}}</div></div>{{end}}
-            {{if .Expiry}}<div><div class="k">Expires</div><div class="v">{{.Expiry}}{{if .Expired}} (expired, refreshing on next load){{end}}</div></div>{{end}}
-            <div><div class="k">Refresh token</div><div class="v">{{if .RefreshToken}}held{{else}}none, request offline_access to get one{{end}}</div></div>
-            {{end}}
-        </div>
-    </details>
-</section>
 {{end}}
-{{/* Rendered whichever way round, so a back-channel logout can swap the two
-     without the page having to build markup the template already owns. */}}
-<section class="strip" id="signed-out-card"{{if .User}} hidden{{end}}>
-    <p class="k">App session</p>
-    <p class="badge">Not signed in</p>
-    <p class="hint strip-body">
-        {{if .Ended}}App session ended: {{.Ended}}.<br>{{end}}
-        The example client for <b>dex</b>. Run the flow below to sign in; the
-        <a href="https://github.com/dexidp/dex/blob/master/examples/example-app/README.md" target="_blank" rel="noopener">README</a>
-        explains each one.
-    </p>
-</section>
-
+{{define "content"}}
 <form action="/login" method="post" id="login-form" class="request">
-    <p class="hint">Redirects to dex and comes back with a code, or with tokens in the URL fragment for other response types.{{if .PKCE}} PKCE is on by default.{{end}}</p>
-
+    <div class="request-groups">
+    <div class="request-column">
     <section>
-        <h2>What to ask for</h2>
+        <h2>Request</h2>
         <div class="form-row">
-            <span class="label">Scopes</span>
+            <div class="label-row">
+                    <span class="label">scope</span>
+                    <details class="help"><summary aria-label="About scope">?</summary><p class="hint">openid is always sent. offline_access returns a refresh token.</p></details>
+                </div>
             <div class="form-control">
                 {{template "scope-picker" .Scopes}}
-                <label class="checkbox"><input type="checkbox" id="no_scope" name="no_scope" value="1"{{if .Form.Get "no_scope"}} checked{{end}}> send no scope parameter (dex applies the client's default scopes)</label>
-                <small class="hint">dex adds a client's default scopes to every request. Without a scope parameter they are all that is requested, so they have to include openid.</small>
+                <div class="label-row">
+                    <label class="checkbox"><input type="checkbox" id="no_scope" name="no_scope" value="1"{{if .Form.Get "no_scope"}} checked{{end}}> send no scope</label>
+                    <details class="help"><summary aria-label="About sending no scope">?</summary><p class="hint">dex then uses the client's default scopes, which must include openid.</p></details>
+                </div>
             </div>
         </div>
         {{template "audience" .Audiences}}
@@ -63,36 +28,39 @@
 
     <section>
         <h2>Response</h2>
-        <div class="form-grid form-grid--4">
+        <div class="form-grid">
             <div class="form-row">
-                <label for="response_type">response_type</label>
+                <div class="label-row">
+                    <label for="response_type">response_type</label>
+                    <details class="help"><summary aria-label="About response_type">?</summary><p class="hint">Anything but code needs oauth2.responseTypes in dex.</p></details>
+                </div>
                 <div class="form-control">
                     <select id="response_type" name="response_type">
                         {{range .ResponseTypes}}<option value="{{.}}"{{if eq . ($.Form.Get "response_type")}} selected{{end}}>{{.}}</option>{{end}}
                     </select>
-                    <small class="hint">dex enables values other than code with oauth2.responseTypes in its config.</small>
                 </div>
             </div>
             <div class="form-row">
-                <label for="pkce">PKCE</label>
+                <label for="pkce">code_challenge_method</label>
                 <div class="form-control">
                     <select id="pkce" name="pkce"{{if .Public}} disabled{{end}}>
                         {{range .PKCEChoices}}<option value="{{.}}"{{if eq . (or ($.Form.Get "pkce") $.DefaultPKCE)}} selected{{end}}>{{.}}</option>{{end}}
                     </select>
-                    <small class="hint">Used when the response type includes code.{{if .Public}} A public client always sends S256.{{end}}</small>
+                    {{if .Public}}<small class="hint">Public clients always send S256.</small>{{end}}
                 </div>
             </div>
         </div>
     </section>
+    </div>
 
     <section>
-        <h2>Sign-in at dex</h2>
-        <div class="form-grid form-grid--4">
+        <h2>Sign-in</h2>
+        <div class="form-grid">
             <div class="form-row">
-                <label for="connector_id">Connector</label>
+                <label for="connector_id">connector_id</label>
                 <div class="form-control">
                     <input type="text" id="connector_id" name="connector_id" value="{{.Form.Get "connector_id"}}" placeholder="connector id">
-                    <small class="hint">Skips dex's connector selection screen.</small>
+                    <small class="hint">Skips connector selection.</small>
                 </div>
             </div>
             <div class="form-row">
@@ -108,29 +76,30 @@
                 <label for="max_age">max_age</label>
                 <div class="form-control">
                     <input type="number" min="0" id="max_age" name="max_age" value="{{.Form.Get "max_age"}}" placeholder="seconds">
-                    <small class="hint">How old the sign-in at dex may be. Empty is not sent.</small>
                 </div>
             </div>
             <div class="form-row">
                 <label for="login_hint">login_hint</label>
                 <div class="form-control">
                     <input type="text" id="login_hint" name="login_hint" value="{{.Form.Get "login_hint"}}" placeholder="user@example.com">
-                    <small class="hint">Prefills the username on dex's password form.</small>
                 </div>
             </div>
             <div class="form-row form-row--wide">
-                <label for="id_token_hint">id_token_hint</label>
+                <div class="label-row">
+                    <label for="id_token_hint">id_token_hint</label>
+                    <details class="help"><summary aria-label="About id_token_hint">?</summary><p class="hint">Filled with this app's ID token. Clear it to send none.</p></details>
+                </div>
                 <div class="form-control">
                     <textarea id="id_token_hint" name="id_token_hint" rows="4">{{.IDToken}}</textarea>
-                    <small class="hint">Prefilled with this app's ID token when signed in. Paste another one to test, or clear it to send none.</small>
                 </div>
             </div>
         </div>
     </section>
+    </div>
 
-    <div class="form-actions form-actions--stuck">
+    <div class="form-actions">
         <button type="submit" class="button button-primary">Run authorization code</button>
-        {{if .Filled}}<a href="/?reset=1">Reset to defaults</a>{{end}}
+        {{if .Filled}}<a href="/?reset=1" class="button">Reset to defaults</a>{{end}}
     </div>
 </form>
 {{end}}

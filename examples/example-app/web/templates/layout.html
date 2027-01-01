@@ -23,9 +23,11 @@
                 {{else}}<p class="nav-off">{{if .Label}}<span>{{.Label}}</span> {{end}}<small>{{.Note}}</small></p>{{end}}
                 {{end}}
             </nav>
-            {{if .Footer.Version}}<p class="server">dex <span class="mono">{{.Footer.Version}}</span>{{if .Footer.Issuer}}<br>issuer <span class="mono">{{.Footer.Issuer}}</span>{{end}}</p>{{end}}
+            {{if .Footer.Version}}<p class="server">dex <span class="mono">{{.Footer.Version}}</span>{{if .Footer.Issuer}}<br>issuer<br><span class="mono">{{.Footer.Issuer}}</span>{{end}}</p>{{end}}
         </header>
         <main class="container">
+            {{block "head" .}}<div class="head"><h1>{{.Title}}</h1></div>{{end}}
+            {{with .Card}}{{template "session-card" .}}{{end}}
             {{template "content" .}}
         </main>
     </div>

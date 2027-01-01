@@ -21,7 +21,6 @@ import (
 type Tool struct {
 	ID          string // URL segment: /tools/{id}
 	Title       string
-	Summary     string // on the tools page
 	Description string // on the form
 	Submit      string
 	Fields      formFields
@@ -30,13 +29,12 @@ type Tool struct {
 	Run func(ctx context.Context, c *Client, form url.Values) (*web.Result, error)
 }
 
-// tools are the tools, in the order the tools page lists them.
+// tools are the tools, in the order the navigation lists them.
 var tools = []Tool{
 	{
 		ID:          "introspect",
 		Title:       "Introspection",
-		Summary:     "Ask dex whether a token is still active.",
-		Description: "Asks dex what it makes of a token — access, ID or refresh. This is the only way to learn that one has been revoked: a revoked token still has a valid signature.",
+		Description: "Asks dex whether a token is still active.",
 		Submit:      "Introspect",
 		Fields: func(_ *Client, st session.State) []web.Field {
 			tokens := heldTokens(st)
@@ -55,12 +53,10 @@ var tools = []Tool{
 
 			return []web.Field{
 				{
-					Name: "token", Label: "Token", Type: "textarea", Required: true, Wide: true, Value: tokens.AccessToken, Options: held,
-					Hint: "Any token dex issued.",
+					Name: "token", Label: "token", Type: "textarea", Required: true, Wide: true, Value: tokens.AccessToken, Options: held,
 				},
 				{
-					Name: "token_type_hint", Label: "Type hint", Type: "select",
-					Hint: "Optional — dex works the type out from the token itself and only logs a mismatch.",
+					Name: "token_type_hint", Label: "token_type_hint", Type: "select",
 					Options: []web.Option{
 						{Value: "", Label: "no hint"},
 						{Value: "access_token", Label: "access_token"},
@@ -75,8 +71,7 @@ var tools = []Tool{
 	{
 		ID:          "verify",
 		Title:       "Local verification",
-		Summary:     "Check a JWT's signature and claims against the issuer's keys.",
-		Description: "Checks the signature against the issuer's published keys and reads the claims, the way a resource server would. It says nothing about revocation.",
+		Description: "Checks signature and claims here, not revocation.",
 		Submit:      "Verify",
 		Fields: func(_ *Client, st session.State) []web.Field {
 			return []web.Field{
@@ -88,12 +83,11 @@ var tools = []Tool{
 	{
 		ID:          "userinfo",
 		Title:       "UserInfo",
-		Summary:     "Fetch claims with an access token.",
-		Description: "Calls the provider's UserInfo endpoint with an access token, which is how a client gets claims it did not ask to have in the ID token.",
+		Description: "Fetches claims with an access token.",
 		Submit:      "Call UserInfo",
 		Fields: func(_ *Client, st session.State) []web.Field {
 			return []web.Field{
-				{Name: "access_token", Label: "Access token", Type: "textarea", Required: true, Wide: true, Value: heldTokens(st).AccessToken},
+				{Name: "access_token", Label: "access_token", Type: "textarea", Required: true, Wide: true, Value: heldTokens(st).AccessToken},
 			}
 		},
 		Run: userInfo,
@@ -101,8 +95,7 @@ var tools = []Tool{
 	{
 		ID:          "keys",
 		Title:       "Keys",
-		Summary:     "List the issuer's signing keys and find the one that signed a token.",
-		Description: "Fetches the key set at jwks_uri. Given a JWT, it names the key the token's header points at by kid. It does not check the signature; local verification does.",
+		Description: "Lists the signing keys of the issuer.",
 		Submit:      "Fetch keys",
 		Fields: func(_ *Client, st session.State) []web.Field {
 			token := heldTokens(st).IDToken
@@ -110,19 +103,16 @@ var tools = []Tool{
 				token = st.IDToken
 			}
 			return []web.Field{
-				{Name: "token", Label: "JWT", Type: "textarea", Wide: true, Value: token, Hint: "Optional."},
+				{Name: "token", Label: "JWT", Type: "textarea", Wide: true, Value: token},
 			}
 		},
 		Run: keys,
 	},
 	{
-		ID:          "discovery",
-		Title:       "Discovery",
-		Summary:     "Read the provider's metadata and what it says is enabled.",
-		Description: "Fetches /.well-known/openid-configuration again, so a change to dex's config shows without restarting this app. The app itself keeps what it read at startup.",
-		Submit:      "Fetch",
-		Fields:      func(*Client, session.State) []web.Field { return nil },
-		Run:         discoveryDocument,
+		ID:     "discovery",
+		Title:  "Discovery",
+		Fields: func(*Client, session.State) []web.Field { return nil },
+		Run:    discoveryDocument,
 	},
 }
 
@@ -239,11 +229,11 @@ func introspect(ctx context.Context, c *Client, form url.Values) (*web.Result, e
 	}
 	_ = json.Unmarshal(body, &result) // an unreadable answer is not an active token
 
-	verdict := "The provider says this token is active."
+	verdict, state := "The provider says this token is active.", "active"
 	if !result.Active {
-		verdict = "The provider says this token is not active — expired, revoked, or never issued by it."
+		verdict, state = "The provider says this token is not active: expired, revoked, or not its own.", "inactive"
 	}
-	return &web.Result{Verdict: verdict, Body: web.IndentJSON(body)}, nil
+	return &web.Result{Verdict: verdict, State: state, Body: web.IndentJSON(body)}, nil
 }
 
 // verify checks a token's signature and claims locally, as a resource server
@@ -299,11 +289,6 @@ func findTool(id string) (Tool, bool) {
 	return Tool{}, false
 }
 
-// handleTools lists the tools.
-func (s *Tester) handleTools(w http.ResponseWriter, _ *http.Request) {
-	s.web.Render(w, "tools", ToolsPageData{Page: s.page(navTools, "Tools"), Tools: tools})
-}
-
 // handleToolForm serves the parameters of one tool.
 func (s *Tester) handleToolForm(w http.ResponseWriter, r *http.Request) {
 	t, ok := findTool(r.PathValue("id"))
@@ -313,12 +298,18 @@ func (s *Tester) handleToolForm(w http.ResponseWriter, r *http.Request) {
 	}
 
 	st := s.sessionState(r)
+	fields := t.Fields(s.Client, st)
+	// With nothing to ask, the page is the result.
+	if len(fields) == 0 {
+		s.runTool(w, r, t, nil)
+		return
+	}
 	s.web.Render(w, "form", web.FormPageData{
-		Page:        s.page(navTools+"/"+t.ID, t.Title),
+		Page:        s.page(r, navTools+"/"+t.ID, t.Title),
 		Description: t.Description,
 		Action:      "/tools/" + t.ID,
 		Submit:      t.Submit,
-		Fields:      refill(t.Fields(s.Client, st), retryForm(r, st, navTools+"/"+t.ID)),
+		Fields:      refill(fields, retryForm(r, st, navTools+"/"+t.ID)),
 	})
 }
 
@@ -342,14 +333,20 @@ func (s *Tester) handleTool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := t.Run(r.Context(), s.Client, r.PostForm)
+	s.runTool(w, r, t, r.PostForm)
+}
+
+// runTool shows what a tool answers to form.
+func (s *Tester) runTool(w http.ResponseWriter, r *http.Request, t Tool, form url.Values) {
+	failed := failure{status: http.StatusBadGateway, what: t.Title, back: navTools + "/" + t.ID, form: form}
+	result, err := t.Run(r.Context(), s.Client, form)
 	if err != nil {
-		failed.status, failed.err = http.StatusBadGateway, fmt.Errorf("%s failed: %w", t.Title, err)
+		failed.err = fmt.Errorf("%s failed: %w", t.Title, err)
 		s.fail(w, r, failed)
 		return
 	}
 
-	data := web.ResultPageData{Page: s.page(navTools+"/"+t.ID, t.Title), Result: *result}
+	data := web.ResultPageData{Page: s.page(r, navTools+"/"+t.ID, t.Title), Result: *result}
 	if last := s.sessionState(r).Last; last != nil {
 		data.LastGrant = last.Grant
 	}

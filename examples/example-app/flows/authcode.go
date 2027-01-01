@@ -70,16 +70,11 @@ func (s *Tester) handleIndex(w http.ResponseWriter, r *http.Request) {
 		form = kept.Form
 	}
 	data := IndexPageData{
-		Page:         s.page(navCode, "Authorization code"),
-		Form:         form,
-		Scopes:       scopeOptions(s.scopesSupported, form),
-		Audiences:    form["cross_client"],
-		Ended:        st.Ended,
-		Filled:       form != nil,
-		PKCE:         s.defaultPKCE() != pkceOff,
-		SessionCheck: s.sessionCheckInterval,
-
-		ProviderSessions: s.providerSessions(),
+		Page:      s.page(r, navCode, "Authorization code"),
+		Form:      form,
+		Scopes:    scopeOptions(s.scopesSupported, form),
+		Audiences: form["cross_client"],
+		Filled:    form != nil,
 
 		PromptValues:  promptValues,
 		ResponseTypes: s.responseTypeChoices(),
@@ -90,10 +85,7 @@ func (s *Tester) handleIndex(w http.ResponseWriter, r *http.Request) {
 		Public:   s.public(),
 	}
 	if st.SignedIn() {
-		data.User = st.Claims
-		data.Ended = ""
 		data.IDToken = heldIDToken(st)
-		data.Token = tokenSummary(st.Token, st.IDToken)
 	}
 
 	// A remembered hint gives way to the token held now, unless it was cleared.
@@ -197,6 +189,11 @@ func (s *Tester) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, failure{status: http.StatusBadRequest, what: "Authorization code", back: navCode, err: err, form: r.PostForm})
 		return
 	}
+	// The page fills the hint with a held token, so an empty one is a choice only
+	// if there was a token to clear. Otherwise it is not remembered.
+	if st := sess.State(); strings.TrimSpace(r.PostForm.Get("id_token_hint")) == "" && !(st.SignedIn() && heldIDToken(st) != "") {
+		r.PostForm.Del("id_token_hint")
+	}
 	o.form = r.PostForm
 	s.startAuth(w, r, sess, o)
 }
@@ -232,7 +229,7 @@ func (s *Tester) takeAuth(w http.ResponseWriter, r *http.Request, state string) 
 func (s *Tester) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 	// With neither, the answer is in the fragment, which only the page can read.
 	if q := r.URL.Query(); !q.Has("code") && !q.Has("error") {
-		s.web.Render(w, "fragment", FragmentPageData{Page: s.page(navCode, "Response"), Action: s.fragmentPath()})
+		s.web.Render(w, "fragment", FragmentPageData{Page: s.page(r, navCode, "Authorization response"), Action: s.fragmentPath()})
 		return
 	}
 

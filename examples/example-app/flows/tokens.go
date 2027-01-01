@@ -101,9 +101,9 @@ func heldIDToken(st session.State) string {
 }
 
 // renderTokens shows the result of a flow.
-func (s *Tester) renderTokens(w http.ResponseWriter, result *TokenResult) {
+func (s *Tester) renderTokens(w http.ResponseWriter, r *http.Request, result *TokenResult) {
 	data := TokenPageData{
-		Page:        s.page(navTokens, "Tokens"),
+		Page:        s.page(r, navTokens, "Tokens"),
 		TokenResult: result,
 	}
 	if u, err := url.Parse(result.AuthURL); err == nil {
@@ -139,10 +139,10 @@ func (s *Tester) renderTokens(w http.ResponseWriter, result *TokenResult) {
 func (s *Tester) handleTokens(w http.ResponseWriter, r *http.Request) {
 	st := s.sessionState(r)
 	if st.Last == nil {
-		s.web.Render(w, "token", TokenPageData{Page: s.page(navTokens, "Tokens")})
+		s.web.Render(w, "token", TokenPageData{Page: s.page(r, navTokens, "Tokens")})
 		return
 	}
-	s.renderTokens(w, st.Last)
+	s.renderTokens(w, r, st.Last)
 }
 
 // decodeJWTClaims pretty-prints a JWT payload without verifying it: this is for

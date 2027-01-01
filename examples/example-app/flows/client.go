@@ -265,10 +265,9 @@ func (c *Client) scopeField(defaults ...string) web.Field {
 
 	return web.Field{
 		Name:    "scopes",
-		Label:   "Scopes",
+		Label:   "scope",
 		Type:    "scopes",
 		Wide:    true,
 		Options: options,
-		Hint:    "What the token should be good for. Add any the provider does not advertise.",
 	}
 }

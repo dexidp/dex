@@ -1,13 +1,14 @@
-{{define "content"}}
-{{if not .TokenResult}}
-<div class="head"><h1>Tokens</h1></div>
-<p class="hint">No result yet. Run a flow or a grant, and what it returns is shown here.</p>
-<div class="form-actions"><a href="/" class="button button-primary">Go to authorization code</a></div>
-{{else}}
+{{define "head"}}
 <div class="head">
     <h1>Tokens</h1>
-    <p class="hint">Last result: {{.Grant}} grant{{if not .At.IsZero}}, {{.At.Format "15:04:05 MST"}}{{end}}</p>
+    {{with .TokenResult}}<p class="hint">Last result: {{.Grant}} grant{{if not .At.IsZero}}, {{.At.Format "15:04:05 MST"}}{{end}}</p>{{end}}
 </div>
+{{end}}
+{{define "content"}}
+{{if not .TokenResult}}
+<p class="hint">No result yet.</p>
+<p><a href="/">Go to authorization code</a></p>
+{{else}}
 <div class="split{{if not (or .AuthURL .FragmentParams .TokenRequest .RawResponse)}} split--one{{end}}">
     <div class="pane">
         <div class="kv">

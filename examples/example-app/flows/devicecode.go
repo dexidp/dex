@@ -28,7 +28,7 @@ func (s *Tester) handleDeviceForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.web.Render(w, "devicenew", DeviceFormPageData{
-		Page:   s.page(navDevice, "Device code"),
+		Page:   s.page(r, navDevice, "Device code"),
 		Scopes: scopeOptions(s.scopesSupported, nil),
 	})
 }
@@ -137,7 +137,7 @@ func (s *Tester) handleDeviceStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.web.Render(w, "device", DevicePageData{
-		Page:            s.page(navDevice, "Device code"),
+		Page:            s.page(r, navDevice, "Device code"),
 		UserCode:        device.UserCode,
 		VerificationURI: device.VerificationURI,
 		PollInterval:    device.PollInterval,
