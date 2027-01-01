@@ -100,16 +100,14 @@ func (h *Handler) handleConnectorLogin(w http.ResponseWriter, r *http.Request) {
 
 		// id_token_hint logic (OIDC Core 1.0 3.1.2.1):
 		// When a hint is provided, verify that the session user matches.
-		if hintSubject != "" {
-			if !sessionMatchesHint(session, hintSubject) {
-				// Clear the session if the user is different from the hint.
-				session = nil
-			}
-			if session == nil && prompt.None() {
+		if hintSubject != "" && !sessionMatchesHint(session, hintSubject) {
+			if session != nil && prompt.None() {
 				// Cannot authenticate silently with prompt=none.
 				h.redirectWithError(w, r, authReq, oauth2.LoginRequired, "id_token_hint does not match authenticated user")
 				return
 			}
+			// Clear the session if the user is different from the hint.
+			session = nil
 		}
 
 		if !prompt.Login() {

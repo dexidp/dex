@@ -143,7 +143,7 @@ func (h *Handler) handleAuthorization(w http.ResponseWriter, r *http.Request) {
 
 	if prompt.None() {
 		// Cannot authenticate silently with prompt=none.
-		h.redirectWithError(w, r, authReq, oauth2.LoginRequired, "id_token_hint does not match authenticated user")
+		h.redirectWithError(w, r, authReq, oauth2.LoginRequired, "User not authenticated")
 		return
 	}
 
