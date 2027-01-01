@@ -5,7 +5,6 @@ import (
 	"crypto/x509"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"net/http/httputil"
 	"os"
@@ -14,43 +13,26 @@ import (
 
 // newHTTPClient creates an *http.Client with optional custom root CAs and debug logging.
 func newHTTPClient(rootCAs string, debug bool) (*http.Client, error) {
-	var client *http.Client
+	transport := http.DefaultTransport.(*http.Transport).Clone()
 
 	if rootCAs != "" {
-		tlsConfig := &tls.Config{RootCAs: x509.NewCertPool()}
+		pool := x509.NewCertPool()
 		rootCABytes, err := os.ReadFile(rootCAs)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read root-ca: %v", err)
 		}
-		if !tlsConfig.RootCAs.AppendCertsFromPEM(rootCABytes) {
+		if !pool.AppendCertsFromPEM(rootCABytes) {
 			return nil, fmt.Errorf("no certs found in root CA file %q", rootCAs)
 		}
-		client = &http.Client{
-			Transport: &http.Transport{
-				TLSClientConfig: tlsConfig,
-				Proxy:           http.ProxyFromEnvironment,
-				DialContext: (&net.Dialer{
-					Timeout:   30 * time.Second,
-					KeepAlive: 30 * time.Second,
-				}).DialContext,
-				TLSHandshakeTimeout:   10 * time.Second,
-				ExpectContinueTimeout: 1 * time.Second,
-			},
+		if transport.TLSClientConfig == nil {
+			transport.TLSClientConfig = &tls.Config{}
 		}
+		transport.TLSClientConfig.RootCAs = pool
 	}
 
+	client := &http.Client{Transport: transport, Timeout: 30 * time.Second}
 	if debug {
-		if client == nil {
-			client = &http.Client{
-				Transport: debugTransport{http.DefaultTransport},
-			}
-		} else {
-			client.Transport = debugTransport{client.Transport}
-		}
-	}
-
-	if client == nil {
-		client = http.DefaultClient
+		client.Transport = debugTransport{transport}
 	}
 
 	return client, nil

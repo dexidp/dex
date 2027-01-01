@@ -15,7 +15,9 @@
     </div>
     <div class="form-actions">
         <a href="/tools" class="button">Inspect tokens</a>
-        <a href="/logout" class="button button-secondary">Log out</a>
+        <form action="/logout" method="post">
+            <button type="submit" class="button button-secondary">Log out</button>
+        </form>
     </div>
     {{if .SessionCheck}}
     <p class="hint">Re-checked with the provider every {{.SessionCheck}} using prompt=none, so signing out of dex elsewhere ends this session too.</p>

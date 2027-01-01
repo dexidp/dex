@@ -202,6 +202,7 @@ func (s *Server) handleDeviceComplete(w http.ResponseWriter, r *http.Request) {
 	rawIDToken, _ := token.Extra("id_token").(string)
 	if claims, raw, err := s.claimsFromToken(r, token); err == nil {
 		s.sessions.SignIn(sess, claims, token, raw)
+		s.sessions.Rotate(w, sess, s.secureCookies())
 		rawIDToken = raw
 	}
 

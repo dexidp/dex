@@ -260,6 +260,11 @@ func (s *Server) completeAuth(w http.ResponseWriter, r *http.Request, sess *sess
 	}
 
 	s.sessions.SignIn(sess, claims, token, rawIDToken)
+	if !pending.Silent {
+		// A new ID on sign-in keeps a cookie planted beforehand from following
+		// the user into the signed-in session.
+		s.sessions.Rotate(w, sess, s.secureCookies())
+	}
 	return nil
 }
 

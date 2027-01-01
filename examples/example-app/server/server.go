@@ -185,9 +185,15 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) *session.Sessio
 		return sess
 	}
 
-	sess := s.sessions.FromRequest(w, r, strings.HasPrefix(s.redirectURI, "https://"))
+	sess := s.sessions.FromRequest(w, r, s.secureCookies())
 	*r = *r.WithContext(context.WithValue(r.Context(), sessionKey{}, sess))
 	return sess
+}
+
+// secureCookies reports whether the app is served over HTTPS, judging by its
+// redirect URI.
+func (s *Server) secureCookies() bool {
+	return strings.HasPrefix(s.redirectURI, "https://")
 }
 
 // routes builds the HTTP handler with all application routes.
@@ -198,7 +204,7 @@ func (s *Server) routes() http.Handler {
 
 	mux.HandleFunc("GET /{$}", s.handleIndex)
 	mux.HandleFunc("POST /login", s.handleLogin)
-	mux.HandleFunc("GET /logout", s.handleLogout)
+	mux.HandleFunc("POST /logout", s.handleLogout)
 
 	// Back-channel logout. The provider POSTs here directly, so it takes no
 	// session cookie and belongs to no browser. The event stream is the other
@@ -263,7 +269,9 @@ func (s *Server) routes() http.Handler {
 		mux.HandleFunc("POST /admin/refresh/revoke", s.handleAdminRevokeRefresh)
 	}
 
-	return mux
+	// Refuse cross-origin form posts, which would otherwise let any web page act
+	// through this app. Server-to-server calls such as back-channel logout pass.
+	return http.NewCrossOriginProtection().Handler(mux)
 }
 
 // Run starts the HTTP(S) server with graceful shutdown on SIGINT/SIGTERM.

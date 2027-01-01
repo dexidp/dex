@@ -129,17 +129,36 @@ func (st *Store) FromRequest(w http.ResponseWriter, r *http.Request, secure bool
 	}
 	st.sessions[s.ID] = s
 
+	setCookie(w, s.ID, secure)
+
+	return s
+}
+
+// Rotate moves the session to a fresh ID and sends the browser the matching
+// cookie. The session itself, and everything on it, stays the same; the old ID
+// stops resolving.
+func (st *Store) Rotate(w http.ResponseWriter, s *Session, secure bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	delete(st.sessions, s.ID)
+	s.ID = randomString()
+	st.sessions[s.ID] = s
+
+	setCookie(w, s.ID, secure)
+}
+
+// setCookie hands the browser its session ID.
+func setCookie(w http.ResponseWriter, id string, secure bool) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     CookieName,
-		Value:    s.ID,
+		Value:    id,
 		Path:     "/",
 		HttpOnly: true,
 		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   int(ttl.Seconds()),
 	})
-
-	return s
 }
 
 // SignIn records a completed sign-in.
@@ -198,7 +217,8 @@ func (st *Store) Watch(sessionID string) (<-chan Notice, func()) {
 	defer st.mu.Unlock()
 
 	ch := make(chan Notice, 1)
-	if s, ok := st.sessions[sessionID]; ok {
+	s, ok := st.sessions[sessionID]
+	if ok {
 		s.watchers = append(s.watchers, ch)
 	}
 
@@ -206,8 +226,8 @@ func (st *Store) Watch(sessionID string) (<-chan Notice, func()) {
 		st.mu.Lock()
 		defer st.mu.Unlock()
 
-		s, ok := st.sessions[sessionID]
-		if !ok {
+		// The session is held by pointer: its ID may have been rotated since.
+		if s == nil {
 			return
 		}
 		for i, w := range s.watchers {
