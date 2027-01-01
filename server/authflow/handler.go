@@ -76,3 +76,23 @@ func stripRemoteHeaders(r *http.Request) {
 		}
 	}
 }
+
+func (h *Handler) checkClient(w http.ResponseWriter, r *http.Request, conn connectors.Connector, id string) bool {
+	policy, ok := conn.Connector.(interface {
+		AllowsClient(*http.Request, string) bool
+	})
+	if ok && !policy.AllowsClient(r, id) {
+		h.renderError(r, w, http.StatusForbidden, "Client not allowed by connector.")
+		return false
+	}
+	return true
+}
+
+func (h *Handler) checkConnectorClient(w http.ResponseWriter, r *http.Request, connectorID, clientID string) bool {
+	conn, err := h.Connectors.Get(r.Context(), connectorID)
+	if err != nil {
+		h.renderError(r, w, http.StatusInternalServerError, "Connector unavailable.")
+		return false
+	}
+	return h.checkClient(w, r, conn, clientID)
+}

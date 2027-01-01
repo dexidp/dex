@@ -86,11 +86,18 @@ func (h *Handler) handleAuthorization(w http.ResponseWriter, r *http.Request) {
 		return u.String()
 	}
 
+	redirectToConnector := func(c storage.Connector) {
+		if c.Type == "authproxy" && !h.checkConnectorClient(w, r, c.ID, client.ID) {
+			return
+		}
+		http.Redirect(w, r, connectorURL(c.ID), http.StatusFound)
+	}
+
 	// Redirect if a client chooses a specific connector_id
 	if connectorID != "" {
 		for _, c := range connectors {
 			if c.ID == connectorID {
-				http.Redirect(w, r, connectorURL(c.ID), http.StatusFound)
+				redirectToConnector(c)
 				return
 			}
 		}
@@ -99,7 +106,7 @@ func (h *Handler) handleAuthorization(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(connectors) == 1 && !h.AlwaysShowLogin {
-		http.Redirect(w, r, connectorURL(connectors[0].ID), http.StatusFound)
+		redirectToConnector(connectors[0])
 		return
 	}
 
@@ -134,7 +141,7 @@ func (h *Handler) handleAuthorization(w http.ResponseWriter, r *http.Request) {
 					if c.ID != session.ConnectorID {
 						continue
 					}
-					http.Redirect(w, r, connectorURL(session.ConnectorID), http.StatusFound)
+					redirectToConnector(c)
 					return
 				}
 			}
