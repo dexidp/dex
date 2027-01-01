@@ -41,12 +41,13 @@
     {{if eq .Section "clients"}}
     {{if .Clients}}
     <table class="table">
-        <tr><th>ID</th><th>Name</th><th>Redirects</th><th class="actions-col"></th></tr>
+        <tr><th>ID</th><th>Name</th><th>Redirects</th><th>Default scopes</th><th class="actions-col"></th></tr>
         {{range .Clients}}
         <tr>
             <td><a href="/admin/client/{{.ID}}" class="mono">{{.ID}}</a>{{if .Public}} <span class="tag">public</span>{{end}}</td>
             <td>{{.Name}}</td>
             <td class="small">{{len .RedirectURIs}}</td>
+            <td class="small">{{range .DefaultScopes}}{{.}} {{else}}<span class="hint">none</span>{{end}}</td>
             <td class="actions-col">
                 <div class="row-actions">
                     <a href="/admin/client/{{.ID}}" class="button button-small">Open</a>
@@ -127,6 +128,18 @@
                     <button type="button" class="button button-small chip-add">Add</button>
                 </div>
                 <small class="hint">Empty means every connector.</small>
+            </div>
+        </div>
+        <div class="form-row form-row--wide">
+            <label for="default_scopes_input">Default scopes</label>
+            <div class="form-control">
+                <div class="chips" data-name="default_scopes">
+                </div>
+                <div class="inline-input">
+                    <input type="text" id="default_scopes_input" class="chip-input" autocomplete="off">
+                    <button type="button" class="button button-small chip-add">Add</button>
+                </div>
+                <small class="hint">dex adds these to the client's authorization requests.</small>
             </div>
         </div>
         <div class="form-row form-row--wide">
@@ -257,6 +270,19 @@
                     <button type="button" class="button button-small chip-add">Add</button>
                 </div>
                 <small class="hint">Empty means every connector.</small>
+            </div>
+        </div>
+        <div class="form-row form-row--wide">
+            <label for="default_scopes_input">Default scopes</label>
+            <div class="form-control">
+                <div class="chips" data-name="default_scopes">
+                {{range .DefaultScopes}}<span class="chip"><span>{{.}}</span><input type="hidden" name="default_scopes" value="{{.}}"><button type="button" class="chip-remove">&times;</button></span>{{end}}
+                </div>
+                <div class="inline-input">
+                    <input type="text" id="default_scopes_input" class="chip-input" autocomplete="off">
+                    <button type="button" class="button button-small chip-add">Add</button>
+                </div>
+                <small class="hint">dex adds these to the client's authorization requests.</small>
             </div>
         </div>
         <div class="form-row form-row--wide">

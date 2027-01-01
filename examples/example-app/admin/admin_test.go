@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +39,7 @@ func (f *fakeDex) UpdateClient(_ context.Context, req *api.UpdateClientReq, _ ..
 
 func (f *fakeDex) GetClient(context.Context, *api.GetClientReq, ...grpc.CallOption) (*api.GetClientResp, error) {
 	return &api.GetClientResp{Client: &api.Client{
-		Id: "some-client", GrantTypes: []string{"implicit"}, InitiateLoginUri: "https://app.test/login",
+		Id: "some-client", DefaultScopes: []string{"openid", "groups"}, GrantTypes: []string{"implicit"}, InitiateLoginUri: "https://app.test/login",
 	}}, nil
 }
 
@@ -65,7 +66,7 @@ func (f *fakeDex) GetDiscovery(context.Context, *api.DiscoveryReq, ...grpc.CallO
 }
 
 func (f *fakeDex) ListClients(context.Context, *api.ListClientReq, ...grpc.CallOption) (*api.ListClientResp, error) {
-	return &api.ListClientResp{Clients: []*api.ClientInfo{{Id: "some-client"}}}, nil
+	return &api.ListClientResp{Clients: []*api.ClientInfo{{Id: "some-client", DefaultScopes: []string{"openid", "groups"}}}}, nil
 }
 
 func (f *fakeDex) ListPasswords(context.Context, *api.ListPasswordReq, ...grpc.CallOption) (*api.ListPasswordResp, error) {
@@ -203,6 +204,37 @@ func TestClientFields(t *testing.T) {
 			if !strings.Contains(body, want) {
 				t.Errorf("GET %s: no %q", path, want)
 			}
+		}
+	}
+}
+
+func TestClientDefaultScopes(t *testing.T) {
+	dex := &fakeDex{}
+	scopes := []string{"openid", "groups"}
+
+	outcome(t, dex, "/admin/client/create", url.Values{"id": {"web"}, "default_scopes": scopes})
+	if got := dex.created.Client.DefaultScopes; !slices.Equal(got, scopes) {
+		t.Errorf("created with default scopes %v", got)
+	}
+
+	outcome(t, dex, "/admin/client/update", url.Values{"id": {"web"}, "default_scopes": scopes})
+	if got := dex.updated.NewDefaultScopes.GetValues(); !slices.Equal(got, scopes) {
+		t.Errorf("update sent default scopes %v", got)
+	}
+
+	// An empty wrapper clears them; none at all would keep them.
+	outcome(t, dex, "/admin/client/update", url.Values{"id": {"web"}})
+	if got := dex.updated.NewDefaultScopes; got == nil || len(got.Values) != 0 {
+		t.Errorf("update with no entries sent %v", got)
+	}
+
+	for path, want := range map[string]string{
+		"/admin?section=clients":                            "openid groups",
+		"/admin/client/some-client":                         "groups<br>",
+		"/admin?section=clients&mode=edit&edit=some-client": `name="default_scopes" value="groups"`,
+	} {
+		if body := serve(t, dex, http.MethodGet, path, nil).Body.String(); !strings.Contains(body, want) {
+			t.Errorf("GET %s: no %q", path, want)
 		}
 	}
 }

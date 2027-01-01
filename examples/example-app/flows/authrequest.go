@@ -36,6 +36,8 @@ type authOptions struct {
 	IDTokenHint  string // the token itself
 	ResponseType string
 	PKCE         string
+	// NoScope leaves the scope parameter out, whatever Scopes holds.
+	NoScope bool
 
 	// silent marks the app's own session check.
 	silent bool
@@ -53,6 +55,7 @@ func (s *Tester) parseAuthOptions(form url.Values, idToken string) (authOptions,
 		LoginHint:    strings.TrimSpace(form.Get("login_hint")),
 		ResponseType: form.Get("response_type"),
 		PKCE:         form.Get("pkce"),
+		NoScope:      form.Get("no_scope") != "",
 	}
 	if form.Get("id_token_hint") != "" {
 		o.IDTokenHint = idToken
@@ -129,6 +132,9 @@ func (s *Tester) startAuth(w http.ResponseWriter, r *http.Request, sess *session
 	pending := session.NewPendingAuth(o.silent)
 	pending.ResponseType = o.ResponseType
 	scopes := buildScopes(o.Scopes, o.CrossClients)
+	if o.NoScope {
+		scopes = nil
+	}
 
 	opts := []oauth2.AuthCodeOption{
 		oidc.Nonce(pending.Nonce),

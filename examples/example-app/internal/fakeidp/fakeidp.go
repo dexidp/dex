@@ -195,7 +195,7 @@ func (p *Provider) parseAuthURL(authURL string) url.Values {
 	}
 	q := u.Query()
 	if q.Get("client_id") != ClientID || q.Get("response_type") == "" ||
-		q.Get("state") == "" || !slices.Contains(strings.Fields(q.Get("scope")), "openid") {
+		q.Get("state") == "" || (q.Has("scope") && !slices.Contains(strings.Fields(q.Get("scope")), "openid")) {
 		p.t.Fatalf("bad authorization request: %q", authURL)
 	}
 	return q

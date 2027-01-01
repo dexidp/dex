@@ -141,6 +141,7 @@ func createClient(ctx context.Context, dex api.DexClient, form url.Values) (stri
 			RefreshTokenLifetime:   form.Get("refresh_token_lifetime"),
 			GrantTypes:             form["grant_types"],
 			InitiateLoginUri:       form.Get("initiate_login_uri"),
+			DefaultScopes:          form["default_scopes"],
 			Public:                 form.Get("public") != "",
 		},
 	})
@@ -174,6 +175,8 @@ func updateClient(ctx context.Context, dex api.DexClient, form url.Values) (stri
 		PostLogoutRedirectUris: form["post_logout_redirect_uris"],
 		RefreshTokenLifetime:   &refreshTokenLifetime,
 		InitiateLoginUri:       &initiateLoginURI,
+		// An empty list clears the defaults.
+		NewDefaultScopes: &api.StringList{Values: form["default_scopes"]},
 		// The form shows the whole restriction, so nothing ticked lifts it.
 		GrantTypes: &api.GrantTypes{GrantTypes: form["grant_types"]},
 	})

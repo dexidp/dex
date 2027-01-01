@@ -23,6 +23,7 @@ type protoClient interface {
 	GetRefreshTokenLifetime() string
 	GetGrantTypes() []string
 	GetInitiateLoginUri() string
+	GetDefaultScopes() []string
 }
 
 // clientView converts a client, leaving its secret to the caller.
@@ -41,6 +42,7 @@ func clientView(c protoClient) AdminClient {
 		RefreshTokenLifetime:   c.GetRefreshTokenLifetime(),
 		GrantTypes:             c.GetGrantTypes(),
 		InitiateLoginURI:       c.GetInitiateLoginUri(),
+		DefaultScopes:          c.GetDefaultScopes(),
 	}
 }
 

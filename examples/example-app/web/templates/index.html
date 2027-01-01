@@ -83,6 +83,8 @@
                     <button type="button" id="add-custom-scope" class="button button-small">Add</button>
                 </div>
                 <small class="hint">openid is always requested. offline_access is what gets you a refresh token.</small>
+                <label class="checkbox"><input type="checkbox" id="no_scope" name="no_scope" value="1" form="login-form"> send no scope parameter (dex applies the client's default scopes)</label>
+                <small class="hint">dex adds a client's default scopes to every request. Without a scope parameter they are all that is requested, so they have to include openid.</small>
             </div>
         </div>
         <div class="form-row">

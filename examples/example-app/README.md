@@ -91,6 +91,7 @@ picked.
 | Option | What it does | What dex needs |
 |---|---|---|
 | Scopes | Adds scopes, including ones you type in. | `offline_access` returns a refresh token if the connector supports it. |
+| No scope parameter | Leaves `scope` out. dex adds a client's `defaultScopes` to every request, so this asks for exactly those. | `defaultScopes` on the client, including `openid`. |
 | Cross-client audience | Asks for a token another client accepts. | That client lists `example-app` in `trustedPeers`. |
 | Connector | Sends `connector_id` and skips the connector list. | A connector with that ID. |
 | `response_type` | Code, implicit or hybrid flow. | `oauth2.responseTypes` for anything but `code`. |
@@ -200,7 +201,7 @@ how to connect it.
 
 | Section | What you can do | Feature flag |
 |---|---|---|
-| Clients | List, create, edit and delete clients. | |
+| Clients | List, create, edit and delete clients, including their default scopes. | |
 | Passwords | Manage local users and verify a password. | |
 | Connectors | List, create, edit and delete connectors kept in storage. | `DEX_API_CONNECTORS_CRUD` |
 | Users | See identities, consents and MFA devices. Lock, unlock and delete. | `DEX_API_SESSIONS_IDENTITIES_CRUD` |

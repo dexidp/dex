@@ -110,6 +110,7 @@ type AdminClient struct {
 	RefreshTokenLifetime   string
 	GrantTypes             []string
 	InitiateLoginURI       string
+	DefaultScopes          []string
 }
 
 // AdminPassword is one local password entry as the API reports it.

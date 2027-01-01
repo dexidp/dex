@@ -471,6 +471,11 @@ func TestAuthorizationRequestOptions(t *testing.T) {
 		t.Error("no id_token_hint")
 	}
 
+	bare := query(t, b.loginURL(url.Values{"no_scope": {"1"}, "extra_scopes": {"email", "offline_access"}}))
+	if bare.Has("scope") {
+		t.Errorf("scope = %q, want none sent", bare.Get("scope"))
+	}
+
 	expectStatus(t, b.post("/login", url.Values{"prompt": {"bogus"}}), http.StatusBadRequest)
 }
 
