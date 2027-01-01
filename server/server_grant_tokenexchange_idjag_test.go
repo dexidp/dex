@@ -899,6 +899,34 @@ func TestTokenExchangeIDJAGEndedSession(t *testing.T) {
 	}
 }
 
+// With sessions disabled no session can end, so a subject token that carries a
+// sid from before is still accepted.
+func TestTokenExchangeIDJAGSessionsDisabled(t *testing.T) {
+	ctx := t.Context()
+	httpServer, s := newTestServer(t, func(c *Config) {
+		require.NoError(t, c.Storage.CreateClient(ctx, storage.Client{ID: idJAGSessionBoundClientID, Secret: idJAGSessionBoundClientSecret, RefreshTokenLifetime: storage.RefreshTokenLifetimeSession}))
+		c.IDJAG = &grants.IDJAGConfig{Policies: map[string]grants.IDJAGPolicy{
+			idJAGSessionBoundClientID: {Audiences: map[string]grants.IDJAGAudience{idJAGAudience: {}}},
+		}}
+	})
+	defer httpServer.Close()
+
+	subjectToken, _, err := s.issuer.SignIDToken(ctx, tokens.Authorization{
+		Client:      storage.Client{ID: idJAGSessionBoundClientID},
+		Claims:      storage.Claims{UserID: idJAGUserID},
+		Scopes:      []string{idJAGOpenIDScope},
+		ConnectorID: idJAGConnectorID,
+		SessionID:   "earlier-session",
+	}, "", "")
+	require.NoError(t, err)
+
+	vals := idJAGRequest(subjectToken)
+	vals.Set("client_id", idJAGSessionBoundClientID)
+	vals.Set("client_secret", idJAGSessionBoundClientSecret)
+	rr := postToken(t, s, httpServer, vals)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+}
+
 // TestTokenExchangeIDJAGLockedAccountDenied checks that an ID token issued
 // before the account was locked cannot be exchanged for an ID-JAG.
 func TestTokenExchangeIDJAGLockedAccountDenied(t *testing.T) {
