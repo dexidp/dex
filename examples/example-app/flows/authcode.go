@@ -58,9 +58,16 @@ func (s *Tester) handleIndex(w http.ResponseWriter, r *http.Request) {
 		DefaultPKCE:   s.defaultPKCE(),
 
 		DeviceSupported: s.provider.Endpoint().DeviceAuthURL != "" && s.supportsGrant(grantDeviceCode),
+
+		ClientID: s.clientID,
+		Public:   s.public(),
 	}
 	for _, g := range grants {
-		if s.supportsGrant(g.GrantType) {
+		switch {
+		case !g.offered(s.Client):
+		case g.refusal(s.Client) != "":
+			data.Hidden = append(data.Hidden, g.refusal(s.Client))
+		default:
 			data.Grants = append(data.Grants, g)
 		}
 	}

@@ -78,6 +78,10 @@ type IndexPageData struct {
 	// Only what the provider says it supports is offered.
 	DeviceSupported bool
 	Grants          []Grant
+	Hidden          []string // why grants are missing from the list
+
+	ClientID string
+	Public   bool
 
 	User  *session.UserClaims
 	Token *TokenSummary
@@ -93,6 +97,7 @@ type TokenPageData struct {
 	Claims             string
 	RawResponse        string
 	AuthParams         []session.Param // the query of AuthURL
+	IssuedHeader       string          // the JWT header of an issued token
 }
 
 // FragmentPageData holds data for the page that reads the URL fragment.

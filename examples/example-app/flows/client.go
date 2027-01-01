@@ -22,8 +22,9 @@ import (
 // discovery said, and the HTTP client to reach the provider with.
 type Client struct {
 	clientID     string
-	clientSecret string
+	clientSecret string // empty for a public client
 	redirectURI  string
+	issuerURL    string
 
 	http *http.Client
 
@@ -35,6 +36,9 @@ type Client struct {
 
 	responseTypesSupported    []string
 	challengeMethodsSupported []string
+	chainingTokenTypes        []string // token types for identity chaining
+
+	jwksURL string
 
 	userInfoURL        string
 	introspectURL      string
@@ -59,6 +63,8 @@ func discover(cfg Config) (*Client, error) {
 		GrantTypesSupported   []string `json:"grant_types_supported"`
 		ResponseTypes         []string `json:"response_types_supported"`
 		ChallengeMethods      []string `json:"code_challenge_methods_supported"`
+		ChainingTokenTypes    []string `json:"identity_chaining_requested_token_types_supported"`
+		JWKSURI               string   `json:"jwks_uri"`
 		UserInfoEndpoint      string   `json:"userinfo_endpoint"`
 		IntrospectionEndpoint string   `json:"introspection_endpoint"`
 		EndSessionEndpoint    string   `json:"end_session_endpoint"`
@@ -83,6 +89,7 @@ func discover(cfg Config) (*Client, error) {
 		clientID:     cfg.ClientID,
 		clientSecret: cfg.ClientSecret,
 		redirectURI:  cfg.RedirectURI,
+		issuerURL:    cfg.IssuerURL,
 
 		http: httpClient,
 
@@ -94,12 +101,18 @@ func discover(cfg Config) (*Client, error) {
 
 		responseTypesSupported:    discovery.ResponseTypes,
 		challengeMethodsSupported: discovery.ChallengeMethods,
+		chainingTokenTypes:        discovery.ChainingTokenTypes,
+		jwksURL:                   discovery.JWKSURI,
 
 		userInfoURL:        discovery.UserInfoEndpoint,
 		introspectURL:      introspectURL,
 		endSessionEndpoint: discovery.EndSessionEndpoint,
 	}, nil
 }
+
+// public reports whether this is a public client: one without a secret, which
+// identifies itself with client_id alone.
+func (c *Client) public() bool { return c.clientSecret == "" }
 
 // supportsGrant reports whether the provider advertises a grant, to leave out
 // the buttons of the ones it would refuse.
@@ -114,25 +127,36 @@ func (c *Client) supportsGrant(grant string) bool {
 
 // oauth2Config returns an oauth2.Config for the given scopes.
 func (c *Client) oauth2Config(scopes []string) *oauth2.Config {
+	endpoint := c.provider.Endpoint()
+	if c.public() {
+		// client_id in the body, and no Authorization header.
+		endpoint.AuthStyle = oauth2.AuthStyleInParams
+	}
 	return &oauth2.Config{
 		ClientID:     c.clientID,
 		ClientSecret: c.clientSecret,
-		Endpoint:     c.provider.Endpoint(),
+		Endpoint:     endpoint,
 		Scopes:       scopes,
 		RedirectURL:  c.redirectURI,
 	}
 }
 
 // postForm posts a form to one of the provider's endpoints, authenticating as
-// this client, and returns the response with its body.
+// this client, and returns the response with its body. A public client adds its
+// client_id to the form.
 func (c *Client) postForm(ctx context.Context, endpoint string, form url.Values) (*http.Response, []byte, error) {
+	if c.public() {
+		form.Set("client_id", c.clientID)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, nil, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	// RFC 6749 §2.3.1: both are form-encoded before being used as Basic credentials.
-	req.SetBasicAuth(url.QueryEscape(c.clientID), url.QueryEscape(c.clientSecret))
+	if !c.public() {
+		// RFC 6749 §2.3.1: both are form-encoded before being used as Basic credentials.
+		req.SetBasicAuth(url.QueryEscape(c.clientID), url.QueryEscape(c.clientSecret))
+	}
 	return c.do(req)
 }
 

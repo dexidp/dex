@@ -35,6 +35,7 @@ const (
 
 	grantDeviceCode    = "urn:ietf:params:oauth:grant-type:device_code"
 	grantTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
+	tokenTypeIDJAG     = "urn:ietf:params:oauth:token-type:id-jag"
 )
 
 // Generating RSA keys is slow, so each test binary does it once.
@@ -86,6 +87,8 @@ type Provider struct {
 	tokenRequests []url.Values
 	nonceOverride string
 	slowDowns     int
+	public        bool // the client has no secret
+	noIDJAG       bool
 	lifetime      int           // of access tokens, in seconds
 	holdRefresh   chan struct{} // closed to let held refresh requests go
 	refreshHeld   chan struct{} // receives when a refresh request is held
@@ -236,6 +239,22 @@ func (p *Provider) OverrideNonce(nonce string) {
 	p.nonceOverride = nonce
 }
 
+// MakePublic turns the client into a public one: requests that carry a secret
+// or an Authorization header are refused.
+func (p *Provider) MakePublic() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.public = true
+}
+
+// DisableIDJAG stops advertising ID-JAG. Call it before the client reads the
+// metadata.
+func (p *Provider) DisableIDJAG() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.noIDJAG = true
+}
+
 // SetTokenLifetime sets how long access tokens issued from now on last, in
 // seconds.
 func (p *Provider) SetTokenLifetime(seconds int) {
@@ -313,10 +332,14 @@ func (p *Provider) SignWithUnknownKey(claims map[string]any) string {
 }
 
 func sign(key *rsa.PrivateKey, claims map[string]any) string {
+	return signTyped(key, "JWT", claims)
+}
+
+func signTyped(key *rsa.PrivateKey, typ jose.ContentType, claims map[string]any) string {
 	signer, err := jose.NewSigner(jose.SigningKey{
 		Algorithm: jose.RS256,
 		Key:       jose.JSONWebKey{Key: key, KeyID: keyID},
-	}, nil)
+	}, (&jose.SignerOptions{}).WithType(typ))
 	if err != nil {
 		panic(err)
 	}
@@ -337,7 +360,7 @@ func sign(key *rsa.PrivateKey, claims map[string]any) string {
 
 func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
 	u := p.URL()
-	writeJSON(w, http.StatusOK, map[string]any{
+	metadata := map[string]any{
 		"issuer":                        u,
 		"authorization_endpoint":        u + "/auth",
 		"token_endpoint":                u + "/token",
@@ -354,7 +377,13 @@ func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
 		"response_types_supported":              []string{"code", "id_token", "token"},
 		"code_challenge_methods_supported":      []string{"S256", "plain"},
 		"id_token_signing_alg_values_supported": []string{"RS256"},
-	})
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.noIDJAG {
+		metadata["identity_chaining_requested_token_types_supported"] = []string{tokenTypeIDJAG}
+	}
+	writeJSON(w, http.StatusOK, metadata)
 }
 
 func (p *Provider) keys(w http.ResponseWriter, _ *http.Request) {
@@ -382,7 +411,7 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if !authenticated(r) {
+	if !p.authenticatedLocked(r) {
 		oauthError(w, "invalid_client")
 		return
 	}
@@ -440,8 +469,13 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 		}
 
 	case grantTokenExchange:
-		if form.Get("subject_token") == "" || form.Get("connector_id") == "" {
+		idJAG := form.Get("requested_token_type") == tokenTypeIDJAG
+		if form.Get("subject_token") == "" || (!idJAG && form.Get("connector_id") == "") {
 			oauthError(w, "invalid_request")
+			return
+		}
+		if form.Get("requested_token_type") == tokenTypeIDJAG {
+			p.issueIDJAGLocked(w, form)
 			return
 		}
 		access := random()
@@ -456,6 +490,23 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 	default:
 		oauthError(w, "unsupported_grant_type")
 	}
+}
+
+// issueIDJAGLocked writes an ID-JAG. Callers hold p.mu.
+func (p *Provider) issueIDJAGLocked(w http.ResponseWriter, form url.Values) {
+	if form.Get("audience") == "" {
+		oauthError(w, "invalid_request")
+		return
+	}
+	claims := p.claims(User{Subject: "exchanged"})
+	claims["aud"] = form.Get("audience")
+	claims["client_id"] = ClientID
+	writeJSON(w, http.StatusOK, map[string]any{
+		"access_token":      signTyped(signingKey(), "oauth-id-jag+jwt", claims),
+		"issued_token_type": tokenTypeIDJAG,
+		"token_type":        "N_A",
+		"expires_in":        300,
+	})
 }
 
 // issueLocked writes a full token set for the user. Callers hold p.mu.
@@ -474,7 +525,7 @@ func (p *Provider) issueLocked(w http.ResponseWriter, user User, nonce string) {
 }
 
 func (p *Provider) deviceCode(w http.ResponseWriter, r *http.Request) {
-	if !authenticated(r) {
+	if !p.authenticated(r) {
 		oauthError(w, "invalid_client")
 		return
 	}
@@ -508,7 +559,7 @@ func (p *Provider) userInfo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Provider) introspect(w http.ResponseWriter, r *http.Request) {
-	if !authenticated(r) {
+	if !p.authenticated(r) {
 		oauthError(w, "invalid_client")
 		return
 	}
@@ -525,13 +576,22 @@ func (p *Provider) introspect(w http.ResponseWriter, r *http.Request) {
 }
 
 // authenticated accepts the client's credentials from the header or the form.
-func authenticated(r *http.Request) bool {
-	id, secret, ok := r.BasicAuth()
-	if ok {
+func (p *Provider) authenticated(r *http.Request) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.authenticatedLocked(r)
+}
+
+func (p *Provider) authenticatedLocked(r *http.Request) bool {
+	id, secret, basic := r.BasicAuth()
+	if basic {
 		id, _ = url.QueryUnescape(id)
 		secret, _ = url.QueryUnescape(secret)
 	} else {
 		id, secret = r.PostFormValue("client_id"), r.PostFormValue("client_secret")
+	}
+	if p.public {
+		return id == ClientID && !basic && !r.PostForm.Has("client_secret")
 	}
 	return id == ClientID && secret == ClientSecret
 }

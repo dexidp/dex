@@ -35,7 +35,12 @@ type testApp struct {
 
 func newApp(t *testing.T, configure ...func(*server.Options)) *testApp {
 	t.Helper()
-	idp := fakeidp.New(t)
+	return newAppFor(t, fakeidp.New(t), configure...)
+}
+
+// newAppFor is newApp for a provider the test has already set up.
+func newAppFor(t *testing.T, idp *fakeidp.Provider, configure ...func(*server.Options)) *testApp {
+	t.Helper()
 
 	// The redirect URI is needed before the app exists, so take the address first.
 	srv := httptest.NewUnstartedServer(nil)
@@ -589,6 +594,109 @@ func TestTokenRequestIsRedacted(t *testing.T) {
 	expectStatus(t, resp, http.StatusOK)
 	// The password is the same word as the grant type, so look at its own row.
 	expectContains(t, resp, "Token request", "bob@example.com", `<div class="k">password</div><div class="v mono">(hidden)</div>`)
+}
+
+func TestPublicClient(t *testing.T) {
+	idp := fakeidp.New(t)
+	idp.MakePublic()
+	app := newAppFor(t, idp, func(o *server.Options) { o.ClientSecret, o.PKCE = "", false })
+	b := app.browser()
+
+	home := b.get("/")
+	expectContains(t, home, "public client", "needs a client secret")
+	for _, link := range []string{`href="/grant/client-credentials"`, `href="/grant/id-jag"`} {
+		if strings.Contains(home.raw, link) {
+			t.Errorf("%s offered to a public client", link)
+		}
+	}
+	expectStatus(t, b.post("/grant/client-credentials", nil), http.StatusBadRequest)
+
+	// PKCE is not optional without a secret, whatever the flag and the form say.
+	authURL := b.loginURL(url.Values{"pkce": {"off"}, "extra_scopes": {"offline_access"}})
+	if got := query(t, authURL).Get("code_challenge_method"); got != "S256" {
+		t.Errorf("code_challenge_method = %q, want S256", got)
+	}
+	idp.SetTokenLifetime(1)
+	expectRedirect(t, b.get(idp.Authorize(authURL, alice)), http.StatusSeeOther, "/tokens")
+	idp.SetTokenLifetime(3600)
+
+	// The fake provider refuses a secret or an Authorization header.
+	b.expectSignedIn(true)
+	if n := refreshRequests(idp); n != 1 {
+		t.Errorf("%d refresh requests, want 1", n)
+	}
+	expectContains(t, b.post("/tools/introspect", url.Values{"token": {"unknown"}}), "is not active")
+
+	device := app.browser()
+	idp.ApproveDevice(device.startDevice(), alice)
+	device.pollDevice()
+	expectRedirect(t, device.get("/device/result"), http.StatusSeeOther, "/tokens")
+
+	for _, form := range idp.TokenRequests() {
+		if form.Has("client_secret") {
+			t.Errorf("client_secret sent with %s", form.Get("grant_type"))
+		}
+	}
+}
+
+func TestIDJAG(t *testing.T) {
+	app := newApp(t)
+	b := app.browser()
+	b.signIn(alice)
+
+	expectContains(t, b.get("/"), "Identity assertion (ID-JAG)")
+	form := b.get("/grant/id-jag")
+	match := regexp.MustCompile(`(?s)name="subject_token"[^>]*>([^<]+)</textarea>`).FindStringSubmatch(form.raw)
+	if match == nil {
+		t.Fatalf("the ID token is not filled in: %s", form.body)
+	}
+
+	resp := b.post("/grant/id-jag", url.Values{"subject_token": {match[1]}, "audience": {"https://chat.test/"}, "scope": {"chat.read"}})
+	expectStatus(t, resp, http.StatusOK)
+	expectContains(t, resp, "Issued token header", `"typ": "oauth-id-jag+jwt"`, `"aud": "https://chat.test/"`)
+
+	requests := app.idp.TokenRequests()
+	sent := requests[len(requests)-1]
+	for param, want := range map[string]string{
+		"requested_token_type": "urn:ietf:params:oauth:token-type:id-jag",
+		"subject_token_type":   "urn:ietf:params:oauth:token-type:id_token",
+		"audience":             "https://chat.test/",
+		"scope":                "chat.read",
+	} {
+		if got := sent.Get(param); got != want {
+			t.Errorf("%s = %q, want %q", param, got, want)
+		}
+	}
+	if sent.Has("resource") || sent.Has("connector_id") {
+		t.Errorf("empty fields were sent: %v", sent)
+	}
+}
+
+func TestIDJAGNotAdvertised(t *testing.T) {
+	idp := fakeidp.New(t)
+	idp.DisableIDJAG()
+	b := newAppFor(t, idp).browser()
+
+	if strings.Contains(b.get("/").raw, `href="/grant/id-jag"`) {
+		t.Error("ID-JAG offered without being advertised")
+	}
+}
+
+func TestProviderTools(t *testing.T) {
+	app := newApp(t)
+	b := app.browser()
+	b.signIn(alice)
+
+	expectContains(t, b.get("/tools/discovery"), `action="/tools/discovery"`)
+	resp := b.post("/tools/discovery", nil)
+	expectStatus(t, resp, http.StatusOK)
+	expectContains(t, resp, "Sessions and end_session: on", "Back-channel logout: off", "ID-JAG: on", "jwks_uri")
+
+	resp = b.post("/tools/keys", url.Values{"token": {app.idp.IDToken(alice, "")}})
+	expectStatus(t, resp, http.StatusOK)
+	expectContains(t, resp, "signed with key test-key", `"kty": "RSA"`)
+
+	expectContains(t, b.post("/tools/keys", nil), "Keys in the set: 1.")
 }
 
 // silentCheck loads the home page and expects to be sent to the provider.

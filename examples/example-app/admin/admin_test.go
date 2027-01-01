@@ -21,6 +21,30 @@ type fakeDex struct {
 
 	notFound bool
 	lock     *api.LockUserIdentityReq
+	created  *api.CreateClientReq
+	updated  *api.UpdateClientReq
+	purged   *api.DeleteUserIdentityReq
+}
+
+func (f *fakeDex) CreateClient(_ context.Context, req *api.CreateClientReq, _ ...grpc.CallOption) (*api.CreateClientResp, error) {
+	f.created = req
+	return &api.CreateClientResp{}, nil
+}
+
+func (f *fakeDex) UpdateClient(_ context.Context, req *api.UpdateClientReq, _ ...grpc.CallOption) (*api.UpdateClientResp, error) {
+	f.updated = req
+	return &api.UpdateClientResp{}, nil
+}
+
+func (f *fakeDex) GetClient(context.Context, *api.GetClientReq, ...grpc.CallOption) (*api.GetClientResp, error) {
+	return &api.GetClientResp{Client: &api.Client{
+		Id: "some-client", GrantTypes: []string{"implicit"}, InitiateLoginUri: "https://app.test/login",
+	}}, nil
+}
+
+func (f *fakeDex) DeleteUserIdentity(_ context.Context, req *api.DeleteUserIdentityReq, _ ...grpc.CallOption) (*api.DeleteUserIdentityResp, error) {
+	f.purged = req
+	return &api.DeleteUserIdentityResp{}, nil
 }
 
 func (f *fakeDex) DeleteClient(context.Context, *api.DeleteClientReq, ...grpc.CallOption) (*api.DeleteClientResp, error) {
@@ -120,6 +144,17 @@ func TestActionOutcome(t *testing.T) {
 	}
 }
 
+func TestDetailShowsOutcome(t *testing.T) {
+	for _, path := range []string{"/admin/client/some-client", "/admin/connector/some-connector", "/admin/user/local/u1"} {
+		for _, param := range []string{"notice", "error"} {
+			target := path + "?" + param + "=what+happened"
+			if !strings.Contains(serve(t, &fakeDex{}, http.MethodGet, target, nil).Body.String(), "what happened") {
+				t.Errorf("GET %s does not show it", target)
+			}
+		}
+	}
+}
+
 func TestLock(t *testing.T) {
 	dex := &fakeDex{}
 	before := time.Now()
@@ -141,6 +176,48 @@ func TestLock(t *testing.T) {
 	q = outcome(t, dex, "/admin/identity/lock", url.Values{"user_id": {"u1"}, "duration": {"-1h"}})
 	if q.Get("error") == "" || dex.lock != nil {
 		t.Error("a duration that is not offered was accepted")
+	}
+}
+
+func TestClientFields(t *testing.T) {
+	dex := &fakeDex{}
+	form := url.Values{"id": {"web"}, "grant_types": {"authorization_code", "implicit"}, "initiate_login_uri": {"https://app.test/login"}}
+
+	outcome(t, dex, "/admin/client/create", form)
+	if got := dex.created.Client; len(got.GrantTypes) != 2 || got.InitiateLoginUri != "https://app.test/login" {
+		t.Errorf("created with grant types %v and initiate login URI %q", got.GrantTypes, got.InitiateLoginUri)
+	}
+
+	// Present but empty is what lifts the restriction and removes the URI.
+	outcome(t, dex, "/admin/client/update", url.Values{"id": {"web"}, "initiate_login_uri": {""}})
+	if dex.updated.GrantTypes == nil || len(dex.updated.GrantTypes.GrantTypes) != 0 || dex.updated.InitiateLoginUri == nil {
+		t.Errorf("update sent %v", dex.updated)
+	}
+
+	for path, wants := range map[string][]string{
+		"/admin/client/some-client":                         {"implicit", "https://app.test/login"},
+		"/admin?section=clients&mode=edit&edit=some-client": {`value="implicit" id="eg_implicit" checked`, `value="https://app.test/login"`},
+	} {
+		body := serve(t, dex, http.MethodGet, path, nil).Body.String()
+		for _, want := range wants {
+			if !strings.Contains(body, want) {
+				t.Errorf("GET %s: no %q", path, want)
+			}
+		}
+	}
+}
+
+func TestDeleteIdentity(t *testing.T) {
+	dex := &fakeDex{}
+	if body := serve(t, dex, http.MethodGet, "/admin/user/local/u1", nil).Body.String(); !strings.Contains(body, `action="/admin/identity/delete"`) {
+		t.Error("no button on the user page")
+	}
+	q := outcome(t, dex, "/admin/identity/delete", url.Values{"user_id": {"u1"}, "connector_id": {"local"}, "section": {"identities"}})
+	if q.Get("section") != "identities" || q.Get("error") != "" {
+		t.Errorf("redirected with %v", q)
+	}
+	if dex.purged.UserId != "u1" || dex.purged.ConnectorId != "local" {
+		t.Errorf("deleted %q on %q", dex.purged.UserId, dex.purged.ConnectorId)
 	}
 }
 

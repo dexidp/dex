@@ -112,6 +112,10 @@ func (s *Tester) renderTokens(w http.ResponseWriter, result *TokenResult) {
 			data.Claims, _ = decodeJWTClaims(result.AccessToken)
 		}
 	}
+	// Token exchange says what it issued, and the header's "typ" says so too.
+	if result.IssuedTokenType != "" {
+		data.IssuedHeader, _ = decodeJWTPart(result.AccessToken, 0)
+	}
 	if !result.Expiry.IsZero() {
 		data.ExpiresIn = time.Until(result.Expiry).Round(time.Second).String()
 	}
@@ -135,15 +139,20 @@ func (s *Tester) handleTokens(w http.ResponseWriter, r *http.Request) {
 // decodeJWTClaims pretty-prints a JWT payload without verifying it: this is for
 // looking at a token, and the verify tool is what says whether to believe it.
 func decodeJWTClaims(token string) (string, bool) {
+	return decodeJWTPart(token, 1)
+}
+
+// decodeJWTPart pretty-prints the header (0) or the payload (1) of a JWT.
+func decodeJWTPart(token string, i int) (string, bool) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return "", false
 	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	decoded, err := base64.RawURLEncoding.DecodeString(parts[i])
 	if err != nil {
 		return "", false
 	}
-	return web.IndentJSON(payload), true
+	return web.IndentJSON(decoded), true
 }
 
 // jwtIOLink creates a jwt.io debugger URL for the given token.

@@ -1,4 +1,5 @@
 {{define "content"}}
+<p class="hint client-line">{{if .Public}}public client{{else}}confidential client{{end}}, client ID <span class="mono">{{.ClientID}}</span></p>
 {{if .User}}
 <div class="card" id="signed-in-card">
     <div class="card-title">Signed in</div>
@@ -112,10 +113,10 @@
         <div class="form-row">
             <label for="pkce">PKCE</label>
             <div class="form-control">
-                <select id="pkce" name="pkce" form="login-form">
+                <select id="pkce" name="pkce" form="login-form"{{if .Public}} disabled{{end}}>
                     {{range .PKCEChoices}}<option value="{{.}}"{{if eq . $.DefaultPKCE}} selected{{end}}>{{.}}</option>{{end}}
                 </select>
-                <small class="hint">Used when the response type includes code.</small>
+                <small class="hint">Used when the response type includes code.{{if .Public}} A public client always sends S256.{{end}}</small>
             </div>
         </div>
         <div class="form-row">
@@ -165,6 +166,7 @@
         </li>
         {{end}}
     </ul>
+    {{range .Hidden}}<p class="hint">{{.}}</p>{{end}}
     {{if not .Grants}}
     <p class="hint">The provider advertises none of these grants. oauth2.grantTypes in dex's config decides.</p>
     {{end}}

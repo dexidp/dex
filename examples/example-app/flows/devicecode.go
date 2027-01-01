@@ -29,13 +29,15 @@ func (s *Tester) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cfg := s.oauth2Config(buildScopes(reqBody.Scopes, reqBody.CrossClients))
-	// Left to probe for the auth style, the library sends a refused poll twice,
-	// which the provider answers with slow_down.
-	cfg.Endpoint.AuthStyle = oauth2.AuthStyleInHeader
-
-	// dex authenticates the client on the device endpoint too, where the library
-	// sends only client_id.
-	opts := []oauth2.AuthCodeOption{oauth2.SetAuthURLParam("client_secret", s.clientSecret)}
+	var opts []oauth2.AuthCodeOption
+	if !s.public() {
+		// Left to probe for the auth style, the library sends a refused poll
+		// twice, which the provider answers with slow_down.
+		cfg.Endpoint.AuthStyle = oauth2.AuthStyleInHeader
+		// dex authenticates the client on the device endpoint too, where the
+		// library sends only client_id.
+		opts = append(opts, oauth2.SetAuthURLParam("client_secret", s.clientSecret))
+	}
 
 	auth, err := cfg.DeviceAuth(oidc.ClientContext(r.Context(), s.http), opts...)
 	if err != nil {

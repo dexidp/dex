@@ -119,6 +119,11 @@ body {
     margin: 6px 0;
 }
 
+.client-line {
+    margin: -12px 0 12px;
+    text-align: center;
+}
+
 .verdict {
     background: #f4f5f7;
     border-left: 3px solid var(--accent);

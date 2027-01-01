@@ -8,7 +8,7 @@
         {{if .IssuedTokenType}}<div class="k">Issued token type</div><div class="v mono">{{.IssuedTokenType}}</div>{{end}}
     </div>
     <div class="row">
-        <a href="/tools" class="button">Token tools</a>
+        <a href="/tools" class="button">Tools</a>
         <a href="/" class="button button-secondary">Back</a>
     </div>
 </div>
@@ -23,9 +23,11 @@
 
 {{if .AccessToken}}
 <div class="card">
-    <div class="card-title">Access token</div>
+    {{/* token_type N_A: the token is not for calling an API with. */}}
+    <div class="card-title">{{if eq .TokenType "N_A"}}Issued token{{else}}Access token{{end}}</div>
     <pre class="token" data-jwt>{{.AccessToken}}</pre>
     <a href="{{.AccessTokenJWTLink}}" target="_blank" rel="noopener" class="hint">Open in jwt.io</a>
+    {{if ne .TokenType "N_A"}}
     <div class="row">
         <form action="/tools/userinfo" method="post">
             <input type="hidden" name="access_token" value="{{.AccessToken}}">
@@ -37,6 +39,7 @@
             <button type="submit" class="button button-small">Introspect</button>
         </form>
     </div>
+    {{end}}
 </div>
 {{end}}
 
@@ -51,6 +54,13 @@
 </div>
 {{end}}
 
+{{if .IssuedHeader}}
+<div class="card">
+    <div class="card-title">Issued token header</div>
+    <pre class="json">{{.IssuedHeader}}</pre>
+</div>
+{{end}}
+
 {{if .Claims}}
 <div class="card">
     <div class="card-title">Claims</div>
@@ -62,7 +72,7 @@
 <div class="card">
     <div class="card-title">Authorization request</div>
     <pre class="token">{{.AuthURL}}</pre>
-    <div class="kv">
+    <div class="kv kv--metadata">
         {{range .AuthParams}}<div class="k">{{.Name}}</div><div class="v mono">{{.Value}}</div>{{end}}
     </div>
 </div>
@@ -71,7 +81,7 @@
 {{if .FragmentParams}}
 <div class="card">
     <div class="card-title">Fragment response</div>
-    <div class="kv">
+    <div class="kv kv--metadata">
         {{range .FragmentParams}}<div class="k">{{.Name}}</div><div class="v mono">{{.Value}}</div>{{end}}
     </div>
 </div>
@@ -80,7 +90,7 @@
 {{if .TokenRequest}}
 <div class="card">
     <div class="card-title">Token request</div>
-    <div class="kv">
+    <div class="kv kv--metadata">
         {{range .TokenRequest}}<div class="k">{{.Name}}</div><div class="v mono">{{.Value}}</div>{{end}}
     </div>
 </div>

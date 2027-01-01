@@ -23,6 +23,9 @@ func (s *Console) handleAdminClientDetail(w http.ResponseWriter, r *http.Request
 		Page:    page("clients", id),
 		Kind:    "client",
 		BackURL: "/admin?section=clients",
+		// An action taken on this page comes back to it with its outcome.
+		Notice: r.URL.Query().Get("notice"),
+		Error:  r.URL.Query().Get("error"),
 	}
 
 	resp, err := s.api.GetClient(ctx, &api.GetClientReq{Id: id})
@@ -51,6 +54,8 @@ func (s *Console) handleAdminConnectorDetail(w http.ResponseWriter, r *http.Requ
 		Page:    page("connectors", id),
 		Kind:    "connector",
 		BackURL: "/admin?section=connectors",
+		Notice:  r.URL.Query().Get("notice"),
+		Error:   r.URL.Query().Get("error"),
 
 		ConnectorGrantTypes: connectorGrantTypes(),
 	}
@@ -90,6 +95,8 @@ func (s *Console) handleAdminUserDetail(w http.ResponseWriter, r *http.Request) 
 		Page:    page("identities", userID),
 		Kind:    "user",
 		BackURL: "/admin?section=identities",
+		Notice:  r.URL.Query().Get("notice"),
+		Error:   r.URL.Query().Get("error"),
 
 		LockDurations: lockDurations,
 	}

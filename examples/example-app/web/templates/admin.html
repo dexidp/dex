@@ -160,6 +160,27 @@
                 <small class="hint">Where dex POSTs a logout token when a session ends. Empty means this client is never told.</small>
             </div>
         </div>
+        <div class="form-row form-row--wide">
+            <label>Grant types</label>
+            <div class="form-control">
+                <div class="scopes-list scopes-list--grid">
+                    {{range $.ClientGrantTypes}}
+                    <div class="scope-item">
+                        <input type="checkbox" name="grant_types" value="{{.Value}}" id="cg_{{.Label}}"{{if .Selected}} checked{{end}}>
+                        <label for="cg_{{.Label}}" title="{{.Value}}">{{.Label}}</label>
+                    </div>
+                    {{end}}
+                </div>
+                <small class="hint">Nothing ticked leaves the client unrestricted.</small>
+            </div>
+        </div>
+        <div class="form-row form-row--wide">
+            <label for="cg_initiate_login_uri">Initiate login URI</label>
+            <div class="form-control">
+                <input type="text" id="cg_initiate_login_uri" name="initiate_login_uri" placeholder="https://app.example.com/login" autocomplete="off">
+                <small class="hint">Where dex starts a login that a SAML provider asked for. HTTPS, except on loopback.</small>
+            </div>
+        </div>
         <div class="form-row">
             <label for="c_refresh_token_lifetime">Refresh token lifetime</label>
             <div class="form-control">
@@ -269,6 +290,27 @@
             <div class="form-control">
                 <input type="text" id="e_backchannel_logout_uri" name="backchannel_logout_uri" value="{{.BackchannelLogoutURI}}" placeholder="https://app.example.com/backchannel-logout" autocomplete="off">
                 <small class="hint">Clearing the box removes it, and dex stops sending this client logout tokens.</small>
+            </div>
+        </div>
+        <div class="form-row form-row--wide">
+            <label>Grant types</label>
+            <div class="form-control">
+                <div class="scopes-list scopes-list--grid">
+                    {{range $.ClientGrantTypes}}
+                    <div class="scope-item">
+                        <input type="checkbox" name="grant_types" value="{{.Value}}" id="eg_{{.Label}}"{{if .Selected}} checked{{end}}>
+                        <label for="eg_{{.Label}}" title="{{.Value}}">{{.Label}}</label>
+                    </div>
+                    {{end}}
+                </div>
+                <small class="hint">Nothing ticked leaves the client unrestricted.</small>
+            </div>
+        </div>
+        <div class="form-row form-row--wide">
+            <label for="eg_initiate_login_uri">Initiate login URI</label>
+            <div class="form-control">
+                <input type="text" id="eg_initiate_login_uri" name="initiate_login_uri" value="{{.InitiateLoginURI}}" placeholder="https://app.example.com/login" autocomplete="off">
+                <small class="hint">Where dex starts a login that a SAML provider asked for. HTTPS, except on loopback.</small>
             </div>
         </div>
         <div class="form-row">

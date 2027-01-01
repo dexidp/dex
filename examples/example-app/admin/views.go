@@ -54,6 +54,7 @@ type AdminDetailPageData struct {
 	web.Page
 	Kind    string // client, connector, user
 	BackURL string
+	Notice  string
 	Error   string
 
 	Client    *AdminClient
@@ -107,6 +108,8 @@ type AdminClient struct {
 	BackchannelLogoutURI   string
 	PostLogoutRedirectURIs []string
 	RefreshTokenLifetime   string
+	GrantTypes             []string
+	InitiateLoginURI       string
 }
 
 // AdminPassword is one local password entry as the API reports it.
@@ -148,6 +151,9 @@ type AdminPageData struct {
 	// grants a connector can be restricted to, both for the create form.
 	ConnectorTypes      []string
 	ConnectorGrantTypes []web.Option
+	// ClientGrantTypes are the grants a client can be restricted to, for the
+	// create and edit forms.
+	ClientGrantTypes []web.Option
 
 	// Endpoints and Capabilities are what GetDiscovery reports.
 	Endpoints    []DiscoveryEntry

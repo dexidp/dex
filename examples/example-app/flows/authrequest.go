@@ -65,7 +65,7 @@ func (s *Tester) parseAuthOptions(form url.Values, idToken string) (authOptions,
 		return o, fmt.Errorf("unknown prompt %q", o.Prompt)
 	}
 	switch {
-	case o.PKCE == "":
+	case s.public() || o.PKCE == "":
 		o.PKCE = s.defaultPKCE()
 	case !slices.Contains(s.pkceChoices(), o.PKCE):
 		return o, fmt.Errorf("PKCE method %q is not offered", o.PKCE)
@@ -73,9 +73,10 @@ func (s *Tester) parseAuthOptions(form url.Values, idToken string) (authOptions,
 	return o, nil
 }
 
-// defaultPKCE is what the --pkce flag asks for.
+// defaultPKCE is what the --pkce flag asks for. A public client has no secret to
+// protect a code with, so it always sends S256.
 func (s *Tester) defaultPKCE() string {
-	if s.pkce {
+	if s.pkce || s.public() {
 		return pkceS256
 	}
 	return pkceOff

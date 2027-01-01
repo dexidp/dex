@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"time"
 
 	"google.golang.org/grpc"
@@ -122,6 +123,16 @@ func connectorGrantTypes() []web.Option {
 	}
 }
 
+// clientGrantTypes are the grants a client can be restricted to, with those in
+// selected ticked. A client can also be limited to the implicit flow.
+func clientGrantTypes(selected []string) []web.Option {
+	options := append(connectorGrantTypes(), web.Option{Value: "implicit", Label: "implicit"})
+	for i := range options {
+		options[i].Selected = slices.Contains(selected, options[i].Value)
+	}
+	return options
+}
+
 // sections is the console's navigation.
 var sections = []web.NavItem{
 	{Label: "Clients", URL: sectionURL("clients")},
@@ -158,6 +169,7 @@ func (s *Console) handleAdmin(w http.ResponseWriter, r *http.Request) {
 
 		ConnectorTypes:      connectorTypes,
 		ConnectorGrantTypes: connectorGrantTypes(),
+		ClientGrantTypes:    clientGrantTypes(nil),
 	}
 	// Without --grpc-addr the page explains itself rather than 404ing, which is
 	// how you find out the feature exists at all.
@@ -281,6 +293,7 @@ func (s *Console) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		if resp, err := s.api.GetClient(ctx, &api.GetClientReq{Id: id}); err == nil && resp.Client != nil {
 			client := clientView(resp.Client)
 			data.EditClient = &client
+			data.ClientGrantTypes = clientGrantTypes(client.GrantTypes)
 		} else if err != nil {
 			fail(err)
 		}

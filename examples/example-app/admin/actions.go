@@ -139,6 +139,8 @@ func createClient(ctx context.Context, dex api.DexClient, form url.Values) (stri
 			BackchannelLogoutUri:   form.Get("backchannel_logout_uri"),
 			PostLogoutRedirectUris: form["post_logout_redirect_uris"],
 			RefreshTokenLifetime:   form.Get("refresh_token_lifetime"),
+			GrantTypes:             form["grant_types"],
+			InitiateLoginUri:       form.Get("initiate_login_uri"),
 			Public:                 form.Get("public") != "",
 		},
 	})
@@ -151,13 +153,14 @@ func createClient(ctx context.Context, dex api.DexClient, form url.Values) (stri
 	return fmt.Sprintf("created client %q", id), nil
 }
 
-// updateClient changes a client. The API leaves empty fields alone, except the
-// two it takes as optional.
+// updateClient changes a client. The API leaves empty fields alone, except
+// those it takes with explicit presence.
 func updateClient(ctx context.Context, dex api.DexClient, form url.Values) (string, error) {
 	id := form.Get("id")
 	// Present but empty is what clears these; absent would keep the old value.
 	backchannelLogoutURI := form.Get("backchannel_logout_uri")
 	refreshTokenLifetime := form.Get("refresh_token_lifetime")
+	initiateLoginURI := form.Get("initiate_login_uri")
 
 	resp, err := dex.UpdateClient(ctx, &api.UpdateClientReq{
 		Id:                     id,
@@ -170,6 +173,9 @@ func updateClient(ctx context.Context, dex api.DexClient, form url.Values) (stri
 		BackchannelLogoutUri:   &backchannelLogoutURI,
 		PostLogoutRedirectUris: form["post_logout_redirect_uris"],
 		RefreshTokenLifetime:   &refreshTokenLifetime,
+		InitiateLoginUri:       &initiateLoginURI,
+		// The form shows the whole restriction, so nothing ticked lifts it.
+		GrantTypes: &api.GrantTypes{GrantTypes: form["grant_types"]},
 	})
 	switch {
 	case err != nil:

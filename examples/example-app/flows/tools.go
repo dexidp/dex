@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -16,7 +17,7 @@ import (
 	"github.com/dexidp/dex/examples/example-app/web"
 )
 
-// Tool looks at a token you already hold.
+// Tool looks at a token you already hold, or at what the provider publishes.
 type Tool struct {
 	ID          string // URL segment: /tools/{id}
 	Title       string
@@ -29,7 +30,7 @@ type Tool struct {
 	Run func(ctx context.Context, c *Client, form url.Values) (*web.Result, error)
 }
 
-// tools are the token tools, in the order the tools page lists them.
+// tools are the tools, in the order the tools page lists them.
 var tools = []Tool{
 	{
 		ID:          "introspect",
@@ -97,6 +98,124 @@ var tools = []Tool{
 		},
 		Run: userInfo,
 	},
+	{
+		ID:          "keys",
+		Title:       "Keys",
+		Summary:     "List the issuer's signing keys and find the one that signed a token.",
+		Description: "Fetches the key set at jwks_uri. Given a JWT, it names the key the token's header points at by kid. It does not check the signature; local verification does.",
+		Submit:      "Fetch keys",
+		Fields: func(_ *Client, st session.State) []web.Field {
+			token := heldTokens(st).IDToken
+			if token == "" {
+				token = st.IDToken
+			}
+			return []web.Field{
+				{Name: "token", Label: "JWT", Type: "textarea", Wide: true, Value: token, Hint: "Optional."},
+			}
+		},
+		Run: keys,
+	},
+	{
+		ID:          "discovery",
+		Title:       "Discovery",
+		Summary:     "Read the provider's metadata and what it says is enabled.",
+		Description: "Fetches /.well-known/openid-configuration again, so a change to dex's config shows without restarting this app. The app itself keeps what it read at startup.",
+		Submit:      "Fetch",
+		Fields:      func(*Client, session.State) []web.Field { return nil },
+		Run:         discoveryDocument,
+	},
+}
+
+// getJSON reads one of the provider's public documents.
+func (c *Client) getJSON(ctx context.Context, url string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, body, err := c.do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%s: %s", resp.Status, body)
+	}
+	return body, nil
+}
+
+// discoveryDocument shows the metadata and sums up which features it announces.
+func discoveryDocument(ctx context.Context, c *Client, _ url.Values) (*web.Result, error) {
+	body, err := c.getJSON(ctx, strings.TrimSuffix(c.issuerURL, "/")+"/.well-known/openid-configuration")
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		EndSessionEndpoint string   `json:"end_session_endpoint"`
+		BackchannelLogout  bool     `json:"backchannel_logout_supported"`
+		GrantTypes         []string `json:"grant_types_supported"`
+		ChainingTokenTypes []string `json:"identity_chaining_requested_token_types_supported"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil, fmt.Errorf("discovery document is not JSON: %v", err)
+	}
+
+	onOff := func(on bool) string {
+		if on {
+			return "on"
+		}
+		return "off"
+	}
+	grantNames := make([]string, len(doc.GrantTypes))
+	for i, grant := range doc.GrantTypes {
+		grantNames[i] = grant[strings.LastIndex(grant, ":")+1:]
+	}
+	verdict := fmt.Sprintf("Sessions and end_session: %s. Back-channel logout: %s. Device flow: %s. ID-JAG: %s. Grant types: %s.",
+		onOff(doc.EndSessionEndpoint != ""),
+		onOff(doc.BackchannelLogout),
+		onOff(slices.Contains(doc.GrantTypes, grantDeviceCode)),
+		onOff(slices.Contains(doc.ChainingTokenTypes, tokenTypeIDJAG)),
+		strings.Join(grantNames, ", "))
+	return &web.Result{Verdict: verdict, Body: web.IndentJSON(body)}, nil
+}
+
+// keys lists the issuer's key set and, for a token, the key its header names.
+func keys(ctx context.Context, c *Client, form url.Values) (*web.Result, error) {
+	body, err := c.getJSON(ctx, c.jwksURL)
+	if err != nil {
+		return nil, err
+	}
+	type key struct {
+		ID        string `json:"kid"`
+		Type      string `json:"kty"`
+		Algorithm string `json:"alg"`
+		Use       string `json:"use"`
+	}
+	var set struct {
+		Keys []key `json:"keys"`
+	}
+	if err := json.Unmarshal(body, &set); err != nil {
+		return nil, fmt.Errorf("key set is not JSON: %v", err)
+	}
+	listed, err := json.Marshal(set.Keys)
+	if err != nil {
+		return nil, err
+	}
+
+	verdict := fmt.Sprintf("Keys in the set: %d.", len(set.Keys))
+	if token := form.Get("token"); token != "" {
+		var header struct {
+			KeyID string `json:"kid"`
+		}
+		decoded, ok := decodeJWTPart(token, 0)
+		switch {
+		case !ok || json.Unmarshal([]byte(decoded), &header) != nil || header.KeyID == "":
+			verdict += " The token is not a JWT that names a key."
+		case slices.ContainsFunc(set.Keys, func(k key) bool { return k.ID == header.KeyID }):
+			verdict += " The token was signed with key " + header.KeyID + ", going by its header."
+		default:
+			verdict += " The token names key " + header.KeyID + ", which is not in the set: it has been rotated out, or another issuer signed the token."
+		}
+	}
+	return &web.Result{Verdict: verdict, Body: web.IndentJSON(listed)}, nil
 }
 
 // introspect asks the provider what it thinks of a token. An access token can
@@ -180,9 +299,9 @@ func findTool(id string) (Tool, bool) {
 	return Tool{}, false
 }
 
-// handleTools lists the token tools.
+// handleTools lists the tools.
 func (s *Tester) handleTools(w http.ResponseWriter, _ *http.Request) {
-	s.web.Render(w, "tools", ToolsPageData{Page: page(navTools, "Token tools"), Tools: tools})
+	s.web.Render(w, "tools", ToolsPageData{Page: page(navTools, "Tools"), Tools: tools})
 }
 
 // handleToolForm serves the parameters of one tool.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -26,6 +27,7 @@ const (
 const (
 	tokenTypeAccess = "urn:ietf:params:oauth:token-type:access_token"
 	tokenTypeID     = "urn:ietf:params:oauth:token-type:id_token"
+	tokenTypeIDJAG  = "urn:ietf:params:oauth:token-type:id-jag"
 )
 
 // Grant is a grant that needs no browser redirect: a form of parameters and the
@@ -41,6 +43,10 @@ type Grant struct {
 	Tag         string // e.g. "deprecated"
 	Submit      string
 	Fields      formFields
+	// NeedsSecret hides the grant from a public client.
+	NeedsSecret bool
+	// Available, if set, further narrows when the provider offers the grant.
+	Available func(c *Client) bool
 	// Run makes the token request. The required fields are already checked.
 	Run func(ctx context.Context, c *Client, form url.Values) (*TokenResult, error)
 }
@@ -54,6 +60,7 @@ var grants = []Grant{
 		Summary:     "A token for this application itself, with no user involved.",
 		Description: "A token for this application itself. There is no user in this flow, and so no ID token — what comes back says only which client it belongs to.",
 		Submit:      "Request token",
+		NeedsSecret: true,
 		Fields: func(c *Client, _ session.State) []web.Field {
 			return []web.Field{c.scopeField(oidc.ScopeOpenID)}
 		},
@@ -136,6 +143,46 @@ var grants = []Grant{
 		},
 	},
 	{
+		ID:          "id-jag",
+		GrantType:   grantTokenExchange,
+		Title:       "Identity assertion (ID-JAG)",
+		Summary:     "Trades your ID token for a grant another authorization server accepts.",
+		Description: "Token exchange that returns an Identity Assertion JWT Authorization Grant: a short-lived JWT naming the user, addressed to another authorization server, which redeems it for an access token of its own.",
+		Note:        "dex issues one only to a confidential client with an idJAGPolicies entry for the audience. The subject token must be an ID token dex issued to this client.",
+		Submit:      "Request ID-JAG",
+		NeedsSecret: true,
+		Available: func(c *Client) bool {
+			return slices.Contains(c.chainingTokenTypes, tokenTypeIDJAG)
+		},
+		Fields: func(_ *Client, st session.State) []web.Field {
+			subject := st.IDToken
+			if subject == "" {
+				subject = heldTokens(st).IDToken
+			}
+			return []web.Field{
+				{Name: "subject_token", Label: "Subject token", Type: "textarea", Required: true, Wide: true, Value: subject, Hint: "An ID token. Yours is filled in once you sign in."},
+				{Name: "audience", Label: "Audience", Type: "text", Placeholder: "https://chat.example/", Required: true, Hint: "The issuer of the authorization server that will redeem the grant."},
+				{Name: "resource", Label: "Resource", Type: "text", Hint: "Optional. An absolute URI of the API the grant is for."},
+				{Name: "scope", Label: "Scopes", Type: "text", Placeholder: "chat.read chat.history", Hint: "Optional, separated by spaces. dex grants those the policy allows."},
+				{Name: "connector_id", Label: "Connector", Type: "text", Hint: "Optional. dex reads it from the subject token."},
+			}
+		},
+		Run: func(ctx context.Context, c *Client, form url.Values) (*TokenResult, error) {
+			req := url.Values{
+				"grant_type":           {grantTokenExchange},
+				"requested_token_type": {tokenTypeIDJAG},
+				"subject_token":        {form.Get("subject_token")},
+				"subject_token_type":   {tokenTypeID},
+			}
+			for _, name := range []string{"audience", "resource", "scope", "connector_id"} {
+				if v := strings.TrimSpace(form.Get(name)); v != "" {
+					req.Set(name, v)
+				}
+			}
+			return c.requestToken(ctx, req)
+		},
+	},
+	{
 		ID:          "password",
 		GrantType:   grantPassword,
 		Title:       "Password",
@@ -163,6 +210,19 @@ var grants = []Grant{
 	},
 }
 
+// offered reports whether the provider has this grant, whoever the client is.
+func (g Grant) offered(c *Client) bool {
+	return c.supportsGrant(g.GrantType) && (g.Available == nil || g.Available(c))
+}
+
+// refusal says why this client cannot run the grant, or "" when it can.
+func (g Grant) refusal(c *Client) string {
+	if g.NeedsSecret && c.public() {
+		return g.Title + " needs a client secret, and this app runs as a public client."
+	}
+	return ""
+}
+
 // setScopes copies the scopes ticked in form into a token request.
 func setScopes(req, form url.Values) {
 	if scopes := form["scopes"]; len(scopes) > 0 {
@@ -186,6 +246,10 @@ func (s *Tester) handleGrantForm(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if reason := g.refusal(s.Client); reason != "" {
+		http.Error(w, reason, http.StatusBadRequest)
+		return
+	}
 
 	s.web.Render(w, "form", web.FormPageData{
 		Page:        page(navFlows, g.Title),
@@ -202,6 +266,10 @@ func (s *Tester) handleGrant(w http.ResponseWriter, r *http.Request) {
 	g, ok := findGrant(r.PathValue("id"))
 	if !ok {
 		http.NotFound(w, r)
+		return
+	}
+	if reason := g.refusal(s.Client); reason != "" {
+		http.Error(w, reason, http.StatusBadRequest)
 		return
 	}
 	if err := r.ParseForm(); err != nil {

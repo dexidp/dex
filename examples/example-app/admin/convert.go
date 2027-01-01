@@ -21,6 +21,8 @@ type protoClient interface {
 	GetBackchannelLogoutUri() string
 	GetPostLogoutRedirectUris() []string
 	GetRefreshTokenLifetime() string
+	GetGrantTypes() []string
+	GetInitiateLoginUri() string
 }
 
 // clientView converts a client, leaving its secret to the caller.
@@ -37,6 +39,8 @@ func clientView(c protoClient) AdminClient {
 		BackchannelLogoutURI:   c.GetBackchannelLogoutUri(),
 		PostLogoutRedirectURIs: c.GetPostLogoutRedirectUris(),
 		RefreshTokenLifetime:   c.GetRefreshTokenLifetime(),
+		GrantTypes:             c.GetGrantTypes(),
+		InitiateLoginURI:       c.GetInitiateLoginUri(),
 	}
 }
 
