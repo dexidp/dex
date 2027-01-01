@@ -2,12 +2,8 @@ package admin
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"net/http"
-	"net/url"
-	"strings"
-	"time"
 
 	api "github.com/dexidp/dex/api/v2"
 	"github.com/dexidp/dex/examples/example-app/web"
@@ -19,7 +15,7 @@ import (
 
 // handleAdminClientDetail shows one client in full.
 func (s *Console) handleAdminClientDetail(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), callTimeout)
 	defer cancel()
 
 	id := r.PathValue("id")
@@ -36,21 +32,9 @@ func (s *Console) handleAdminClientDetail(w http.ResponseWriter, r *http.Request
 	case resp.Client == nil:
 		data.Error = fmt.Sprintf("client %q not found", id)
 	default:
-		c := resp.Client
-		data.Client = &AdminClient{
-			ID:                     c.Id,
-			Name:                   c.Name,
-			Secret:                 c.Secret,
-			RedirectURIs:           c.RedirectUris,
-			TrustedPeers:           c.TrustedPeers,
-			Public:                 c.Public,
-			LogoURL:                c.LogoUrl,
-			AllowedConnectors:      c.AllowedConnectors,
-			SSOSharedWith:          c.SsoSharedWith,
-			BackchannelLogoutURI:   c.BackchannelLogoutUri,
-			PostLogoutRedirectURIs: c.PostLogoutRedirectUris,
-			RefreshTokenLifetime:   c.RefreshTokenLifetime,
-		}
+		client := clientView(resp.Client)
+		client.Secret = resp.Client.Secret
+		data.Client = &client
 	}
 
 	s.web.Render(w, "detail", data)
@@ -59,7 +43,7 @@ func (s *Console) handleAdminClientDetail(w http.ResponseWriter, r *http.Request
 // handleAdminConnectorDetail shows one connector, including the configuration
 // it was created with.
 func (s *Console) handleAdminConnectorDetail(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), callTimeout)
 	defer cancel()
 
 	id := r.PathValue("id")
@@ -83,13 +67,9 @@ func (s *Console) handleAdminConnectorDetail(w http.ResponseWriter, r *http.Requ
 		if c.Id != id {
 			continue
 		}
-		data.Connector = &AdminConnector{
-			ID:         c.Id,
-			Type:       c.Type,
-			Name:       c.Name,
-			GrantTypes: c.GrantTypes,
-			Config:     web.IndentJSON(c.Config),
-		}
+		connector := connectorView(c)
+		connector.Config = web.IndentJSON(c.Config)
+		data.Connector = &connector
 		break
 	}
 	if data.Connector == nil {
@@ -102,7 +82,7 @@ func (s *Console) handleAdminConnectorDetail(w http.ResponseWriter, r *http.Requ
 // handleAdminUserDetail shows one identity: its claims, what it has consented
 // to, and what it has enrolled for MFA.
 func (s *Console) handleAdminUserDetail(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), callTimeout)
 	defer cancel()
 
 	userID, connectorID := r.PathValue("user"), r.PathValue("connector")
@@ -110,6 +90,8 @@ func (s *Console) handleAdminUserDetail(w http.ResponseWriter, r *http.Request) 
 		Page:    page("identities", userID),
 		Kind:    "user",
 		BackURL: "/admin?section=identities",
+
+		LockDurations: lockDurations,
 	}
 
 	resp, err := s.api.GetUserIdentity(ctx, &api.GetUserIdentityReq{
@@ -122,7 +104,8 @@ func (s *Console) handleAdminUserDetail(w http.ResponseWriter, r *http.Request) 
 	case resp.Identity == nil:
 		data.Error = fmt.Sprintf("no identity for user %q on connector %q", userID, connectorID)
 	default:
-		data.Identity = adminIdentity(resp.Identity)
+		identity := identityView(resp.Identity)
+		data.Identity = &identity
 		data.Title = data.Identity.Email
 		if data.Title == "" {
 			data.Title = userID
@@ -130,185 +113,6 @@ func (s *Console) handleAdminUserDetail(w http.ResponseWriter, r *http.Request) 
 	}
 
 	s.web.Render(w, "detail", data)
-}
-
-// adminIdentity converts an identity, keeping everything the API returned.
-func adminIdentity(u *api.UserIdentity) *AdminIdentity {
-	identity := &AdminIdentity{
-		UserID:        u.UserId,
-		ConnectorID:   u.ConnectorId,
-		Email:         u.Email,
-		EmailVerified: u.EmailVerified,
-		Username:      u.Username,
-		Groups:        u.Groups,
-		Created:       epochText(u.CreatedAt),
-		LastLogin:     epochText(u.LastLogin),
-	}
-
-	for _, c := range u.Consents {
-		identity.Consents = append(identity.Consents, AdminConsent{ClientID: c.ClientId, Scopes: c.Scopes})
-	}
-
-	for _, d := range u.MfaDevices {
-		device := AdminMFADevice{
-			AuthenticatorID: d.AuthenticatorId,
-			HasSecret:       d.MfaSecret != nil,
-		}
-		for _, cred := range d.WebauthnCredentials {
-			device.Credentials = append(device.Credentials, AdminWebAuthnCredential{
-				ID:          base64.RawURLEncoding.EncodeToString(cred.CredentialId),
-				DisplayName: cred.DisplayName,
-				Transport:   cred.Transport,
-				SignCount:   cred.SignCount,
-				Created:     epochText(cred.CreatedAt),
-			})
-		}
-		identity.MFADevices = append(identity.MFADevices, device)
-	}
-
-	return identity
-}
-
-// handleAdminRevokeConsent withdraws a user's approval for one client, which
-// puts the consent screen back in front of them next time.
-func (s *Console) handleAdminRevokeConsent(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	defer cancel()
-
-	userID, connectorID, clientID := r.FormValue("user_id"), r.FormValue("connector_id"), r.FormValue("client_id")
-	resp, err := s.api.RevokeConsent(ctx, &api.RevokeConsentReq{
-		UserId:      userID,
-		ConnectorId: connectorID,
-		ClientId:    clientID,
-	})
-	switch {
-	case err != nil:
-		s.detailRedirect(w, r, "", err.Error())
-	case resp.NotFound:
-		s.detailRedirect(w, r, "", fmt.Sprintf("no consent for client %q", clientID))
-	default:
-		s.detailRedirect(w, r, fmt.Sprintf("revoked consent for client %q", clientID), "")
-	}
-}
-
-// handleAdminDeleteWebAuthn removes one registered key.
-func (s *Console) handleAdminDeleteWebAuthn(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-
-	credentialID, err := base64.RawURLEncoding.DecodeString(r.FormValue("credential_id"))
-	if err != nil {
-		s.detailRedirect(w, r, "", "credential id is not base64: "+err.Error())
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	defer cancel()
-
-	resp, err := s.api.DeleteWebAuthnCredential(ctx, &api.DeleteWebAuthnCredentialReq{
-		UserId:       r.FormValue("user_id"),
-		ConnectorId:  r.FormValue("connector_id"),
-		CredentialId: credentialID,
-	})
-	switch {
-	case err != nil:
-		s.detailRedirect(w, r, "", err.Error())
-	case resp.NotFound:
-		s.detailRedirect(w, r, "", "credential not found")
-	default:
-		s.detailRedirect(w, r, "deleted the credential", "")
-	}
-}
-
-// localPath reports whether a redirect target stays inside this app.
-//
-// A leading slash is not enough: a browser reads "//host" as another host, and
-// so does it read "/\host", because it turns backslashes into slashes before
-// resolving. Normalising first and then insisting the parsed URL carries
-// neither scheme nor host covers both spellings.
-func localPath(target string) bool {
-	if !strings.HasPrefix(target, "/") {
-		return false
-	}
-
-	u, err := url.Parse(strings.ReplaceAll(target, `\`, "/"))
-	if err != nil {
-		return false
-	}
-
-	return u.Scheme == "" && u.Host == "" && strings.HasPrefix(u.Path, "/") && !strings.HasPrefix(u.Path, "//")
-}
-
-// detailRedirect returns to the detail page an action was started from.
-//
-// The target comes from the form, so it is only honoured when it points back
-// into this app. Anything else would make these endpoints a way to bounce
-// someone off to a site of the sender's choosing.
-func (s *Console) detailRedirect(w http.ResponseWriter, r *http.Request, notice, errMsg string) {
-	back := r.FormValue("back")
-	if !localPath(back) {
-		back = "/admin"
-	}
-
-	sep := "?"
-	if strings.Contains(back, "?") {
-		sep = "&"
-	}
-	switch {
-	case errMsg != "":
-		back += sep + "error=" + url.QueryEscape(errMsg)
-	case notice != "":
-		back += sep + "notice=" + url.QueryEscape(notice)
-	}
-
-	http.Redirect(w, r, back, http.StatusSeeOther)
-}
-
-// handleAdminUpdateConnector changes a connector in place. Its type, name,
-// config and grant types are all updatable; its id is what looks it up.
-func (s *Console) handleAdminUpdateConnector(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		s.detailRedirect(w, r, "", err.Error())
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	defer cancel()
-
-	id := r.FormValue("id")
-	req := &api.UpdateConnectorReq{
-		Id:      id,
-		NewType: r.FormValue("type"),
-		NewName: r.FormValue("name"),
-	}
-	if config := r.FormValue("config"); config != "" {
-		req.NewConfig = []byte(config)
-	}
-	// The field is a tri-state: absent leaves the restriction alone, an empty
-	// list lifts it, a list replaces it.
-	switch r.FormValue("grant_mode") {
-	case "any":
-		req.NewGrantTypes = &api.GrantTypes{}
-	case "restrict":
-		req.NewGrantTypes = &api.GrantTypes{GrantTypes: r.Form["grant_types"]}
-	}
-
-	resp, err := s.api.UpdateConnector(ctx, req)
-	switch {
-	case err != nil:
-		s.detailRedirect(w, r, "", err.Error())
-	case resp.NotFound:
-		s.detailRedirect(w, r, "", fmt.Sprintf("connector %q not found", id))
-	default:
-		s.detailRedirect(w, r, fmt.Sprintf("updated connector %q", id), "")
-	}
 }
 
 // discoveryEntries asks dex what it says about itself, over the API rather than

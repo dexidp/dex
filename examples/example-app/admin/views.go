@@ -23,6 +23,7 @@ type AdminIdentity struct {
 	Consents      []AdminConsent
 	Created       string
 	LastLogin     string
+	LockedUntil   string // empty when the account is not locked
 }
 
 // AdminConsent is one client a user has approved, and for what.
@@ -61,6 +62,8 @@ type AdminDetailPageData struct {
 
 	// ConnectorGrantTypes are the grants a connector can be restricted to.
 	ConnectorGrantTypes []web.Option
+	// LockDurations are the lengths an account can be locked for.
+	LockDurations []lockDuration
 }
 
 // DiscoveryEntry is one metadata field worth reading without scrolling.

@@ -3,6 +3,8 @@ package server_test
 import (
 	"net/http"
 	"testing"
+
+	"github.com/dexidp/dex/examples/example-app/server"
 )
 
 func TestCrossOriginProtection(t *testing.T) {
@@ -45,4 +47,12 @@ func TestCrossOriginProtection(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCrossSiteAdminAction(t *testing.T) {
+	// Nothing listens there: the request must not get as far as the call.
+	app := newApp(t, func(o *server.Options) { o.GRPCAddr = "127.0.0.1:1" })
+
+	resp := app.browser().do(http.MethodPost, "/admin/client/delete", nil, map[string]string{"Sec-Fetch-Site": "cross-site"})
+	expectStatus(t, resp, http.StatusForbidden)
 }

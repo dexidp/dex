@@ -11,7 +11,7 @@ import (
 // The redirect target comes from a form field, so it has to stay inside the
 // app: an endpoint that bounces a browser to whatever a form says is an open
 // redirect, whatever the app is for.
-func TestDetailRedirectStaysLocal(t *testing.T) {
+func TestRedirectStaysLocal(t *testing.T) {
 	tests := []struct {
 		back string
 		want string
@@ -28,14 +28,13 @@ func TestDetailRedirectStaysLocal(t *testing.T) {
 		{"javascript:alert(1)", "/admin?notice=done"},
 	}
 
-	s := &Console{}
 	for _, tc := range tests {
 		r := httptest.NewRequest(http.MethodPost, "/admin/consent/revoke",
 			strings.NewReader(url.Values{"back": {tc.back}}.Encode()))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		w := httptest.NewRecorder()
 
-		s.detailRedirect(w, r, "done", "")
+		redirect(w, r, "done", nil)
 
 		if got := w.Header().Get("Location"); got != tc.want {
 			t.Errorf("back=%q: redirected to %q, want %q", tc.back, got, tc.want)

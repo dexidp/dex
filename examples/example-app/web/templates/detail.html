@@ -129,6 +129,41 @@
 </div>
 
 <div class="card">
+    <div class="card-title">Account lock</div>
+    <div class="kv">
+        <div class="k">State</div>
+        <div class="v">{{if .LockedUntil}}<span class="tag">locked</span> until {{.LockedUntil}}{{else}}not locked{{end}}</div>
+    </div>
+    <p class="hint">
+        A locked account is refused new logins, token exchange and refresh tokens.
+        Its current sessions carry on until they are terminated. Needs sessions
+        enabled in dex.
+    </p>
+    <form action="/admin/identity/lock" method="post" class="form">
+        <input type="hidden" name="user_id" value="{{.UserID}}">
+        <input type="hidden" name="connector_id" value="{{.ConnectorID}}">
+        <input type="hidden" name="back" value="/admin/user/{{.ConnectorID}}/{{.UserID}}">
+        <div class="form-row">
+            <label for="lock_duration">Lock for</label>
+            <div class="form-control">
+                <select id="lock_duration" name="duration">
+                    {{range $.LockDurations}}<option value="{{.Value}}">{{.Label}}</option>{{end}}
+                </select>
+            </div>
+        </div>
+        <div class="form-actions"><button type="submit" class="button">Lock</button></div>
+    </form>
+    {{if .LockedUntil}}
+    <form action="/admin/identity/unlock" method="post">
+        <input type="hidden" name="user_id" value="{{.UserID}}">
+        <input type="hidden" name="connector_id" value="{{.ConnectorID}}">
+        <input type="hidden" name="back" value="/admin/user/{{.ConnectorID}}/{{.UserID}}">
+        <div class="form-actions"><button type="submit" class="button">Unlock</button></div>
+    </form>
+    {{end}}
+</div>
+
+<div class="card">
     <div class="card-title">Consents</div>
     {{if .Consents}}
     <table class="table">

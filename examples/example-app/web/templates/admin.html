@@ -520,7 +520,7 @@
         {{range .Identities}}
         <tr>
             <td>
-                <a href="/admin/user/{{.ConnectorID}}/{{.UserID}}">{{if .Email}}{{.Email}}{{else}}{{.UserID}}{{end}}</a>
+                <a href="/admin/user/{{.ConnectorID}}/{{.UserID}}">{{if .Email}}{{.Email}}{{else}}{{.UserID}}{{end}}</a>{{if .LockedUntil}} <span class="tag">locked</span>{{end}}
                 <div class="mono small hint">{{.UserID}}</div>
             </td>
             <td class="mono small">{{.ConnectorID}}</td>
