@@ -131,6 +131,10 @@ func (c *Config) OpenWithHTTPClient(id string, logger *slog.Logger,
 
 	defer resp.Body.Close()
 
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("discovery through endpoint %s failed: %s", wellKnownURL, resp.Status)
+	}
+
 	if err := json.NewDecoder(resp.Body).Decode(&metadata); err != nil {
 		return nil, fmt.Errorf("discovery through endpoint %s failed to decode body: %w",
 			wellKnownURL, err)
