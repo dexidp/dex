@@ -184,6 +184,9 @@ jobs:
 
           DEX_KUBERNETES_CONFIG_PATH: ~/.kube/config
 
+      - name: Test examples
+        run: make test-examples
+
   lint:
     name: Lint
     runs-on: ubuntu-latest
