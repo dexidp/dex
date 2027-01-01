@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -35,6 +36,13 @@ const settleTime = 2 * time.Second
 func (s *Tester) handleIndex(w http.ResponseWriter, r *http.Request) {
 	sess := s.session(w, r)
 
+	// Done before the session check, whose redirect drops the query.
+	if r.URL.Query().Has("reset") {
+		sess.ForgetRetry(navCode)
+		http.Redirect(w, r, navCode, http.StatusSeeOther)
+		return
+	}
+
 	st := sess.State()
 	if st.SignedIn() {
 		s.refreshIfExpired(r, sess, st)
@@ -54,14 +62,20 @@ func (s *Tester) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A failed request's values come back only when asked for.
+	// A failed request's values come back when asked for, a successful one's
+	// always.
 	form := retryForm(r, st, navCode)
+	retrying := form != nil
+	if kept := st.Retry[navCode]; form == nil && kept != nil && kept.Remembered {
+		form = kept.Form
+	}
 	data := IndexPageData{
 		Page:         s.page(navCode, "Authorization code"),
 		Form:         form,
 		Scopes:       scopeOptions(s.scopesSupported, form),
 		Audiences:    form["cross_client"],
 		Ended:        st.Ended,
+		Filled:       form != nil,
 		PKCE:         s.defaultPKCE() != pkceOff,
 		SessionCheck: s.sessionCheckInterval,
 
@@ -82,7 +96,8 @@ func (s *Tester) handleIndex(w http.ResponseWriter, r *http.Request) {
 		data.Token = tokenSummary(st.Token, st.IDToken)
 	}
 
-	if form != nil {
+	// A remembered hint gives way to the token held now, unless it was cleared.
+	if form.Has("id_token_hint") && (retrying || strings.TrimSpace(form.Get("id_token_hint")) == "") {
 		data.IDToken = form.Get("id_token_hint")
 	}
 
@@ -275,6 +290,7 @@ func (s *Tester) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 	result.AuthURL = pending.URL
 	result.State = pending.State
 	sess.RememberTokens(result)
+	rememberLogin(sess, pending.Form)
 	http.Redirect(w, r, "/tokens", http.StatusSeeOther)
 }
 

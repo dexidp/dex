@@ -63,6 +63,7 @@ func (s *Tester) handleFragment(w http.ResponseWriter, r *http.Request) {
 	}
 	result.State = pending.State
 	sess.RememberTokens(result)
+	rememberLogin(sess, pending.Form)
 	http.Redirect(w, r, "/tokens", http.StatusSeeOther)
 }
 

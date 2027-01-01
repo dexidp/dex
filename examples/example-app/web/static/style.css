@@ -936,6 +936,7 @@ input[type="checkbox"] {
    main column. The scroll padding keeps a field reached by keyboard from ending
    up underneath. */
 .form-actions--stuck {
+    align-items: center;
     background: var(--page);
     border-top: 1px solid var(--line);
     bottom: 0;

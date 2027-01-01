@@ -103,6 +103,7 @@ type IndexPageData struct {
 	Audiences    []string
 	Form         url.Values // a failed request's values, else nil
 	Ended        string     // why the last sign-in ended
+	Filled       bool       // the form holds submitted values, not the defaults
 	PKCE         bool
 	SessionCheck time.Duration
 	// ProviderSessions is false when there is no session to check.

@@ -146,6 +146,10 @@ A request that fails shows the error and the provider's answer, with a link back
 to the form filled in as you sent it, except for passwords and secrets. The
 Tokens page shows the last result, which need not be the app's own sign-in.
 
+After a successful run the front page keeps the options you sent until you sign
+out or choose Reset to defaults. The `id_token_hint` box shows the token held
+now, or stays empty if you cleared it.
+
 ## Sessions
 
 The app keeps its own session for each browser. Three mechanisms keep it in step

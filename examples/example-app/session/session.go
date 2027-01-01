@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"maps"
 	"net/http"
 	"net/url"
 	"sync"
@@ -136,8 +137,8 @@ type Session struct {
 	// ended says why the last sign-in ended, until the next one.
 	ended string
 
-	// retry is the form of the last request that failed.
-	retry *Retry
+	// retry holds, by page, the forms to fill in again.
+	retry map[string]*Retry
 
 	// lastProviderCheck is when the app last confirmed with the provider that
 	// the session there still exists. Without it the app would keep showing a
@@ -159,6 +160,8 @@ type Session struct {
 type Retry struct {
 	Path string // of the page that holds the form
 	Form url.Values
+	// Remembered forms have succeeded once, and the page shows them unasked.
+	Remembered bool
 }
 
 // State is a copy of a session's data at one moment. Safe to read freely.
@@ -176,8 +179,8 @@ type State struct {
 
 	LastProviderCheck time.Time
 
-	Ended string // why the last sign-in ended
-	Retry *Retry
+	Ended string            // why the last sign-in ended
+	Retry map[string]*Retry // by Path
 }
 
 // SignedIn reports whether the browser had completed a sign-in.
@@ -204,7 +207,7 @@ func (s *Session) State() State {
 		LastProviderCheck: s.lastProviderCheck,
 		Generation:        s.generation,
 		Ended:             s.ended,
-		Retry:             s.retry,
+		Retry:             maps.Clone(s.retry),
 	}
 	if s.device != nil {
 		d := *s.device
@@ -364,12 +367,27 @@ func (s *Session) RememberTokens(result *TokenResult) {
 	s.last = result
 }
 
-// SetRetry keeps a failed request's form so the page can be filled in again.
+// SetRetry keeps a request's form so its page can be filled in again. A page
+// that has been remembered stays so when a later request of it fails.
 func (s *Session) SetRetry(r *Retry) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.retry = r
+	if old := s.retry[r.Path]; old != nil && old.Remembered {
+		r.Remembered = true
+	}
+	if s.retry == nil {
+		s.retry = make(map[string]*Retry)
+	}
+	s.retry[r.Path] = r
+}
+
+// ForgetRetry drops the form kept for a page.
+func (s *Session) ForgetRetry(path string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	delete(s.retry, path)
 }
 
 // ReplaceRefreshToken swaps the signed-in session's refresh token for its

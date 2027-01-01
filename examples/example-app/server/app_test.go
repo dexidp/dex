@@ -879,6 +879,54 @@ func expectOwnError(t *testing.T, resp response, redirected bool) {
 	}
 }
 
+func TestRememberedForm(t *testing.T) {
+	app := newApp(t, func(o *server.Options) { o.SessionCheckInterval = time.Hour })
+	b := app.browser()
+	// The first load's session check, so that it is out of the way.
+	expectRedirect(t, b.get(app.idp.LoginRequired(silentCheck(t, b))), http.StatusFound, "/")
+	run := func(options url.Values) {
+		t.Helper()
+		authURL := b.loginURL(options)
+		expectRedirect(t, b.deliver(app.idp.Authorize(authURL, alice)), http.StatusSeeOther, "/tokens")
+	}
+	const reset, hint = `href="/?reset=1"`, `name="id_token_hint" rows="4">`
+	options := url.Values{
+		"extra_scopes": {"added:scope"}, "cross_client": {"other-app"}, "connector_id": {"typed-connector"},
+		"id_token_hint": {"pasted.id.token"},
+	}
+
+	run(options)
+	home := b.get("/")
+	expectContains(t, home, `value="added:scope"`, `value="other-app"`, `value="typed-connector"`, reset)
+	if strings.Contains(home.body, "pasted.id.token") || strings.Contains(home.raw, hint+"<") {
+		t.Error("the hint is not the token held now")
+	}
+
+	// The silent check leaves the values alone.
+	expectRedirect(t, b.get(app.idp.Authorize(recheck(t, b), alice)), http.StatusFound, "/")
+	expectContains(t, b.get("/"), `value="typed-connector"`)
+
+	// A failed run afterwards does not lose them.
+	state := query(t, b.loginURL(options)).Get("state")
+	expectStatus(t, b.get("/callback?error=access_denied&state="+state), http.StatusBadRequest)
+	expectContains(t, b.get("/"), `value="typed-connector"`)
+
+	options.Set("id_token_hint", "")
+	run(options)
+	expectContains(t, b.get("/"), hint+"</textarea>")
+
+	expectRedirect(t, b.get("/?reset=1"), http.StatusSeeOther, "/")
+	if home := b.get("/"); strings.Contains(home.body, "typed-connector") || strings.Contains(home.raw, reset) {
+		t.Error("reset kept the values")
+	}
+
+	run(options)
+	b.post("/logout", nil)
+	if strings.Contains(b.get("/?retry=1").body, "typed-connector") {
+		t.Error("sign-out kept the values")
+	}
+}
+
 func TestRetryIsNotInterrupted(t *testing.T) {
 	app := newApp(t, func(o *server.Options) { o.SessionCheckInterval = time.Hour })
 	b := app.browser()

@@ -87,10 +87,16 @@ func withoutSecrets(form url.Values) url.Values {
 // retryForm is the failed request's form for the page at path, when the address
 // asks for it.
 func retryForm(r *http.Request, st session.State, path string) url.Values {
-	if r.URL.Query().Get("retry") == "" || st.Retry == nil || st.Retry.Path != path {
-		return nil
+	if kept := st.Retry[path]; kept != nil && r.URL.Query().Get("retry") != "" {
+		return kept.Form
 	}
-	return st.Retry.Form
+	return nil
+}
+
+// rememberLogin keeps the front page's form once it has signed in or returned
+// tokens.
+func rememberLogin(sess *session.Session, form url.Values) {
+	sess.SetRetry(&session.Retry{Path: navCode, Form: withoutSecrets(form), Remembered: true})
 }
 
 // defaultScopes are ticked on a browser flow's page until the user says

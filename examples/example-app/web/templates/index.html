@@ -130,6 +130,7 @@
 
     <div class="form-actions form-actions--stuck">
         <button type="submit" class="button button-primary">Run authorization code</button>
+        {{if .Filled}}<a href="/?reset=1">Reset to defaults</a>{{end}}
     </div>
 </form>
 {{end}}
