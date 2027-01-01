@@ -2,7 +2,7 @@
 <div class="card">
     <div class="card-title">Device code flow</div>
     <p class="hint">
-        Enter the code at the verification URL. This page polls the token endpoint
+        Enter the code at the verification URL. This app polls the token endpoint
         every {{.PollInterval}}s until the provider says the code has been approved.
     </p>
     <div class="kv">
@@ -17,9 +17,6 @@
     </div>
     <p id="status-text" class="hint">Waiting for authorization…</p>
     <p id="error-message" class="verdict verdict-bad" style="display: none;"></p>
-
-    <input type="hidden" id="device-code" value="{{.DeviceCode}}">
-    <input type="hidden" id="poll-interval" value="{{.PollInterval}}">
 </div>
 <script src="/static/device.js"></script>
 {{end}}

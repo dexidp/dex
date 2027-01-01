@@ -1,19 +1,22 @@
 package flows
 
 import (
-	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
-	"strings"
+	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 
 	"github.com/dexidp/dex/examples/example-app/session"
 )
 
-// handleDeviceStart initiates the Device Code Flow by requesting a device code from the IdP.
+// handleDeviceStart requests a device code and starts polling for its token.
 func (s *Tester) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 	var reqBody struct {
 		Scopes       []string `json:"scopes"`
@@ -26,57 +29,88 @@ func (s *Tester) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	scopes := buildScopes(reqBody.Scopes, reqBody.CrossClients)
+	cfg := s.oauth2Config(buildScopes(reqBody.Scopes, reqBody.CrossClients))
+	// Left to probe for the auth style, the library sends a refused poll twice,
+	// which the provider answers with slow_down.
+	cfg.Endpoint.AuthStyle = oauth2.AuthStyleInHeader
 
-	data := url.Values{}
-	data.Set("client_id", s.clientID)
-	data.Set("client_secret", s.clientSecret)
-	data.Set("scope", strings.Join(scopes, " "))
+	// dex authenticates the client on the device endpoint too, where the library
+	// sends only client_id.
+	opts := []oauth2.AuthCodeOption{oauth2.SetAuthURLParam("client_secret", s.clientSecret)}
 	if reqBody.ConnectorID != "" {
-		data.Set("connector_id", reqBody.ConnectorID)
+		opts = append(opts, oauth2.SetAuthURLParam("connector_id", reqBody.ConnectorID))
 	}
 
-	resp, err := s.client.PostForm(s.deviceAuthURL, data)
+	auth, err := cfg.DeviceAuth(oidc.ClientContext(r.Context(), s.http), opts...)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to request device code: %v", err), http.StatusInternalServerError)
-		return
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body := new(bytes.Buffer)
-		body.ReadFrom(resp.Body)
-		http.Error(w, fmt.Sprintf("Device code request failed: %s", body.String()), resp.StatusCode)
+		status := http.StatusBadGateway
+		var refused *oauth2.RetrieveError
+		if errors.As(err, &refused) {
+			status = refused.Response.StatusCode
+		}
+		http.Error(w, fmt.Sprintf("Device code request failed: %v", err), status)
 		return
 	}
 
-	var deviceResp struct {
-		DeviceCode      string `json:"device_code"`
-		UserCode        string `json:"user_code"`
-		VerificationURI string `json:"verification_uri"`
-		ExpiresIn       int    `json:"expires_in"`
-		Interval        int    `json:"interval"`
+	// RFC 8628 §3.2: the interval defaults to 5 seconds.
+	if auth.Interval <= 0 {
+		auth.Interval = 5
+	}
+	if auth.Expiry.IsZero() {
+		auth.Expiry = time.Now().Add(10 * time.Minute)
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&deviceResp); err != nil {
-		http.Error(w, fmt.Sprintf("Failed to decode device response: %v", err), http.StatusInternalServerError)
+	// The poll outlives this request, so it hangs off the server's context.
+	ctx, cancel := context.WithDeadline(s.ctx, auth.Expiry)
+	sess := s.session(w, r)
+	sess.StartDevice(session.Device{
+		DeviceCode:      auth.DeviceCode,
+		UserCode:        auth.UserCode,
+		VerificationURI: auth.VerificationURI,
+		PollInterval:    int(auth.Interval),
+	}, cancel)
+	go s.pollDevice(ctx, cancel, sess, cfg, auth)
+
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// pollDevice waits for a device authorization to end and records the outcome on
+// the session. ctx is cancelled when the session drops the authorization.
+func (s *Tester) pollDevice(ctx context.Context, cancel context.CancelFunc, sess *session.Session, cfg *oauth2.Config, auth *oauth2.DeviceAuthResponse) {
+	defer cancel()
+
+	for {
+		token, err := cfg.DeviceAccessToken(oidc.ClientContext(ctx, s.http), auth)
+
+		// The library gives up on a network error; the authorization is still good.
+		var network *url.Error
+		if errors.As(err, &network) && ctx.Err() == nil {
+			slog.Warn("polling for the device token", "err", err)
+			continue
+		}
+		// Replaced or shutting down: nobody is waiting for the answer.
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return
+		}
+
+		sess.FinishDevice(auth.DeviceCode, token, deviceError(ctx, err))
 		return
 	}
+}
 
-	pollInterval := deviceResp.Interval
-	if pollInterval == 0 {
-		pollInterval = 5
+// deviceError describes why polling ended without a token.
+func deviceError(ctx context.Context, err error) *session.DeviceError {
+	var refused *oauth2.RetrieveError
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return &session.DeviceError{Code: "expired_token", Description: "The device code has expired."}
+	case errors.As(err, &refused):
+		return &session.DeviceError{Code: refused.ErrorCode, Description: refused.ErrorDescription}
+	default:
+		return &session.DeviceError{Code: "server_error", Description: err.Error()}
 	}
-
-	s.session(w, r).StartDevice(session.Device{
-		DeviceCode:      deviceResp.DeviceCode,
-		UserCode:        deviceResp.UserCode,
-		VerificationURI: deviceResp.VerificationURI,
-		PollInterval:    pollInterval,
-	})
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
 }
 
 // handleDeviceStatus renders the device flow pending page with verification URL and user code.
@@ -89,107 +123,35 @@ func (s *Tester) handleDeviceStatus(w http.ResponseWriter, r *http.Request) {
 
 	s.web.Render(w, "device", DevicePageData{
 		Page:            page(navFlows, "Device code"),
-		DeviceCode:      device.DeviceCode,
 		UserCode:        device.UserCode,
 		VerificationURI: device.VerificationURI,
 		PollInterval:    device.PollInterval,
 	})
 }
 
-// handleDevicePoll polls the token endpoint on behalf of the device.
+// handleDevicePoll tells the page where the device authorization stands.
 func (s *Tester) handleDevicePoll(w http.ResponseWriter, r *http.Request) {
-	sess := s.existingSession(r)
 	device := s.sessionState(r).Device
-	if device == nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusGone)
-		json.NewEncoder(w).Encode(map[string]any{
+	switch {
+	case device == nil:
+		writeJSON(w, http.StatusGone, map[string]string{
 			"error":             "no_device_flow",
 			"error_description": "This browser has no device flow in progress",
 		})
-		return
-	}
-
-	// If we already have a token, return success.
-	if device.Token != nil {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{"status": "complete"})
-		return
-	}
-
-	// Poll the token endpoint.
-	data := url.Values{}
-	data.Set("grant_type", "urn:ietf:params:oauth:grant-type:device_code")
-	data.Set("device_code", device.DeviceCode)
-	data.Set("client_id", s.clientID)
-	data.Set("client_secret", s.clientSecret)
-
-	tokenResp, err := s.client.PostForm(s.provider.Endpoint().TokenURL, data)
-	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{"status": "pending"})
-		return
-	}
-	defer tokenResp.Body.Close()
-
-	if tokenResp.StatusCode == http.StatusOK {
-		var tokenData struct {
-			AccessToken  string `json:"access_token"`
-			TokenType    string `json:"token_type"`
-			RefreshToken string `json:"refresh_token"`
-			ExpiresIn    int    `json:"expires_in"`
-			IDToken      string `json:"id_token"`
-		}
-
-		if err := json.NewDecoder(tokenResp.Body).Decode(&tokenData); err != nil {
-			http.Error(w, "Failed to decode token", http.StatusInternalServerError)
-			return
-		}
-
-		token := (&oauth2.Token{
-			AccessToken:  tokenData.AccessToken,
-			TokenType:    tokenData.TokenType,
-			RefreshToken: tokenData.RefreshToken,
-		}).WithExtra(map[string]any{
-			"id_token": tokenData.IDToken,
+	case device.Err != nil:
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error":             device.Err.Code,
+			"error_description": device.Err.Description,
 		})
-
-		sess.SetDeviceToken(token)
-
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{"status": "complete"})
-		return
+	case device.Token != nil:
+		writeJSON(w, http.StatusOK, map[string]string{"status": "complete"})
+	default:
+		writeJSON(w, http.StatusOK, map[string]string{"status": "pending"})
 	}
-
-	// Check for OAuth2 error response.
-	var errorResp struct {
-		Error            string `json:"error"`
-		ErrorDescription string `json:"error_description"`
-	}
-
-	if err := json.NewDecoder(tokenResp.Body).Decode(&errorResp); err == nil {
-		if errorResp.Error == "authorization_pending" {
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]string{"status": "pending"})
-			return
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(tokenResp.StatusCode)
-		json.NewEncoder(w).Encode(map[string]any{
-			"error":             errorResp.Error,
-			"error_description": errorResp.ErrorDescription,
-		})
-		return
-	}
-
-	// Unknown response — treat as pending.
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"status": "pending"})
 }
 
-// handleDeviceComplete displays the token obtained via the Device Code Flow and
-// signs this browser in with it, the same as any other completed flow.
+// handleDeviceComplete signs this browser in with the token the device flow
+// obtained and shows it.
 func (s *Tester) handleDeviceComplete(w http.ResponseWriter, r *http.Request) {
 	sess := s.existingSession(r)
 	device := s.sessionState(r).Device
@@ -203,9 +165,14 @@ func (s *Tester) handleDeviceComplete(w http.ResponseWriter, r *http.Request) {
 	if claims, raw, err := s.claimsFromToken(r, token); err == nil {
 		sess.SignIn(claims, token, raw)
 		s.sessions.Rotate(w, sess, s.secureCookies())
-		rawIDToken = raw
 	}
 
-	sess.RememberTokens("Device code", token, rawIDToken)
+	sess.RememberTokens(fromOAuth2("Device code", token, rawIDToken))
 	http.Redirect(w, r, "/tokens", http.StatusSeeOther)
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v) // the client has gone if this fails
 }

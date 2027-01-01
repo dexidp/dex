@@ -44,6 +44,7 @@ type Options struct {
 type Server struct {
 	handler http.Handler
 	admin   *admin.Console
+	cancel  context.CancelFunc // stops the background work
 }
 
 // New creates a Server. It performs OIDC discovery, so the provider must be up.
@@ -53,20 +54,6 @@ func New(opts Options) (*Server, error) {
 		return nil, err
 	}
 	static, err := web.Static()
-	if err != nil {
-		return nil, err
-	}
-
-	tester, err := flows.New(flows.Config{
-		ClientID:             opts.ClientID,
-		ClientSecret:         opts.ClientSecret,
-		RedirectURI:          opts.RedirectURI,
-		IssuerURL:            opts.IssuerURL,
-		PKCE:                 opts.PKCE,
-		RootCAs:              opts.RootCAs,
-		Debug:                opts.Debug,
-		SessionCheckInterval: opts.SessionCheckInterval,
-	}, renderer)
 	if err != nil {
 		return nil, err
 	}
@@ -81,6 +68,23 @@ func New(opts Options) (*Server, error) {
 		return nil, err
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
+	tester, err := flows.New(ctx, flows.Config{
+		ClientID:             opts.ClientID,
+		ClientSecret:         opts.ClientSecret,
+		RedirectURI:          opts.RedirectURI,
+		IssuerURL:            opts.IssuerURL,
+		PKCE:                 opts.PKCE,
+		RootCAs:              opts.RootCAs,
+		Debug:                opts.Debug,
+		SessionCheckInterval: opts.SessionCheckInterval,
+	}, renderer)
+	if err != nil {
+		cancel()
+		console.Close()
+		return nil, err
+	}
+
 	mux := http.NewServeMux()
 	mux.Handle("GET /static/", http.StripPrefix("/static/", static))
 	tester.Register(mux)
@@ -90,7 +94,7 @@ func New(opts Options) (*Server, error) {
 	// through this app. Server-to-server calls such as back-channel logout pass.
 	handler := http.NewCrossOriginProtection().Handler(tester.WithSession(mux))
 
-	return &Server{handler: handler, admin: console}, nil
+	return &Server{handler: handler, admin: console, cancel: cancel}, nil
 }
 
 // Handler returns the app's HTTP handler.
@@ -98,8 +102,16 @@ func (s *Server) Handler() http.Handler {
 	return s.handler
 }
 
+// Close stops the app's background work and closes its connections.
+func (s *Server) Close() {
+	s.cancel()
+	s.admin.Close()
+}
+
 // Run starts the HTTP(S) server with graceful shutdown on SIGINT/SIGTERM.
 func (s *Server) Run(listenAddr, tlsCert, tlsKey string) error {
+	defer s.Close()
+
 	u, err := url.Parse(listenAddr)
 	if err != nil {
 		return fmt.Errorf("parse listen address: %v", err)
@@ -139,7 +151,7 @@ func (s *Server) Run(listenAddr, tlsCert, tlsKey string) error {
 		return err
 	case <-ctx.Done():
 		slog.Info("shutting down...")
-		s.admin.Close()
+		s.Close()
 
 		// Cut the long-lived handlers loose, then give the rest a moment to drain.
 		// The deadline matters: a second interrupt will not help, because

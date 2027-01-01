@@ -3,6 +3,7 @@
 package session
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"net/http"
@@ -47,15 +48,36 @@ type PendingAuth struct {
 	Created time.Time
 }
 
-// Device is a device authorization this browser started. It lives on the
-// session for the same reason everything else here does: two people trying the
-// device flow at once should not share one user code.
+// TokenResult is the token set one flow produced. A stored result is never
+// modified.
+type TokenResult struct {
+	Grant           string // display name of the flow that produced it
+	AccessToken     string
+	IDToken         string
+	RefreshToken    string
+	TokenType       string
+	IssuedTokenType string
+	Expiry          time.Time
+	Scope           string
+	Raw             []byte // the token endpoint's JSON body, when the app saw it
+}
+
+// Device is a device authorization this browser started, and how it ended.
 type Device struct {
 	DeviceCode      string
 	UserCode        string
 	VerificationURI string
 	PollInterval    int
-	Token           *oauth2.Token
+
+	// At most one of these is set once the authorization is over.
+	Token *oauth2.Token
+	Err   *DeviceError
+}
+
+// DeviceError is the OAuth error a device authorization ended with.
+type DeviceError struct {
+	Code        string
+	Description string
 }
 
 // Session is one browser's state. Its data is read through State and changed
@@ -74,15 +96,13 @@ type Session struct {
 	token   *oauth2.Token
 	idToken string
 
-	// device is the device authorization in progress, if any.
-	device *Device
+	// device is the device authorization in progress, if any, and stopDevice
+	// cancels whatever is waiting for it.
+	device     *Device
+	stopDevice context.CancelFunc
 
-	// lastTokens is whatever the last flow produced, sign-in or not. Client
-	// credentials and token exchange do not sign anyone in, and a tool that
-	// forgets the tokens you just fetched is a tool you have to run twice.
-	lastTokens  *oauth2.Token
-	lastIDToken string
-	lastGrant   string
+	// last is what the last flow produced, sign-in or not, for the tools.
+	last *TokenResult
 
 	// lastProviderCheck is when the app last confirmed with the provider that
 	// the session there still exists. Without it the app would keep showing a
@@ -106,9 +126,7 @@ type State struct {
 	IDToken string
 	Device  *Device // a copy
 
-	LastTokens  *oauth2.Token // treat as immutable
-	LastIDToken string
-	LastGrant   string
+	Last *TokenResult // treat as immutable
 
 	LastProviderCheck time.Time
 }
@@ -133,9 +151,7 @@ func (s *Session) State() State {
 		Claims:            s.claims,
 		Token:             s.token,
 		IDToken:           s.idToken,
-		LastTokens:        s.lastTokens,
-		LastIDToken:       s.lastIDToken,
-		LastGrant:         s.lastGrant,
+		Last:              s.last,
 		LastProviderCheck: s.lastProviderCheck,
 	}
 	if s.device != nil {
@@ -191,13 +207,10 @@ func (s *Session) signOutLocked() string {
 	s.claims = nil
 	s.token = nil
 	s.idToken = ""
-	// The tools prefill from the last flow's result. Keeping it past a sign-out
-	// would put a signed-out user's access token back on screen, which reads as
-	// the app inventing tokens.
-	s.lastTokens = nil
-	s.lastIDToken = ""
-	s.lastGrant = ""
-	s.device = nil
+	// The tools prefill from the last result, which would put a signed-out
+	// user's tokens back on screen.
+	s.last = nil
+	s.dropDeviceLocked()
 	// lastProviderCheck deliberately survives: it records when the provider was
 	// last asked, and signing out here does not make that answer any older.
 	// Clearing it would send the next page load straight back into a check,
@@ -245,35 +258,60 @@ func (s *Session) TakeAuth(state string) (*PendingAuth, bool) {
 }
 
 // RememberTokens keeps the result of the last flow so the tools can offer it
-// and the token page can be reached again. The token must not be modified
+// and the token page can be reached again. The result must not be modified
 // afterwards.
-func (s *Session) RememberTokens(grant string, token *oauth2.Token, rawIDToken string) {
+func (s *Session) RememberTokens(result *TokenResult) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.lastTokens = token
-	s.lastIDToken = rawIDToken
-	s.lastGrant = grant
+	s.last = result
 }
 
-// StartDevice records a device authorization for this browser.
-func (s *Session) StartDevice(d Device) {
+// ReplaceRefreshToken swaps the signed-in session's refresh token for its
+// successor, if the one that was redeemed is the session's.
+func (s *Session) ReplaceRefreshToken(redeemed, successor string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.token == nil || redeemed == "" || successor == "" || s.token.RefreshToken != redeemed {
+		return
+	}
+	token := *s.token // the stored token is shared with snapshots
+	token.RefreshToken = successor
+	s.token = &token
+}
+
+// StartDevice records a device authorization for this browser, replacing any
+// earlier one. cancel is called when the session drops the authorization.
+func (s *Session) StartDevice(d Device, cancel context.CancelFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.dropDeviceLocked()
+	s.device = &d
+	s.stopDevice = cancel
+}
+
+// FinishDevice records how a device authorization ended. It does nothing if
+// that authorization is no longer the session's current one.
+func (s *Session) FinishDevice(deviceCode string, token *oauth2.Token, err *DeviceError) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.device == nil || s.device.DeviceCode != deviceCode {
+		return
+	}
+	d := *s.device
+	d.Token, d.Err = token, err
 	s.device = &d
 }
 
-// SetDeviceToken attaches the token a device authorization ended with.
-func (s *Session) SetDeviceToken(token *oauth2.Token) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.device != nil {
-		d := *s.device
-		d.Token = token
-		s.device = &d
+// dropDeviceLocked forgets the device authorization. Callers hold s.mu.
+func (s *Session) dropDeviceLocked() {
+	if s.stopDevice != nil {
+		s.stopDevice()
 	}
+	s.device, s.stopDevice = nil, nil
 }
 
 // MarkChecked records that the provider was just asked about the session,

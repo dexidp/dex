@@ -40,16 +40,17 @@ func (s *Tester) handleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := IndexPageData{
-		ScopesSupported: s.scopesSupported,
 		Page:            page(navFlows, ""),
+		ScopesSupported: s.scopesSupported,
 		PKCE:            s.pkce,
 		SessionCheck:    s.sessionCheckInterval,
 
-		DeviceSupported:            s.deviceAuthURL != "" && s.supportsGrant(grantDeviceCode),
-		RefreshSupported:           s.supportsGrant(grantRefreshToken),
-		ClientCredentialsSupported: s.supportsGrant(grantClientCredentials),
-		PasswordSupported:          s.supportsGrant(grantPassword),
-		TokenExchangeSupported:     s.supportsGrant(grantTokenExchange),
+		DeviceSupported: s.provider.Endpoint().DeviceAuthURL != "" && s.supportsGrant(grantDeviceCode),
+	}
+	for _, g := range grants {
+		if s.supportsGrant(g.GrantType) {
+			data.Grants = append(data.Grants, g)
+		}
 	}
 	if st.SignedIn() {
 		data.User = st.Claims
@@ -100,7 +101,7 @@ func (s *Tester) refreshIfExpired(r *http.Request, sess *session.Session, st ses
 		return
 	}
 
-	ctx := oidc.ClientContext(r.Context(), s.client)
+	ctx := oidc.ClientContext(r.Context(), s.http)
 	token, err := s.oauth2Config(nil).TokenSource(ctx, st.Token).Token()
 	if err != nil {
 		slog.Error("refreshing expired token", "err", err)
@@ -180,7 +181,7 @@ func (s *Tester) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 		// browser's Back button, a reload, a bookmark — finds nothing pending.
 		// For a browser that already holds what the callback produced that is
 		// not an error, it is the page it is looking for.
-		if s.sessionState(r).LastTokens != nil {
+		if s.sessionState(r).Last != nil {
 			http.Redirect(w, r, "/tokens", http.StatusSeeOther)
 			return
 		}
@@ -224,7 +225,7 @@ func (s *Tester) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 	// rendered on a URL that carries a one-use code is a page that cannot be
 	// reloaded or come back to.
 	st := sess.State()
-	sess.RememberTokens("Authorization code", st.Token, st.IDToken)
+	sess.RememberTokens(fromOAuth2("Authorization code", st.Token, st.IDToken))
 	http.Redirect(w, r, "/tokens", http.StatusSeeOther)
 }
 
@@ -235,7 +236,7 @@ func (s *Tester) completeAuth(w http.ResponseWriter, r *http.Request, sess *sess
 		return fmt.Errorf("no code in callback: %q", r.URL.RawQuery)
 	}
 
-	ctx := oidc.ClientContext(r.Context(), s.client)
+	ctx := oidc.ClientContext(r.Context(), s.http)
 
 	var opts []oauth2.AuthCodeOption
 	if s.pkce {
@@ -336,4 +337,23 @@ func withoutScope(scopes []string, drop string) []string {
 		}
 	}
 	return out
+}
+
+// buildScopes assembles the scope list for an authorization request.
+func buildScopes(extraScopes, crossClients []string) []string {
+	scopes := []string{oidc.ScopeOpenID}
+	seen := map[string]bool{oidc.ScopeOpenID: true}
+
+	for _, scope := range extraScopes {
+		if scope != "" && !seen[scope] {
+			scopes = append(scopes, scope)
+			seen[scope] = true
+		}
+	}
+	for _, client := range crossClients {
+		if client != "" {
+			scopes = append(scopes, "audience:server:client_id:"+client)
+		}
+	}
+	return scopes
 }

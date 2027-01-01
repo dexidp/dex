@@ -84,6 +84,7 @@ type Provider struct {
 	refreshTokens map[string]User
 	tokenRequests []url.Values
 	nonceOverride string
+	slowDowns     int
 }
 
 // New starts a provider that is shut down when the test ends.
@@ -177,6 +178,13 @@ func (p *Provider) ApproveDevice(userCode string, user User) {
 		}
 	}
 	p.t.Fatalf("no device authorization with user code %q", userCode)
+}
+
+// SlowDown makes the next n device token requests answer slow_down.
+func (p *Provider) SlowDown(n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.slowDowns = n
 }
 
 // OverrideNonce makes ID tokens issued for codes carry this nonce instead of
@@ -349,6 +357,9 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case !ok:
 			oauthError(w, "invalid_grant")
+		case p.slowDowns > 0:
+			p.slowDowns--
+			oauthError(w, "slow_down")
 		case d.user == nil:
 			oauthError(w, "authorization_pending")
 		default:

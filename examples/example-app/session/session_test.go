@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"golang.org/x/oauth2"
 )
 
 // request returns the session a browser holding the given cookie gets, and the
@@ -63,5 +65,43 @@ func TestStopWatchingAfterRotate(t *testing.T) {
 
 	if n := len(sess.watchers); n != 0 {
 		t.Errorf("%d watchers left after stop", n)
+	}
+}
+
+func TestDeviceReplaced(t *testing.T) {
+	sess, _ := request(NewStore(), nil)
+
+	cancelled := false
+	sess.StartDevice(Device{DeviceCode: "first"}, func() { cancelled = true })
+	sess.StartDevice(Device{DeviceCode: "second"}, func() {})
+	if !cancelled {
+		t.Error("the replaced authorization was not cancelled")
+	}
+
+	sess.FinishDevice("first", &oauth2.Token{AccessToken: "late"}, nil)
+	if d := sess.State().Device; d.Token != nil {
+		t.Error("a result for the replaced authorization was kept")
+	}
+	sess.FinishDevice("second", &oauth2.Token{AccessToken: "current"}, nil)
+	if d := sess.State().Device; d.Token == nil || d.Token.AccessToken != "current" {
+		t.Errorf("token = %v", d.Token)
+	}
+}
+
+func TestReplaceRefreshToken(t *testing.T) {
+	sess, _ := request(NewStore(), nil)
+	sess.SignIn(&UserClaims{Subject: "alice"}, &oauth2.Token{RefreshToken: "own"}, "")
+	before := sess.State()
+
+	sess.ReplaceRefreshToken("someone else's", "next")
+	if got := sess.State().Token.RefreshToken; got != "own" {
+		t.Errorf("another token's redemption changed the session's to %q", got)
+	}
+	sess.ReplaceRefreshToken("own", "next")
+	if got := sess.State().Token.RefreshToken; got != "next" {
+		t.Errorf("refresh token = %q, want next", got)
+	}
+	if before.Token.RefreshToken != "own" {
+		t.Error("an earlier snapshot changed")
 	}
 }

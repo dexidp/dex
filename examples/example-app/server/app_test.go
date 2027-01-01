@@ -60,6 +60,7 @@ func newApp(t *testing.T, configure ...func(*server.Options)) *testApp {
 	srv.Config.Handler = app.Handler()
 	srv.Start()
 	t.Cleanup(srv.Close)
+	t.Cleanup(app.Close)
 
 	return &testApp{t: t, idp: idp, url: appURL}
 }
@@ -574,6 +575,8 @@ func TestDirectGrants(t *testing.T) {
 			expectStatus(t, resp, http.StatusOK)
 			expectContains(t, resp, tc.want)
 			expectStatus(t, b.get("/tokens"), http.StatusOK)
+			// A direct grant produces tokens; it does not sign the browser in.
+			b.expectSignedIn(false)
 		})
 	}
 }
@@ -611,7 +614,7 @@ func TestTools(t *testing.T) {
 		{"introspect inactive", "/tools/introspect", url.Values{"token": {"unknown"}}, "is not active"},
 		{"verify valid", "/tools/verify", url.Values{"token": {idToken}}, "Signature valid."},
 		{"verify tampered", "/tools/verify", url.Values{"token": {tampered}}, "Signature or claims rejected"},
-		{"userinfo", "/userinfo", url.Values{"access_token": {accessToken}}, `"email": "alice@example.com"`},
+		{"userinfo", "/tools/userinfo", url.Values{"access_token": {accessToken}}, `"email": "alice@example.com"`},
 	}
 
 	for _, tc := range tests {
@@ -625,9 +628,10 @@ func TestTools(t *testing.T) {
 
 var userCodeField = regexp.MustCompile(`id="user-code">([^<]+)<`)
 
-func TestDeviceFlow(t *testing.T) {
-	app := newApp(t)
-	b := app.browser()
+// startDevice begins the device flow and returns the code the user would type.
+func (b *browser) startDevice() string {
+	t := b.app.t
+	t.Helper()
 
 	start := b.do(http.MethodPost, "/device/login",
 		strings.NewReader(`{"scopes":["openid","offline_access"],"cross_clients":[],"connector_id":""}`),
@@ -640,16 +644,35 @@ func TestDeviceFlow(t *testing.T) {
 	if match == nil {
 		t.Fatalf("no user code on the page: %s", page.body)
 	}
+	return match[1]
+}
 
-	poll := func(want string) {
-		t.Helper()
+// pollDevice asks the app where the device flow stands until it says complete.
+func (b *browser) pollDevice() {
+	t := b.app.t
+	t.Helper()
+
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(100 * time.Millisecond) {
 		resp := b.post("/device/poll", nil)
 		expectStatus(t, resp, http.StatusOK)
-		expectContains(t, resp, `"status":"`+want+`"`)
+		if strings.Contains(resp.body, `"status":"complete"`) {
+			return
+		}
+		expectContains(t, resp, `"status":"pending"`)
+		if time.Now().After(deadline) {
+			t.Fatal("the device flow never completed")
+		}
 	}
-	poll("pending")
-	app.idp.ApproveDevice(match[1], alice)
-	poll("complete")
+}
+
+func TestDeviceFlow(t *testing.T) {
+	app := newApp(t)
+	b := app.browser()
+
+	userCode := b.startDevice()
+	expectContains(t, b.post("/device/poll", nil), `"status":"pending"`)
+	app.idp.ApproveDevice(userCode, alice)
+	b.pollDevice()
 
 	before := b.cookie()
 	expectRedirect(t, b.get("/device/result"), http.StatusSeeOther, "/tokens")
@@ -657,6 +680,21 @@ func TestDeviceFlow(t *testing.T) {
 		t.Error("session cookie not rotated")
 	}
 	b.expectSignedIn(true)
+}
+
+// Takes several seconds: slow_down raises the poll interval by five.
+func TestDeviceFlowSlowDown(t *testing.T) {
+	app := newApp(t)
+	app.idp.SlowDown(1)
+	b := app.browser()
+
+	app.idp.ApproveDevice(b.startDevice(), alice)
+	b.pollDevice()
+
+	// One refused poll and one successful one: nothing is sent twice.
+	if n := len(app.idp.TokenRequests()); n != 2 {
+		t.Errorf("%d token requests, want 2", n)
+	}
 }
 
 // Page loads, grants and back-channel logouts for one session run on separate

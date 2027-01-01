@@ -68,13 +68,9 @@ type IndexPageData struct {
 	PKCE            bool
 	SessionCheck    time.Duration
 
-	// Which flows the provider says it supports. A button for a grant dex will
-	// refuse is a button that only teaches you it does not work.
-	DeviceSupported            bool
-	RefreshSupported           bool
-	ClientCredentialsSupported bool
-	PasswordSupported          bool
-	TokenExchangeSupported     bool
+	// Only what the provider says it supports is offered.
+	DeviceSupported bool
+	Grants          []Grant
 
 	User  *session.UserClaims
 	Token *TokenSummary
@@ -83,24 +79,17 @@ type IndexPageData struct {
 // TokenPageData holds data for the token display template.
 type TokenPageData struct {
 	web.Page
-	Grant              string
-	IDToken            string
+	*TokenResult
 	IDTokenJWTLink     string
-	AccessToken        string
 	AccessTokenJWTLink string
-	RefreshToken       string
-	IssuedTokenType    string
 	ExpiresIn          string
-	RedirectURL        string
 	Claims             string
 	RawResponse        string
-	PublicKeyPEM       string
 }
 
 // DevicePageData holds data for the device flow template.
 type DevicePageData struct {
 	web.Page
-	DeviceCode      string
 	UserCode        string
 	VerificationURI string
 	PollInterval    int
@@ -109,4 +98,5 @@ type DevicePageData struct {
 // ToolsPageData holds data for the token tools page.
 type ToolsPageData struct {
 	web.Page
+	Tools []Tool
 }

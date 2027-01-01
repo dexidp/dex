@@ -51,7 +51,7 @@ func (s *Tester) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	ctx := oidc.ClientContext(r.Context(), s.client)
+	ctx := oidc.ClientContext(r.Context(), s.http)
 
 	// Signature, iss, aud and exp. A logout token is signed and audienced exactly
 	// like an ID token, so the same verifier applies — which is also why the

@@ -8,27 +8,15 @@
         and fails introspection.
     </p>
     <ul class="flows">
+        {{range .Tools}}
         <li class="flow">
             <div class="flow-text">
-                <div class="flow-name">Introspection</div>
-                <div class="flow-desc">Ask dex whether a token is still active.</div>
+                <div class="flow-name">{{.Title}}</div>
+                <div class="flow-desc">{{.Summary}}</div>
             </div>
-            <a href="/tools/introspect" class="button">Open</a>
+            <a href="/tools/{{.ID}}" class="button">Open</a>
         </li>
-        <li class="flow">
-            <div class="flow-text">
-                <div class="flow-name">Local verification</div>
-                <div class="flow-desc">Check a JWT's signature and claims against the issuer's keys.</div>
-            </div>
-            <a href="/tools/verify" class="button">Open</a>
-        </li>
-        <li class="flow">
-            <div class="flow-text">
-                <div class="flow-name">UserInfo</div>
-                <div class="flow-desc">Fetch claims with an access token.</div>
-            </div>
-            <a href="/tools/userinfo" class="button">Open</a>
-        </li>
+        {{end}}
         <li class="flow">
             <div class="flow-text">
                 <div class="flow-name">Refresh</div>

@@ -188,7 +188,7 @@
             alert('Error starting device flow: ' + error.message);
         } finally {
             deviceGrantBtn.disabled = false;
-            deviceGrantBtn.textContent = "Device code";
+            deviceGrantBtn.textContent = "Run";
         }
     });
 })();

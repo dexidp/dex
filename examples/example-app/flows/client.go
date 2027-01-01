@@ -1,0 +1,200 @@
+package flows
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/oauth2"
+
+	"github.com/dexidp/dex/examples/example-app/web"
+)
+
+// Client is this application as the provider knows it: its credentials, what
+// discovery said, and the HTTP client to reach the provider with.
+type Client struct {
+	clientID     string
+	clientSecret string
+	redirectURI  string
+
+	http *http.Client
+
+	provider        *oidc.Provider
+	verifier        *oidc.IDTokenVerifier
+	scopesSupported []string
+	grantsSupported []string
+	offlineAsScope  bool
+
+	userInfoURL        string
+	introspectURL      string
+	endSessionEndpoint string
+}
+
+// discover queries the provider's metadata and returns a Client for it.
+func discover(cfg Config) (*Client, error) {
+	httpClient, err := newHTTPClient(cfg.RootCAs, cfg.Debug)
+	if err != nil {
+		return nil, err
+	}
+
+	ctx := oidc.ClientContext(context.Background(), httpClient)
+	provider, err := oidc.NewProvider(ctx, cfg.IssuerURL)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query provider %q: %v", cfg.IssuerURL, err)
+	}
+
+	var discovery struct {
+		ScopesSupported       []string `json:"scopes_supported"`
+		GrantTypesSupported   []string `json:"grant_types_supported"`
+		UserInfoEndpoint      string   `json:"userinfo_endpoint"`
+		IntrospectionEndpoint string   `json:"introspection_endpoint"`
+		EndSessionEndpoint    string   `json:"end_session_endpoint"`
+	}
+	if err := provider.Claims(&discovery); err != nil {
+		return nil, fmt.Errorf("failed to parse provider discovery claims: %v", err)
+	}
+
+	// Determine offline access strategy.
+	offlineAsScope := true
+	if len(discovery.ScopesSupported) > 0 {
+		offlineAsScope = slices.Contains(discovery.ScopesSupported, oidc.ScopeOfflineAccess)
+	}
+
+	introspectURL := discovery.IntrospectionEndpoint
+	if introspectURL == "" {
+		// Dex serves it but has not always advertised it.
+		introspectURL = strings.TrimSuffix(cfg.IssuerURL, "/") + "/token/introspect"
+	}
+
+	return &Client{
+		clientID:     cfg.ClientID,
+		clientSecret: cfg.ClientSecret,
+		redirectURI:  cfg.RedirectURI,
+
+		http: httpClient,
+
+		provider:        provider,
+		verifier:        provider.Verifier(&oidc.Config{ClientID: cfg.ClientID}),
+		scopesSupported: discovery.ScopesSupported,
+		grantsSupported: discovery.GrantTypesSupported,
+		offlineAsScope:  offlineAsScope,
+
+		userInfoURL:        discovery.UserInfoEndpoint,
+		introspectURL:      introspectURL,
+		endSessionEndpoint: discovery.EndSessionEndpoint,
+	}, nil
+}
+
+// supportsGrant reports whether the provider advertises a grant, to leave out
+// the buttons of the ones it would refuse.
+func (c *Client) supportsGrant(grant string) bool {
+	if len(c.grantsSupported) == 0 {
+		// Nothing advertised: offer everything rather than nothing, since the
+		// metadata field is optional.
+		return true
+	}
+	return slices.Contains(c.grantsSupported, grant)
+}
+
+// oauth2Config returns an oauth2.Config for the given scopes.
+func (c *Client) oauth2Config(scopes []string) *oauth2.Config {
+	return &oauth2.Config{
+		ClientID:     c.clientID,
+		ClientSecret: c.clientSecret,
+		Endpoint:     c.provider.Endpoint(),
+		Scopes:       scopes,
+		RedirectURL:  c.redirectURI,
+	}
+}
+
+// postForm posts a form to one of the provider's endpoints, authenticating as
+// this client, and returns the response with its body.
+func (c *Client) postForm(ctx context.Context, endpoint string, form url.Values) (*http.Response, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	// RFC 6749 §2.3.1: both are form-encoded before being used as Basic credentials.
+	req.SetBasicAuth(url.QueryEscape(c.clientID), url.QueryEscape(c.clientSecret))
+	return c.do(req)
+}
+
+// do sends a request to the provider and reads the whole response.
+func (c *Client) do(req *http.Request) (*http.Response, []byte, error) {
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, nil, err
+	}
+	return resp, body, nil
+}
+
+// tokenError is the token endpoint refusing a request.
+type tokenError struct {
+	status      string
+	code        string
+	description string
+	body        string
+}
+
+func (e *tokenError) Error() string {
+	switch {
+	case e.code == "":
+		return e.status + ": " + e.body
+	case e.description == "":
+		return e.status + ": " + e.code
+	default:
+		return e.status + ": " + e.code + ": " + e.description
+	}
+}
+
+// requestToken posts a grant to the token endpoint.
+func (c *Client) requestToken(ctx context.Context, form url.Values) (*TokenResult, error) {
+	resp, body, err := c.postForm(ctx, c.provider.Endpoint().TokenURL, form)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		var oauthErr struct {
+			Error       string `json:"error"`
+			Description string `json:"error_description"`
+		}
+		_ = json.Unmarshal(body, &oauthErr) // a body that is not JSON is reported as it is
+		return nil, &tokenError{
+			status:      resp.Status,
+			code:        oauthErr.Error,
+			description: oauthErr.Description,
+			body:        strings.TrimSpace(string(body)),
+		}
+	}
+	return parseTokenResponse(body)
+}
+
+// scopeField offers the scopes the provider advertises, with defaults ticked.
+func (c *Client) scopeField(defaults ...string) web.Field {
+	options := make([]web.Option, 0, len(c.scopesSupported))
+	for _, scope := range c.scopesSupported {
+		options = append(options, web.Option{Value: scope, Label: scope, Selected: slices.Contains(defaults, scope)})
+	}
+
+	return web.Field{
+		Name:    "scopes",
+		Label:   "Scopes",
+		Type:    "scopes",
+		Wide:    true,
+		Options: options,
+		Hint:    "What the token should be good for. Add any the provider does not advertise.",
+	}
+}

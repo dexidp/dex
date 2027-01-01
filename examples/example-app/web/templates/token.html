@@ -3,6 +3,8 @@
     <div class="card-title">{{.Grant}} grant</div>
     <div class="kv">
         {{if .ExpiresIn}}<div class="k">Expires in</div><div class="v">{{.ExpiresIn}}</div>{{end}}
+        {{if .TokenType}}<div class="k">Token type</div><div class="v mono">{{.TokenType}}</div>{{end}}
+        {{if .Scope}}<div class="k">Scope</div><div class="v mono">{{.Scope}}</div>{{end}}
         {{if .IssuedTokenType}}<div class="k">Issued token type</div><div class="v mono">{{.IssuedTokenType}}</div>{{end}}
     </div>
     <div class="row">
@@ -25,7 +27,7 @@
     <pre class="token" data-jwt>{{.AccessToken}}</pre>
     <a href="{{.AccessTokenJWTLink}}" target="_blank" rel="noopener" class="hint">Open in jwt.io</a>
     <div class="row">
-        <form action="/userinfo" method="post">
+        <form action="/tools/userinfo" method="post">
             <input type="hidden" name="access_token" value="{{.AccessToken}}">
             <button type="submit" class="button button-small">Call UserInfo</button>
         </form>
@@ -60,15 +62,6 @@
 <div class="card">
     <div class="card-title">Token endpoint response</div>
     <pre class="json">{{.RawResponse}}</pre>
-</div>
-{{end}}
-
-{{if .PublicKeyPEM}}
-<div class="card">
-    <details>
-        <summary>Issuer public key</summary>
-        <pre class="token">{{.PublicKeyPEM}}</pre>
-    </details>
 </div>
 {{end}}
 {{end}}

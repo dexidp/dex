@@ -30,11 +30,16 @@ type FormPageData struct {
 	Fields      []Field
 }
 
-// ResultPageData holds the output of a tool.
-type ResultPageData struct {
-	Page
+// Result is the output of a tool.
+type Result struct {
 	Verdict string
 	Body    string
+}
+
+// ResultPageData holds data for a tool's result page.
+type ResultPageData struct {
+	Page
+	Result
 	// LastGrant names the flow whose tokens are still on the session, so the
 	// result page can link back to them.
 	LastGrant string
