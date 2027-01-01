@@ -41,7 +41,8 @@ func (s *Tester) handleIndex(w http.ResponseWriter, r *http.Request) {
 		st = sess.State()
 	}
 
-	if s.shouldCheckProvider(st) {
+	// A retry is not interrupted: the check's redirect would drop the query.
+	if s.shouldCheckProvider(st) && !r.URL.Query().Has("retry") {
 		// A silent check needs only enough scope to identify the user.
 		s.startAuth(w, r, sess, authOptions{
 			Scopes:       []string{"profile", "email"},

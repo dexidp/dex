@@ -879,6 +879,19 @@ func expectOwnError(t *testing.T, resp response, redirected bool) {
 	}
 }
 
+func TestRetryIsNotInterrupted(t *testing.T) {
+	app := newApp(t, func(o *server.Options) { o.SessionCheckInterval = time.Hour })
+	b := app.browser()
+	b.signIn(alice)
+	recheck(t, b) // a check is due
+
+	state := query(t, b.loginURL(url.Values{"connector_id": {"typed-connector"}})).Get("state")
+	expectStatus(t, b.get("/callback?error=access_denied&state="+state), http.StatusBadRequest)
+	page := b.get("/?retry=1")
+	expectStatus(t, page, http.StatusOK)
+	expectContains(t, page, `value="typed-connector"`)
+}
+
 // silentCheck loads the home page and expects to be sent to the provider.
 func silentCheck(t *testing.T, b *browser) string {
 	t.Helper()
