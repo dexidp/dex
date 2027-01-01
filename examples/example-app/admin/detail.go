@@ -1,4 +1,4 @@
-package server
+package admin
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 	"time"
 
 	api "github.com/dexidp/dex/api/v2"
+	"github.com/dexidp/dex/examples/example-app/web"
 )
 
 // The API page lists objects; these pages open one. A list can only show the
@@ -17,20 +18,18 @@ import (
 // does.
 
 // handleAdminClientDetail shows one client in full.
-func (s *Server) handleAdminClientDetail(w http.ResponseWriter, r *http.Request) {
+func (s *Console) handleAdminClientDetail(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
 	id := r.PathValue("id")
 	data := AdminDetailPageData{
-		LogoURI:      dexLogoDataURI,
-		AdminEnabled: true,
-		Kind:         "client",
-		Title:        id,
-		BackURL:      "/admin?section=clients",
+		Page:    page("clients", id),
+		Kind:    "client",
+		BackURL: "/admin?section=clients",
 	}
 
-	resp, err := s.admin.api.GetClient(ctx, &api.GetClientReq{Id: id})
+	resp, err := s.api.GetClient(ctx, &api.GetClientReq{Id: id})
 	switch {
 	case err != nil:
 		data.Error = err.Error()
@@ -54,31 +53,29 @@ func (s *Server) handleAdminClientDetail(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	s.renderer.RenderAdminDetailPage(w, data)
+	s.web.Render(w, "detail", data)
 }
 
 // handleAdminConnectorDetail shows one connector, including the configuration
 // it was created with.
-func (s *Server) handleAdminConnectorDetail(w http.ResponseWriter, r *http.Request) {
+func (s *Console) handleAdminConnectorDetail(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
 	id := r.PathValue("id")
 	data := AdminDetailPageData{
-		LogoURI:      dexLogoDataURI,
-		AdminEnabled: true,
-		Kind:         "connector",
-		Title:        id,
-		BackURL:      "/admin?section=connectors",
+		Page:    page("connectors", id),
+		Kind:    "connector",
+		BackURL: "/admin?section=connectors",
 
 		ConnectorGrantTypes: connectorGrantTypes(),
 	}
 
 	// The API lists connectors but has no getter, so the list is the lookup.
-	resp, err := s.admin.api.ListConnectors(ctx, &api.ListConnectorReq{})
+	resp, err := s.api.ListConnectors(ctx, &api.ListConnectorReq{})
 	if err != nil {
 		data.Error = err.Error()
-		s.renderer.RenderAdminDetailPage(w, data)
+		s.web.Render(w, "detail", data)
 		return
 	}
 
@@ -91,7 +88,7 @@ func (s *Server) handleAdminConnectorDetail(w http.ResponseWriter, r *http.Reque
 			Type:       c.Type,
 			Name:       c.Name,
 			GrantTypes: c.GrantTypes,
-			Config:     indentJSON(c.Config),
+			Config:     web.IndentJSON(c.Config),
 		}
 		break
 	}
@@ -99,25 +96,23 @@ func (s *Server) handleAdminConnectorDetail(w http.ResponseWriter, r *http.Reque
 		data.Error = fmt.Sprintf("connector %q not found — connectors from the config file are not stored", id)
 	}
 
-	s.renderer.RenderAdminDetailPage(w, data)
+	s.web.Render(w, "detail", data)
 }
 
 // handleAdminUserDetail shows one identity: its claims, what it has consented
 // to, and what it has enrolled for MFA.
-func (s *Server) handleAdminUserDetail(w http.ResponseWriter, r *http.Request) {
+func (s *Console) handleAdminUserDetail(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
 	userID, connectorID := r.PathValue("user"), r.PathValue("connector")
 	data := AdminDetailPageData{
-		LogoURI:      dexLogoDataURI,
-		AdminEnabled: true,
-		Kind:         "user",
-		Title:        userID,
-		BackURL:      "/admin?section=identities",
+		Page:    page("identities", userID),
+		Kind:    "user",
+		BackURL: "/admin?section=identities",
 	}
 
-	resp, err := s.admin.api.GetUserIdentity(ctx, &api.GetUserIdentityReq{
+	resp, err := s.api.GetUserIdentity(ctx, &api.GetUserIdentityReq{
 		UserId:      userID,
 		ConnectorId: connectorID,
 	})
@@ -134,7 +129,7 @@ func (s *Server) handleAdminUserDetail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	s.renderer.RenderAdminDetailPage(w, data)
+	s.web.Render(w, "detail", data)
 }
 
 // adminIdentity converts an identity, keeping everything the API returned.
@@ -176,7 +171,7 @@ func adminIdentity(u *api.UserIdentity) *AdminIdentity {
 
 // handleAdminRevokeConsent withdraws a user's approval for one client, which
 // puts the consent screen back in front of them next time.
-func (s *Server) handleAdminRevokeConsent(w http.ResponseWriter, r *http.Request) {
+func (s *Console) handleAdminRevokeConsent(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -186,7 +181,7 @@ func (s *Server) handleAdminRevokeConsent(w http.ResponseWriter, r *http.Request
 	defer cancel()
 
 	userID, connectorID, clientID := r.FormValue("user_id"), r.FormValue("connector_id"), r.FormValue("client_id")
-	resp, err := s.admin.api.RevokeConsent(ctx, &api.RevokeConsentReq{
+	resp, err := s.api.RevokeConsent(ctx, &api.RevokeConsentReq{
 		UserId:      userID,
 		ConnectorId: connectorID,
 		ClientId:    clientID,
@@ -202,7 +197,7 @@ func (s *Server) handleAdminRevokeConsent(w http.ResponseWriter, r *http.Request
 }
 
 // handleAdminDeleteWebAuthn removes one registered key.
-func (s *Server) handleAdminDeleteWebAuthn(w http.ResponseWriter, r *http.Request) {
+func (s *Console) handleAdminDeleteWebAuthn(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -217,7 +212,7 @@ func (s *Server) handleAdminDeleteWebAuthn(w http.ResponseWriter, r *http.Reques
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	resp, err := s.admin.api.DeleteWebAuthnCredential(ctx, &api.DeleteWebAuthnCredentialReq{
+	resp, err := s.api.DeleteWebAuthnCredential(ctx, &api.DeleteWebAuthnCredentialReq{
 		UserId:       r.FormValue("user_id"),
 		ConnectorId:  r.FormValue("connector_id"),
 		CredentialId: credentialID,
@@ -256,7 +251,7 @@ func localPath(target string) bool {
 // The target comes from the form, so it is only honoured when it points back
 // into this app. Anything else would make these endpoints a way to bounce
 // someone off to a site of the sender's choosing.
-func (s *Server) detailRedirect(w http.ResponseWriter, r *http.Request, notice, errMsg string) {
+func (s *Console) detailRedirect(w http.ResponseWriter, r *http.Request, notice, errMsg string) {
 	back := r.FormValue("back")
 	if !localPath(back) {
 		back = "/admin"
@@ -278,7 +273,7 @@ func (s *Server) detailRedirect(w http.ResponseWriter, r *http.Request, notice, 
 
 // handleAdminUpdateConnector changes a connector in place. Its type, name,
 // config and grant types are all updatable; its id is what looks it up.
-func (s *Server) handleAdminUpdateConnector(w http.ResponseWriter, r *http.Request) {
+func (s *Console) handleAdminUpdateConnector(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		s.detailRedirect(w, r, "", err.Error())
 		return
@@ -305,7 +300,7 @@ func (s *Server) handleAdminUpdateConnector(w http.ResponseWriter, r *http.Reque
 		req.NewGrantTypes = &api.GrantTypes{GrantTypes: r.Form["grant_types"]}
 	}
 
-	resp, err := s.admin.api.UpdateConnector(ctx, req)
+	resp, err := s.api.UpdateConnector(ctx, req)
 	switch {
 	case err != nil:
 		s.detailRedirect(w, r, "", err.Error())
@@ -318,8 +313,8 @@ func (s *Server) handleAdminUpdateConnector(w http.ResponseWriter, r *http.Reque
 
 // discoveryEntries asks dex what it says about itself, over the API rather than
 // by reading the document it publishes for clients.
-func (s *Server) discoveryEntries(ctx context.Context) (endpoints, capabilities []DiscoveryEntry, err error) {
-	resp, err := s.admin.api.GetDiscovery(ctx, &api.DiscoveryReq{})
+func (s *Console) discoveryEntries(ctx context.Context) (endpoints, capabilities []DiscoveryEntry, err error) {
+	resp, err := s.api.GetDiscovery(ctx, &api.DiscoveryReq{})
 	if err != nil {
 		return nil, nil, err
 	}

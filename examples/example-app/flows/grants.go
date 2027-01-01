@@ -1,4 +1,4 @@
-package server
+package flows
 
 import (
 	"fmt"
@@ -32,7 +32,7 @@ const (
 // handleRefreshGrant redeems a refresh token for a new token set. The token
 // comes from the form rather than the session so that a refresh token from
 // anywhere — another flow, a copy-paste — can be tried here.
-func (s *Server) handleRefreshGrant(w http.ResponseWriter, r *http.Request) {
+func (s *Tester) handleRefreshGrant(w http.ResponseWriter, r *http.Request) {
 	refresh := r.FormValue("refresh_token")
 	if refresh == "" {
 		http.Error(w, "refresh_token is required", http.StatusBadRequest)
@@ -61,7 +61,7 @@ func (s *Server) handleRefreshGrant(w http.ResponseWriter, r *http.Request) {
 // handleClientCredentialsGrant gets a token for the application itself. There
 // is no user in this flow, so there is no ID token either — what comes back
 // says only which client it belongs to.
-func (s *Server) handleClientCredentialsGrant(w http.ResponseWriter, r *http.Request) {
+func (s *Tester) handleClientCredentialsGrant(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, fmt.Sprintf("failed to parse form: %v", err), http.StatusBadRequest)
 		return
@@ -91,7 +91,7 @@ func (s *Server) handleClientCredentialsGrant(w http.ResponseWriter, r *http.Req
 // avoid — and dex only allows it for clients and connectors configured for it.
 // It is here because dex still implements it and an example app is where you
 // find out whether your configuration works.
-func (s *Server) handlePasswordGrant(w http.ResponseWriter, r *http.Request) {
+func (s *Tester) handlePasswordGrant(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, fmt.Sprintf("failed to parse form: %v", err), http.StatusBadRequest)
 		return
@@ -121,7 +121,7 @@ func (s *Server) handlePasswordGrant(w http.ResponseWriter, r *http.Request) {
 // usual set, so the app reads it directly instead of through the oauth2
 // library. dex also requires connector_id, which is an extension to the RFC:
 // the connector is what verifies the subject token.
-func (s *Server) handleTokenExchangeGrant(w http.ResponseWriter, r *http.Request) {
+func (s *Tester) handleTokenExchangeGrant(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, fmt.Sprintf("failed to parse form: %v", err), http.StatusBadRequest)
 		return
@@ -163,7 +163,7 @@ func (s *Server) handleTokenExchangeGrant(w http.ResponseWriter, r *http.Request
 
 // postToTokenEndpoint posts a form to the token endpoint with client
 // authentication and returns the response body.
-func (s *Server) postToTokenEndpoint(r *http.Request, form url.Values) ([]byte, error) {
+func (s *Tester) postToTokenEndpoint(r *http.Request, form url.Values) ([]byte, error) {
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, s.provider.Endpoint().TokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, err

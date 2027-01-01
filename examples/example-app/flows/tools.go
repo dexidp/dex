@@ -1,4 +1,4 @@
-package server
+package flows
 
 import (
 	"encoding/json"
@@ -6,25 +6,25 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+
+	"github.com/dexidp/dex/examples/example-app/web"
 )
 
 // handleTools renders the page for looking at tokens you already hold.
-func (s *Server) handleTools(w http.ResponseWriter, r *http.Request) {
-	s.renderer.RenderToolsPage(w, ToolsPageData{
-		LogoURI:      dexLogoDataURI,
-		AdminEnabled: s.admin != nil,
-	})
+func (s *Tester) handleTools(w http.ResponseWriter, r *http.Request) {
+	s.web.Render(w, "tools", ToolsPageData{Page: page(navTools, "Token tools")})
 }
 
 // handleIntrospect asks the provider what it thinks of a token.
 //
 // This is the answer the app cannot work out for itself: an access token can
 // look perfectly valid and still have been revoked, and only the issuer knows.
-func (s *Server) handleIntrospect(w http.ResponseWriter, r *http.Request) {
+func (s *Tester) handleIntrospect(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, fmt.Sprintf("failed to parse form: %v", err), http.StatusBadRequest)
 		return
@@ -76,7 +76,7 @@ func (s *Server) handleIntrospect(w http.ResponseWriter, r *http.Request) {
 		verdict = "The provider says this token is not active — expired, revoked, or never issued by it."
 	}
 
-	s.renderResult(w, r, "Introspection", indentJSON(body), verdict)
+	s.renderResult(w, r, "Introspection", web.IndentJSON(body), verdict)
 }
 
 // handleVerify checks a token's signature and claims locally, the way a
@@ -84,7 +84,7 @@ func (s *Server) handleIntrospect(w http.ResponseWriter, r *http.Request) {
 // token says. It is deliberately separate from introspection — this answers
 // "was this signed by the issuer and is it still within its lifetime", not "is
 // the issuer still honouring it".
-func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
+func (s *Tester) handleVerify(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, fmt.Sprintf("failed to parse form: %v", err), http.StatusBadRequest)
 		return
@@ -111,7 +111,7 @@ func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
 	claims, _ := decodeJWTClaims(raw)
 	verdict := fmt.Sprintf("Signature valid. Issued by %s for %v, expires %s.",
 		idToken.Issuer, idToken.Audience, idToken.Expiry.Format(time.RFC3339))
-	if idToken.Audience != nil && !containsScope(idToken.Audience, s.clientID) {
+	if idToken.Audience != nil && !slices.Contains(idToken.Audience, s.clientID) {
 		verdict += " Note: this application is not in the audience."
 	}
 
@@ -119,7 +119,7 @@ func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleUserInfo calls the provider's UserInfo endpoint with an access token.
-func (s *Server) handleUserInfo(w http.ResponseWriter, r *http.Request) {
+func (s *Tester) handleUserInfo(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, fmt.Sprintf("failed to parse form: %v", err), http.StatusBadRequest)
 		return
@@ -155,17 +155,15 @@ func (s *Server) handleUserInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.renderResult(w, r, "UserInfo", indentJSON(body), "")
+	s.renderResult(w, r, "UserInfo", web.IndentJSON(body), "")
 }
 
 // renderResult shows the output of a tool.
-func (s *Server) renderResult(w http.ResponseWriter, r *http.Request, title, body, verdict string) {
-	s.renderer.RenderResultPage(w, ResultPageData{
-		LogoURI:      dexLogoDataURI,
-		AdminEnabled: s.admin != nil,
-		Title:        title,
-		Verdict:      verdict,
-		Body:         body,
-		LastGrant:    s.sessionState(r).LastGrant,
+func (s *Tester) renderResult(w http.ResponseWriter, r *http.Request, title, body, verdict string) {
+	s.web.Render(w, "result", web.ResultPageData{
+		Page:      page(navTools, title),
+		Verdict:   verdict,
+		Body:      body,
+		LastGrant: s.sessionState(r).LastGrant,
 	})
 }

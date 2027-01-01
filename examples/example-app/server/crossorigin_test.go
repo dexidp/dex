@@ -1,15 +1,12 @@
-package server
+package server_test
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"testing"
-
-	"github.com/dexidp/dex/examples/example-app/session"
 )
 
 func TestCrossOriginProtection(t *testing.T) {
-	handler := (&Server{sessions: session.NewStore()}).routes()
+	app := newApp(t)
 
 	tests := []struct {
 		name      string
@@ -42,16 +39,9 @@ func TestCrossOriginProtection(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			r := httptest.NewRequest(http.MethodPost, tc.path, nil)
-			for k, v := range tc.headers {
-				r.Header.Set(k, v)
-			}
-			w := httptest.NewRecorder()
-
-			handler.ServeHTTP(w, r)
-
-			if got := w.Code == http.StatusForbidden; got != tc.forbidden {
-				t.Errorf("status %d, want forbidden=%v", w.Code, tc.forbidden)
+			resp := app.browser().do(http.MethodPost, tc.path, nil, tc.headers)
+			if got := resp.status == http.StatusForbidden; got != tc.forbidden {
+				t.Errorf("status %d, want forbidden=%v", resp.status, tc.forbidden)
 			}
 		})
 	}

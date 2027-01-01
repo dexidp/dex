@@ -1,10 +1,10 @@
-package server
+package flows
 
 import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httputil"
 	"os"
@@ -48,7 +48,7 @@ func (d debugTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	log.Printf("%s", reqDump)
+	slog.Info(string(reqDump))
 
 	resp, err := d.t.RoundTrip(req)
 	if err != nil {
@@ -60,6 +60,6 @@ func (d debugTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		resp.Body.Close()
 		return nil, err
 	}
-	log.Printf("%s", respDump)
+	slog.Info(string(respDump))
 	return resp, nil
 }

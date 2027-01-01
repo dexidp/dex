@@ -1,7 +1,6 @@
-package server
+package flows
 
 import (
-	"bytes"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
@@ -15,17 +14,18 @@ import (
 	"time"
 
 	"golang.org/x/oauth2"
+
+	"github.com/dexidp/dex/examples/example-app/web"
 )
 
 // renderToken shows the result of a grant that produced a token through the
 // oauth2 library.
-func (s *Server) renderToken(w http.ResponseWriter, r *http.Request, grant string, token *oauth2.Token) {
+func (s *Tester) renderToken(w http.ResponseWriter, r *http.Request, grant string, token *oauth2.Token) {
 	rawID, _ := token.Extra("id_token").(string)
 	s.session(w, r).RememberTokens(grant, token, rawID)
 
 	data := TokenPageData{
-		LogoURI:      dexLogoDataURI,
-		AdminEnabled: s.admin != nil,
+		Page:         page(navTokens, "Tokens"),
 		Grant:        grant,
 		AccessToken:  token.AccessToken,
 		RefreshToken: token.RefreshToken,
@@ -50,12 +50,12 @@ func (s *Server) renderToken(w http.ResponseWriter, r *http.Request, grant strin
 		data.ExpiresIn = time.Until(token.Expiry).Round(time.Second).String()
 	}
 
-	s.renderer.RenderTokenPage(w, data)
+	s.web.Render(w, "token", data)
 }
 
 // renderRawToken shows the result of a grant whose response the app reads
 // directly, because it does not have the shape the oauth2 library expects.
-func (s *Server) renderRawToken(w http.ResponseWriter, r *http.Request, grant string, body []byte) {
+func (s *Tester) renderRawToken(w http.ResponseWriter, r *http.Request, grant string, body []byte) {
 	var resp struct {
 		AccessToken     string `json:"access_token"`
 		IDToken         string `json:"id_token"`
@@ -69,8 +69,7 @@ func (s *Server) renderRawToken(w http.ResponseWriter, r *http.Request, grant st
 	}
 
 	data := TokenPageData{
-		LogoURI:         dexLogoDataURI,
-		AdminEnabled:    s.admin != nil,
+		Page:            page(navTokens, "Tokens"),
 		Grant:           grant,
 		AccessToken:     resp.AccessToken,
 		IDToken:         resp.IDToken,
@@ -78,7 +77,7 @@ func (s *Server) renderRawToken(w http.ResponseWriter, r *http.Request, grant st
 		IssuedTokenType: resp.IssuedTokenType,
 		RedirectURL:     s.redirectURI,
 		PublicKeyPEM:    s.fetchPublicKeyPEM(),
-		RawResponse:     indentJSON(body),
+		RawResponse:     web.IndentJSON(body),
 	}
 	if resp.ExpiresIn > 0 {
 		data.ExpiresIn = (time.Duration(resp.ExpiresIn) * time.Second).String()
@@ -98,7 +97,7 @@ func (s *Server) renderRawToken(w http.ResponseWriter, r *http.Request, grant st
 		}
 	}
 
-	s.renderer.RenderTokenPage(w, data)
+	s.web.Render(w, "token", data)
 }
 
 // decodeJWTClaims pretty-prints a JWT payload without verifying it: this is for
@@ -112,15 +111,7 @@ func decodeJWTClaims(token string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	return indentJSON(payload), true
-}
-
-func indentJSON(raw []byte) string {
-	buf := new(bytes.Buffer)
-	if err := json.Indent(buf, raw, "", "  "); err != nil {
-		return string(raw)
-	}
-	return buf.String()
+	return web.IndentJSON(payload), true
 }
 
 // jwtIOLink creates a jwt.io debugger URL for the given token.
@@ -129,7 +120,7 @@ func jwtIOLink(token string) string {
 }
 
 // fetchPublicKeyPEM fetches the provider's JWKS and returns the first RSA public key as PEM.
-func (s *Server) fetchPublicKeyPEM() string {
+func (s *Tester) fetchPublicKeyPEM() string {
 	if s.jwksURL == "" {
 		return ""
 	}
@@ -186,7 +177,7 @@ func (s *Server) fetchPublicKeyPEM() string {
 // handleTokens re-renders the last tokens this browser was given. Without it a
 // tool result is a dead end: the page holding the tokens you were working with
 // is gone, and nothing in the app can bring it back.
-func (s *Server) handleTokens(w http.ResponseWriter, r *http.Request) {
+func (s *Tester) handleTokens(w http.ResponseWriter, r *http.Request) {
 	st := s.sessionState(r)
 	if st.LastTokens == nil {
 		http.Redirect(w, r, "/", http.StatusFound)

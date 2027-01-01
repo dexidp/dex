@@ -1,9 +1,9 @@
-package server
+package flows
 
 import (
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -36,7 +36,7 @@ type logoutTokenClaims struct {
 // Validation follows Back-Channel Logout 1.0 §2.6. The signature, issuer,
 // audience and expiry checks come from the same verifier the app uses for ID
 // tokens; the rest is checked here.
-func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request) {
+func (s *Tester) handleBackchannelLogout(w http.ResponseWriter, r *http.Request) {
 	// §2.7: the response must not be cached, whatever it says.
 	w.Header().Set("Cache-Control", "no-cache, no-store")
 
@@ -100,7 +100,7 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 
 // backchannelError writes the JSON error body §2.7 asks for.
 func backchannelError(w http.ResponseWriter, code, description string) {
-	log.Printf("back-channel logout rejected: %s: %s", code, description)
+	slog.Warn("back-channel logout rejected", "error", code, "description", description)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusBadRequest)
@@ -116,7 +116,7 @@ func backchannelError(w http.ResponseWriter, code, description string) {
 // page could learn its session had ended is the next request it makes — and a
 // request is exactly when the app's own prompt=none check would have found out
 // anyway, so a message delivered then demonstrates nothing.
-func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+func (s *Tester) handleEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)

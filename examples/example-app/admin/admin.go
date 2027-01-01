@@ -1,4 +1,6 @@
-package server
+// Package admin is the "Admin API" mode of the example app: a console over
+// dex's gRPC API.
+package admin
 
 import (
 	"context"
@@ -16,59 +18,103 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	api "github.com/dexidp/dex/api/v2"
+	"github.com/dexidp/dex/examples/example-app/web"
 )
 
-// adminClient talks to dex's gRPC API — the interface that manages the
-// provider itself rather than authenticating against it.
-type adminClient struct {
-	conn *grpc.ClientConn
-	api  api.DexClient
+// Config says where dex's gRPC API is. An empty Addr leaves the console
+// unconnected: its page then says what to pass.
+type Config struct {
+	Addr       string
+	CA         string
+	ClientCert string
+	ClientKey  string
 }
 
-// newAdminClient dials the gRPC API. Plaintext is allowed because that is how
-// dex's own example config exposes it locally; anything reachable off the host
-// should be given the certificates instead.
-func newAdminClient(opts Options) (*adminClient, error) {
+// Console serves the admin pages.
+type Console struct {
+	web  *web.Renderer
+	conn *grpc.ClientConn
+	api  api.DexClient // nil without an address
+}
+
+// New returns a Console, connected if cfg names an address. Plaintext is allowed
+// because that is how dex's example config exposes the API locally; anything
+// reachable off the host should be given the certificates instead.
+func New(cfg Config, renderer *web.Renderer) (*Console, error) {
+	c := &Console{web: renderer}
+	if cfg.Addr == "" {
+		return c, nil
+	}
+
 	creds := insecure.NewCredentials()
 
-	if opts.GRPCCA != "" {
+	if cfg.CA != "" {
 		pool := x509.NewCertPool()
-		caCert, err := os.ReadFile(opts.GRPCCA)
+		caCert, err := os.ReadFile(cfg.CA)
 		if err != nil {
 			return nil, fmt.Errorf("read gRPC CA: %v", err)
 		}
 		if !pool.AppendCertsFromPEM(caCert) {
-			return nil, fmt.Errorf("no certificates found in %q", opts.GRPCCA)
+			return nil, fmt.Errorf("no certificates found in %q", cfg.CA)
 		}
 
-		cfg := &tls.Config{RootCAs: pool}
-		if opts.GRPCClientCert != "" || opts.GRPCClientKey != "" {
-			cert, err := tls.LoadX509KeyPair(opts.GRPCClientCert, opts.GRPCClientKey)
+		tlsConfig := &tls.Config{RootCAs: pool}
+		if cfg.ClientCert != "" || cfg.ClientKey != "" {
+			cert, err := tls.LoadX509KeyPair(cfg.ClientCert, cfg.ClientKey)
 			if err != nil {
 				return nil, fmt.Errorf("load gRPC client key pair: %v", err)
 			}
-			cfg.Certificates = []tls.Certificate{cert}
+			tlsConfig.Certificates = []tls.Certificate{cert}
 		}
-		creds = credentials.NewTLS(cfg)
+		creds = credentials.NewTLS(tlsConfig)
 	}
 
-	conn, err := grpc.NewClient(opts.GRPCAddr, grpc.WithTransportCredentials(creds))
+	conn, err := grpc.NewClient(cfg.Addr, grpc.WithTransportCredentials(creds))
 	if err != nil {
-		return nil, fmt.Errorf("dial gRPC API at %q: %v", opts.GRPCAddr, err)
+		return nil, fmt.Errorf("dial gRPC API at %q: %v", cfg.Addr, err)
 	}
 
-	return &adminClient{conn: conn, api: api.NewDexClient(conn)}, nil
+	c.conn, c.api = conn, api.NewDexClient(conn)
+	return c, nil
 }
 
-func (a *adminClient) close() {
-	if a.conn != nil {
-		a.conn.Close()
+// Close closes the gRPC connection.
+func (s *Console) Close() {
+	if s.conn != nil {
+		s.conn.Close()
 	}
 }
 
-// adminSections are the tabs of the API page. dex's API has more than twenty
-// methods; putting every list and every form on one page is what made the last
-// version unreadable.
+// Register adds the console's routes to mux.
+func (s *Console) Register(mux *http.ServeMux) {
+	// The page is served even without a connection, to say what to pass.
+	mux.HandleFunc("GET /admin", s.handleAdmin)
+	if s.api != nil {
+		mux.HandleFunc("POST /admin/client/create", s.handleAdminCreateClient)
+		mux.HandleFunc("POST /admin/client/update", s.handleAdminUpdateClient)
+		mux.HandleFunc("POST /admin/client/delete", s.handleAdminDeleteClient)
+		mux.HandleFunc("POST /admin/password/create", s.handleAdminCreatePassword)
+		mux.HandleFunc("POST /admin/password/update", s.handleAdminUpdatePassword)
+		mux.HandleFunc("POST /admin/password/verify", s.handleAdminVerifyPassword)
+		mux.HandleFunc("POST /admin/password/delete", s.handleAdminDeletePassword)
+		mux.HandleFunc("POST /admin/connector/create", s.handleAdminCreateConnector)
+		mux.HandleFunc("POST /admin/connector/delete", s.handleAdminDeleteConnector)
+		mux.HandleFunc("POST /admin/identity/delete", s.handleAdminDeleteIdentity)
+		mux.HandleFunc("POST /admin/session/delete", s.handleAdminDeleteSession)
+		mux.HandleFunc("POST /admin/session/terminate", s.handleAdminTerminateSessions)
+		mux.HandleFunc("POST /admin/session/terminate-connector", s.handleAdminTerminateByConnector)
+		mux.HandleFunc("GET /admin/client/{id}", s.handleAdminClientDetail)
+		mux.HandleFunc("GET /admin/connector/{id}", s.handleAdminConnectorDetail)
+		mux.HandleFunc("GET /admin/user/{connector}/{user}", s.handleAdminUserDetail)
+		mux.HandleFunc("POST /admin/connector/update", s.handleAdminUpdateConnector)
+		mux.HandleFunc("POST /admin/consent/revoke", s.handleAdminRevokeConsent)
+		mux.HandleFunc("POST /admin/webauthn/delete", s.handleAdminDeleteWebAuthn)
+		mux.HandleFunc("POST /admin/mfa/reset", s.handleAdminResetMFA)
+		mux.HandleFunc("POST /admin/mfa/secret/delete", s.handleAdminDeleteMFASecret)
+		mux.HandleFunc("POST /admin/refresh/revoke", s.handleAdminRevokeRefresh)
+	}
+}
+
 // connectorTypes are the types dex's config parser knows. The list is short,
 // fixed, and impossible to guess the spelling of, so the form offers it rather
 // than asking you to type one.
@@ -80,56 +126,58 @@ var connectorTypes = []string{
 
 // connectorGrantTypes pairs each grant with a readable name: the two URNs are
 // forty characters of boilerplate and four of meaning.
-func connectorGrantTypes() []Option {
-	return []Option{
-		{Value: grantAuthorizationCode, Label: "authorization_code"},
-		{Value: grantRefreshToken, Label: "refresh_token"},
-		{Value: grantDeviceCode, Label: "device_code"},
-		{Value: grantTokenExchange, Label: "token_exchange"},
-		{Value: grantClientCredentials, Label: "client_credentials"},
-		{Value: grantPassword, Label: "password"},
+func connectorGrantTypes() []web.Option {
+	return []web.Option{
+		{Value: "authorization_code", Label: "authorization_code"},
+		{Value: "refresh_token", Label: "refresh_token"},
+		{Value: "urn:ietf:params:oauth:grant-type:device_code", Label: "device_code"},
+		{Value: "urn:ietf:params:oauth:grant-type:token-exchange", Label: "token_exchange"},
+		{Value: "client_credentials", Label: "client_credentials"},
+		{Value: "password", Label: "password"},
 	}
 }
 
-var adminSections = []AdminSection{
-	{ID: "clients", Label: "Clients"},
-	{ID: "passwords", Label: "Passwords"},
-	{ID: "connectors", Label: "Connectors"},
-	{ID: "identities", Label: "Users"},
-	{ID: "sessions", Label: "Sessions"},
-	{ID: "discovery", Label: "Discovery"},
+// sections is the console's navigation.
+var sections = []web.NavItem{
+	{Label: "Clients", URL: sectionURL("clients")},
+	{Label: "Passwords", URL: sectionURL("passwords")},
+	{Label: "Connectors", URL: sectionURL("connectors")},
+	{Label: "Users", URL: sectionURL("identities")},
+	{Label: "Sessions", URL: sectionURL("sessions")},
+	{Label: "Discovery", URL: sectionURL("discovery")},
+}
+
+func sectionURL(section string) string { return "/admin?section=" + section }
+
+// page builds the layout data of a console page.
+func page(section, title string) web.Page {
+	return web.NewPage(web.ModeAdmin, title, sectionURL(section), sections)
 }
 
 // handleAdmin renders one section of the API.
-func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
+func (s *Console) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	section := r.URL.Query().Get("section")
 	if section == "" {
 		section = "clients"
 	}
 
 	data := AdminPageData{
-		LogoURI:      dexLogoDataURI,
-		AdminEnabled: true,
-		Configured:   s.admin != nil,
-		Section:      section,
-		Notice:       r.URL.Query().Get("notice"),
-		Error:        r.URL.Query().Get("error"),
-		UserID:       r.URL.Query().Get("user_id"),
-		ConnectorID:  r.URL.Query().Get("connector_id"),
-		Mode:         r.URL.Query().Get("mode"),
+		Page:        page(section, "Admin API"),
+		Configured:  s.api != nil,
+		Section:     section,
+		Notice:      r.URL.Query().Get("notice"),
+		Error:       r.URL.Query().Get("error"),
+		UserID:      r.URL.Query().Get("user_id"),
+		ConnectorID: r.URL.Query().Get("connector_id"),
+		Form:        r.URL.Query().Get("mode"),
 
 		ConnectorTypes:      connectorTypes,
 		ConnectorGrantTypes: connectorGrantTypes(),
 	}
-	for _, sec := range adminSections {
-		sec.Current = sec.ID == section
-		data.Sections = append(data.Sections, sec)
-	}
-
 	// Without --grpc-addr the page explains itself rather than 404ing, which is
 	// how you find out the feature exists at all.
-	if s.admin == nil {
-		s.renderer.RenderAdminPage(w, data)
+	if s.api == nil {
+		s.web.Render(w, "admin", data)
 		return
 	}
 
@@ -142,18 +190,18 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if version, err := s.admin.api.GetVersion(ctx, &api.VersionReq{}); err == nil {
+	if version, err := s.api.GetVersion(ctx, &api.VersionReq{}); err == nil {
 		data.Version = fmt.Sprintf("%s (API %d)", version.Server, version.Api)
 	} else {
 		fail(err)
 	}
-	if disco, err := s.admin.api.GetDiscovery(ctx, &api.DiscoveryReq{}); err == nil {
+	if disco, err := s.api.GetDiscovery(ctx, &api.DiscoveryReq{}); err == nil {
 		data.Issuer = disco.Issuer
 	}
 
 	switch section {
 	case "clients":
-		if resp, err := s.admin.api.ListClients(ctx, &api.ListClientReq{}); err == nil {
+		if resp, err := s.api.ListClients(ctx, &api.ListClientReq{}); err == nil {
 			for _, c := range resp.Clients {
 				data.Clients = append(data.Clients, AdminClient{
 					ID:                     c.Id,
@@ -174,7 +222,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		}
 
 	case "passwords":
-		if resp, err := s.admin.api.ListPasswords(ctx, &api.ListPasswordReq{}); err == nil {
+		if resp, err := s.api.ListPasswords(ctx, &api.ListPasswordReq{}); err == nil {
 			for _, p := range resp.Passwords {
 				data.Passwords = append(data.Passwords, AdminPassword{
 					Email:    p.Email,
@@ -187,7 +235,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		}
 
 	case "connectors":
-		if resp, err := s.admin.api.ListConnectors(ctx, &api.ListConnectorReq{}); err == nil {
+		if resp, err := s.api.ListConnectors(ctx, &api.ListConnectorReq{}); err == nil {
 			for _, c := range resp.Connectors {
 				data.Connectors = append(data.Connectors, AdminConnector{
 					ID: c.Id, Type: c.Type, Name: c.Name, GrantTypes: c.GrantTypes,
@@ -198,7 +246,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		}
 
 	case "identities":
-		if resp, err := s.admin.api.ListUserIdentities(ctx, &api.ListUserIdentitiesReq{}); err == nil {
+		if resp, err := s.api.ListUserIdentities(ctx, &api.ListUserIdentitiesReq{}); err == nil {
 			for _, u := range resp.Identities {
 				identity := AdminIdentity{
 					UserID:        u.UserId,
@@ -231,7 +279,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		// that ends up in tokens.
 		if data.UserID != "" {
 			req := &api.ListAuthSessionsReq{UserId: data.UserID, ConnectorId: data.ConnectorID}
-			if resp, err := s.admin.api.ListAuthSessions(ctx, req); err == nil {
+			if resp, err := s.api.ListAuthSessions(ctx, req); err == nil {
 				for _, sess := range resp.Sessions {
 					data.Sessions = append(data.Sessions, AdminSession{
 						ID:          sess.Id,
@@ -253,7 +301,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		// connector encoded together.
 		if data.UserID != "" && data.ConnectorID != "" {
 			subject := idTokenSubject(data.UserID, data.ConnectorID)
-			if resp, err := s.admin.api.ListRefresh(ctx, &api.ListRefreshReq{UserId: subject}); err == nil {
+			if resp, err := s.api.ListRefresh(ctx, &api.ListRefreshReq{UserId: subject}); err == nil {
 				for _, t := range resp.RefreshTokens {
 					data.RefreshTokens = append(data.RefreshTokens, AdminRefreshToken{
 						ID:       t.Id,
@@ -270,7 +318,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 
 	// An edit starts from a row, so the form comes back filled in.
 	if id := r.URL.Query().Get("edit"); id != "" && section == "clients" {
-		if resp, err := s.admin.api.GetClient(ctx, &api.GetClientReq{Id: id}); err == nil && resp.Client != nil {
+		if resp, err := s.api.GetClient(ctx, &api.GetClientReq{Id: id}); err == nil && resp.Client != nil {
 			c := resp.Client
 			data.EditClient = &AdminClient{
 				ID:                     c.Id,
@@ -299,7 +347,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	s.renderer.RenderAdminPage(w, data)
+	s.web.Render(w, "admin", data)
 }
 
 // epochText renders one of the API's Unix timestamps, which are zero when the
@@ -312,7 +360,7 @@ func epochText(epoch int64) string {
 }
 
 // handleAdminCreateClient registers an OAuth2 client.
-func (s *Server) handleAdminCreateClient(w http.ResponseWriter, r *http.Request) {
+func (s *Console) handleAdminCreateClient(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		s.adminRedirect(w, r, "", err.Error())
 		return
@@ -338,7 +386,7 @@ func (s *Server) handleAdminCreateClient(w http.ResponseWriter, r *http.Request)
 		},
 	}
 
-	resp, err := s.admin.api.CreateClient(ctx, req)
+	resp, err := s.api.CreateClient(ctx, req)
 	switch {
 	case err != nil:
 		s.adminRedirect(w, r, "", err.Error())
@@ -350,7 +398,7 @@ func (s *Server) handleAdminCreateClient(w http.ResponseWriter, r *http.Request)
 }
 
 // handleAdminDeleteClient removes an OAuth2 client.
-func (s *Server) handleAdminDeleteClient(w http.ResponseWriter, r *http.Request) {
+func (s *Console) handleAdminDeleteClient(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		s.adminRedirect(w, r, "", err.Error())
 		return
@@ -360,7 +408,7 @@ func (s *Server) handleAdminDeleteClient(w http.ResponseWriter, r *http.Request)
 	defer cancel()
 
 	id := r.FormValue("id")
-	resp, err := s.admin.api.DeleteClient(ctx, &api.DeleteClientReq{Id: id})
+	resp, err := s.api.DeleteClient(ctx, &api.DeleteClientReq{Id: id})
 	switch {
 	case err != nil:
 		s.adminRedirect(w, r, "", err.Error())
@@ -373,7 +421,7 @@ func (s *Server) handleAdminDeleteClient(w http.ResponseWriter, r *http.Request)
 
 // handleAdminCreatePassword adds a user to dex's local password database. The
 // API takes a bcrypt hash rather than a password, so the hashing happens here.
-func (s *Server) handleAdminCreatePassword(w http.ResponseWriter, r *http.Request) {
+func (s *Console) handleAdminCreatePassword(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		s.adminRedirect(w, r, "", err.Error())
 		return
@@ -404,7 +452,7 @@ func (s *Server) handleAdminCreatePassword(w http.ResponseWriter, r *http.Reques
 		},
 	}
 
-	resp, err := s.admin.api.CreatePassword(ctx, req)
+	resp, err := s.api.CreatePassword(ctx, req)
 	switch {
 	case err != nil:
 		s.adminRedirect(w, r, "", err.Error())
@@ -416,7 +464,7 @@ func (s *Server) handleAdminCreatePassword(w http.ResponseWriter, r *http.Reques
 }
 
 // handleAdminDeletePassword removes a user from the local password database.
-func (s *Server) handleAdminDeletePassword(w http.ResponseWriter, r *http.Request) {
+func (s *Console) handleAdminDeletePassword(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		s.adminRedirect(w, r, "", err.Error())
 		return
@@ -426,7 +474,7 @@ func (s *Server) handleAdminDeletePassword(w http.ResponseWriter, r *http.Reques
 	defer cancel()
 
 	email := r.FormValue("email")
-	resp, err := s.admin.api.DeletePassword(ctx, &api.DeletePasswordReq{Email: email})
+	resp, err := s.api.DeletePassword(ctx, &api.DeletePasswordReq{Email: email})
 	switch {
 	case err != nil:
 		s.adminRedirect(w, r, "", err.Error())
@@ -440,7 +488,7 @@ func (s *Server) handleAdminDeletePassword(w http.ResponseWriter, r *http.Reques
 // handleAdminRevokeRefresh revokes a user's refresh token for one client. This
 // is the other half of the session story: it is what makes a sign-in stop
 // working before the token expires on its own.
-func (s *Server) handleAdminRevokeRefresh(w http.ResponseWriter, r *http.Request) {
+func (s *Console) handleAdminRevokeRefresh(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		s.adminRedirect(w, r, "", err.Error())
 		return
@@ -452,7 +500,7 @@ func (s *Server) handleAdminRevokeRefresh(w http.ResponseWriter, r *http.Request
 	// The API keys refresh tokens by the sub claim, not by the user id the
 	// connector gave — the same encoding the listing above uses.
 	userID, clientID := r.FormValue("user_id"), r.FormValue("client_id")
-	resp, err := s.admin.api.RevokeRefresh(ctx, &api.RevokeRefreshReq{
+	resp, err := s.api.RevokeRefresh(ctx, &api.RevokeRefreshReq{
 		UserId:   idTokenSubject(userID, r.FormValue("connector_id")),
 		ClientId: clientID,
 	})
@@ -468,7 +516,7 @@ func (s *Server) handleAdminRevokeRefresh(w http.ResponseWriter, r *http.Request
 
 // adminRedirect returns to the admin page carrying the outcome, so a reload
 // does not repeat the action.
-func (s *Server) adminRedirect(w http.ResponseWriter, r *http.Request, notice, errMsg string) {
+func (s *Console) adminRedirect(w http.ResponseWriter, r *http.Request, notice, errMsg string) {
 	q := url.Values{}
 	if section := r.FormValue("section"); section != "" {
 		q.Set("section", section)
@@ -495,7 +543,7 @@ func (s *Server) adminRedirect(w http.ResponseWriter, r *http.Request, notice, e
 
 // handleAdminUpdateClient changes a client. Empty fields are left alone, since
 // the API's update takes only what it should overwrite.
-func (s *Server) handleAdminUpdateClient(w http.ResponseWriter, r *http.Request) {
+func (s *Console) handleAdminUpdateClient(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		s.adminRedirect(w, r, "", err.Error())
 		return
@@ -513,7 +561,7 @@ func (s *Server) handleAdminUpdateClient(w http.ResponseWriter, r *http.Request)
 	backchannelLogoutURI := r.FormValue("backchannel_logout_uri")
 	refreshTokenLifetime := r.FormValue("refresh_token_lifetime")
 
-	resp, err := s.admin.api.UpdateClient(ctx, &api.UpdateClientReq{
+	resp, err := s.api.UpdateClient(ctx, &api.UpdateClientReq{
 		Id:                     id,
 		Name:                   r.FormValue("name"),
 		LogoUrl:                r.FormValue("logo_url"),
@@ -536,7 +584,7 @@ func (s *Server) handleAdminUpdateClient(w http.ResponseWriter, r *http.Request)
 }
 
 // handleAdminUpdatePassword changes a user's password or username.
-func (s *Server) handleAdminUpdatePassword(w http.ResponseWriter, r *http.Request) {
+func (s *Console) handleAdminUpdatePassword(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		s.adminRedirect(w, r, "", err.Error())
 		return
@@ -558,7 +606,7 @@ func (s *Server) handleAdminUpdatePassword(w http.ResponseWriter, r *http.Reques
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	resp, err := s.admin.api.UpdatePassword(ctx, req)
+	resp, err := s.api.UpdatePassword(ctx, req)
 	switch {
 	case err != nil:
 		s.adminRedirect(w, r, "", err.Error())
@@ -571,7 +619,7 @@ func (s *Server) handleAdminUpdatePassword(w http.ResponseWriter, r *http.Reques
 
 // handleAdminVerifyPassword checks a password without issuing anything, which
 // is how a service that owns its own login screen would use dex's user store.
-func (s *Server) handleAdminVerifyPassword(w http.ResponseWriter, r *http.Request) {
+func (s *Console) handleAdminVerifyPassword(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		s.adminRedirect(w, r, "", err.Error())
 		return
@@ -581,7 +629,7 @@ func (s *Server) handleAdminVerifyPassword(w http.ResponseWriter, r *http.Reques
 	defer cancel()
 
 	email := r.FormValue("email")
-	resp, err := s.admin.api.VerifyPassword(ctx, &api.VerifyPasswordReq{
+	resp, err := s.api.VerifyPassword(ctx, &api.VerifyPasswordReq{
 		Email:    email,
 		Password: r.FormValue("password"),
 	})
@@ -598,7 +646,7 @@ func (s *Server) handleAdminVerifyPassword(w http.ResponseWriter, r *http.Reques
 }
 
 // handleAdminCreateConnector adds a connector at runtime.
-func (s *Server) handleAdminCreateConnector(w http.ResponseWriter, r *http.Request) {
+func (s *Console) handleAdminCreateConnector(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		s.adminRedirect(w, r, "", err.Error())
 		return
@@ -608,7 +656,7 @@ func (s *Server) handleAdminCreateConnector(w http.ResponseWriter, r *http.Reque
 	defer cancel()
 
 	id := r.FormValue("id")
-	resp, err := s.admin.api.CreateConnector(ctx, &api.CreateConnectorReq{
+	resp, err := s.api.CreateConnector(ctx, &api.CreateConnectorReq{
 		Connector: &api.Connector{
 			Id:         id,
 			Type:       r.FormValue("type"),
@@ -628,7 +676,7 @@ func (s *Server) handleAdminCreateConnector(w http.ResponseWriter, r *http.Reque
 }
 
 // handleAdminDeleteConnector removes a connector.
-func (s *Server) handleAdminDeleteConnector(w http.ResponseWriter, r *http.Request) {
+func (s *Console) handleAdminDeleteConnector(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		s.adminRedirect(w, r, "", err.Error())
 		return
@@ -638,7 +686,7 @@ func (s *Server) handleAdminDeleteConnector(w http.ResponseWriter, r *http.Reque
 	defer cancel()
 
 	id := r.FormValue("id")
-	resp, err := s.admin.api.DeleteConnector(ctx, &api.DeleteConnectorReq{Id: id})
+	resp, err := s.api.DeleteConnector(ctx, &api.DeleteConnectorReq{Id: id})
 	switch {
 	case err != nil:
 		s.adminRedirect(w, r, "", err.Error())
@@ -651,7 +699,7 @@ func (s *Server) handleAdminDeleteConnector(w http.ResponseWriter, r *http.Reque
 
 // handleAdminDeleteIdentity forgets what dex recorded about a user from one
 // connector. The next sign-in records it again.
-func (s *Server) handleAdminDeleteIdentity(w http.ResponseWriter, r *http.Request) {
+func (s *Console) handleAdminDeleteIdentity(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		s.adminRedirect(w, r, "", err.Error())
 		return
@@ -661,7 +709,7 @@ func (s *Server) handleAdminDeleteIdentity(w http.ResponseWriter, r *http.Reques
 	defer cancel()
 
 	userID := r.FormValue("user_id")
-	resp, err := s.admin.api.DeleteUserIdentity(ctx, &api.DeleteUserIdentityReq{
+	resp, err := s.api.DeleteUserIdentity(ctx, &api.DeleteUserIdentityReq{
 		UserId:      userID,
 		ConnectorId: r.FormValue("connector_id"),
 	})
@@ -676,7 +724,7 @@ func (s *Server) handleAdminDeleteIdentity(w http.ResponseWriter, r *http.Reques
 }
 
 // handleAdminDeleteSession ends one of dex's sessions.
-func (s *Server) handleAdminDeleteSession(w http.ResponseWriter, r *http.Request) {
+func (s *Console) handleAdminDeleteSession(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		s.adminRedirect(w, r, "", err.Error())
 		return
@@ -687,7 +735,7 @@ func (s *Server) handleAdminDeleteSession(w http.ResponseWriter, r *http.Request
 
 	// One session is one signed-in browser, so this ends that device and no other.
 	sessionID := r.FormValue("session_id")
-	resp, err := s.admin.api.DeleteAuthSession(ctx, &api.DeleteAuthSessionReq{Id: sessionID})
+	resp, err := s.api.DeleteAuthSession(ctx, &api.DeleteAuthSessionReq{Id: sessionID})
 	switch {
 	case err != nil:
 		s.adminRedirect(w, r, "", err.Error())
@@ -699,7 +747,7 @@ func (s *Server) handleAdminDeleteSession(w http.ResponseWriter, r *http.Request
 }
 
 // handleAdminTerminateSessions ends every session a user has.
-func (s *Server) handleAdminTerminateSessions(w http.ResponseWriter, r *http.Request) {
+func (s *Console) handleAdminTerminateSessions(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		s.adminRedirect(w, r, "", err.Error())
 		return
@@ -709,7 +757,7 @@ func (s *Server) handleAdminTerminateSessions(w http.ResponseWriter, r *http.Req
 	defer cancel()
 
 	userID := r.FormValue("user_id")
-	resp, err := s.admin.api.TerminateSessionsByUser(ctx, &api.TerminateSessionsByUserReq{UserId: userID})
+	resp, err := s.api.TerminateSessionsByUser(ctx, &api.TerminateSessionsByUserReq{UserId: userID})
 	if err != nil {
 		s.adminRedirect(w, r, "", err.Error())
 		return
@@ -718,7 +766,7 @@ func (s *Server) handleAdminTerminateSessions(w http.ResponseWriter, r *http.Req
 }
 
 // handleAdminResetMFA clears a user's second factors so they enrol again.
-func (s *Server) handleAdminResetMFA(w http.ResponseWriter, r *http.Request) {
+func (s *Console) handleAdminResetMFA(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		s.adminRedirect(w, r, "", err.Error())
 		return
@@ -728,7 +776,7 @@ func (s *Server) handleAdminResetMFA(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	userID := r.FormValue("user_id")
-	resp, err := s.admin.api.ResetMFA(ctx, &api.ResetMFAReq{
+	resp, err := s.api.ResetMFA(ctx, &api.ResetMFAReq{
 		UserId:      userID,
 		ConnectorId: r.FormValue("connector_id"),
 	})
@@ -744,7 +792,7 @@ func (s *Server) handleAdminResetMFA(w http.ResponseWriter, r *http.Request) {
 
 // handleAdminDeleteMFASecret removes one authenticator's secret, leaving the
 // user's other factors alone.
-func (s *Server) handleAdminDeleteMFASecret(w http.ResponseWriter, r *http.Request) {
+func (s *Console) handleAdminDeleteMFASecret(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		s.adminRedirect(w, r, "", err.Error())
 		return
@@ -754,7 +802,7 @@ func (s *Server) handleAdminDeleteMFASecret(w http.ResponseWriter, r *http.Reque
 	defer cancel()
 
 	userID, authenticator := r.FormValue("user_id"), r.FormValue("authenticator_id")
-	resp, err := s.admin.api.DeleteMFASecret(ctx, &api.DeleteMFASecretReq{
+	resp, err := s.api.DeleteMFASecret(ctx, &api.DeleteMFASecretReq{
 		UserId:          userID,
 		ConnectorId:     r.FormValue("connector_id"),
 		AuthenticatorId: authenticator,
@@ -771,7 +819,7 @@ func (s *Server) handleAdminDeleteMFASecret(w http.ResponseWriter, r *http.Reque
 
 // handleAdminTerminateByConnector ends every session that came through one
 // connector — what you reach for when a connector is compromised or retired.
-func (s *Server) handleAdminTerminateByConnector(w http.ResponseWriter, r *http.Request) {
+func (s *Console) handleAdminTerminateByConnector(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		s.adminRedirect(w, r, "", err.Error())
 		return
@@ -781,7 +829,7 @@ func (s *Server) handleAdminTerminateByConnector(w http.ResponseWriter, r *http.
 	defer cancel()
 
 	connectorID := r.FormValue("connector_id")
-	resp, err := s.admin.api.TerminateSessionsByConnector(ctx, &api.TerminateSessionsByConnectorReq{ConnectorId: connectorID})
+	resp, err := s.api.TerminateSessionsByConnector(ctx, &api.TerminateSessionsByConnectorReq{ConnectorId: connectorID})
 	if err != nil {
 		s.adminRedirect(w, r, "", err.Error())
 		return

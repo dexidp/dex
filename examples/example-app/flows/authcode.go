@@ -1,10 +1,11 @@
-package server
+package flows
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -24,7 +25,7 @@ const settleTime = 2 * time.Second
 // so often the app asks the provider directly, with prompt=none, whether the
 // session there still exists — otherwise signing out of dex in another tab
 // would leave this app showing the user indefinitely.
-func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+func (s *Tester) handleIndex(w http.ResponseWriter, r *http.Request) {
 	sess := s.session(w, r)
 
 	st := sess.State()
@@ -40,8 +41,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 
 	data := IndexPageData{
 		ScopesSupported: s.scopesSupported,
-		LogoURI:         dexLogoDataURI,
-		AdminEnabled:    s.admin != nil,
+		Page:            page(navFlows, ""),
 		PKCE:            s.pkce,
 		SessionCheck:    s.sessionCheckInterval,
 
@@ -56,14 +56,14 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		data.Token = tokenSummary(st.Token, st.IDToken)
 	}
 
-	s.renderer.RenderIndexPage(w, data)
+	s.web.Render(w, "index", data)
 }
 
 // shouldCheckProvider decides whether to spend a redirect confirming the
 // session with the provider: for a signed-in browser once the app's answer has
 // gone stale, and for a browser that has not asked at all, which is how the app
 // picks up a session someone already has with dex.
-func (s *Server) shouldCheckProvider(st session.State) bool {
+func (s *Tester) shouldCheckProvider(st session.State) bool {
 	if s.sessionCheckInterval <= 0 {
 		return false
 	}
@@ -91,7 +91,7 @@ func (s *Server) shouldCheckProvider(st session.State) bool {
 // refreshIfExpired renews an expired access token, and ends the app's session
 // if the provider will not renew it — a refresh token dex has revoked is as
 // good an answer as a failed session check.
-func (s *Server) refreshIfExpired(r *http.Request, sess *session.Session, st session.State) {
+func (s *Tester) refreshIfExpired(r *http.Request, sess *session.Session, st session.State) {
 	if st.Token == nil || st.Token.Valid() {
 		return
 	}
@@ -103,14 +103,14 @@ func (s *Server) refreshIfExpired(r *http.Request, sess *session.Session, st ses
 	ctx := oidc.ClientContext(r.Context(), s.client)
 	token, err := s.oauth2Config(nil).TokenSource(ctx, st.Token).Token()
 	if err != nil {
-		log.Printf("refreshing expired token: %v", err)
+		slog.Error("refreshing expired token", "err", err)
 		sess.SignOut()
 		return
 	}
 
 	claims, rawIDToken, err := s.claimsFromToken(r, token)
 	if err != nil {
-		log.Printf("verifying refreshed token: %v", err)
+		slog.Error("verifying refreshed token", "err", err)
 		sess.SignOut()
 		return
 	}
@@ -118,7 +118,7 @@ func (s *Server) refreshIfExpired(r *http.Request, sess *session.Session, st ses
 }
 
 // handleLogin starts the authorization code flow.
-func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+func (s *Tester) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, fmt.Sprintf("failed to parse form: %v", err), http.StatusBadRequest)
 		return
@@ -133,7 +133,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 // nonce and PKCE verifier, kept on this browser's session: they are what ties
 // the callback back to the request that started it, and reusing them across
 // requests would leave nothing to check.
-func (s *Server) startAuth(w http.ResponseWriter, r *http.Request, sess *session.Session, scopes []string, connectorID string, silent bool) {
+func (s *Tester) startAuth(w http.ResponseWriter, r *http.Request, sess *session.Session, scopes []string, connectorID string, silent bool) {
 	if silent {
 		// A silent check needs only enough scope to identify the user.
 		scopes = []string{oidc.ScopeOpenID, "profile", "email"}
@@ -156,7 +156,7 @@ func (s *Server) startAuth(w http.ResponseWriter, r *http.Request, sess *session
 	}
 
 	// Providers that do not take offline_access as a scope want a parameter.
-	if !s.offlineAsScope && containsScope(scopes, oidc.ScopeOfflineAccess) {
+	if !s.offlineAsScope && slices.Contains(scopes, oidc.ScopeOfflineAccess) {
 		opts = append(opts, oauth2.AccessTypeOffline)
 		scopes = withoutScope(scopes, oidc.ScopeOfflineAccess)
 	}
@@ -165,7 +165,7 @@ func (s *Server) startAuth(w http.ResponseWriter, r *http.Request, sess *session
 }
 
 // handleAuthCallback finishes an authorization this browser started.
-func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
+func (s *Tester) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 	// A browser without a session started nothing. Not creating one here also
 	// keeps a stray callback from replacing the browser's cookie.
 	sess := s.existingSession(r)
@@ -203,7 +203,7 @@ func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if err := s.completeAuth(w, r, sess, pending); err != nil {
-			log.Printf("silent session check: %v", err)
+			slog.Error("silent session check", "err", err)
 			sess.SignOut()
 		}
 		http.Redirect(w, r, "/", http.StatusFound)
@@ -229,7 +229,7 @@ func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 }
 
 // completeAuth exchanges the code and records the sign-in.
-func (s *Server) completeAuth(w http.ResponseWriter, r *http.Request, sess *session.Session, pending *session.PendingAuth) error {
+func (s *Tester) completeAuth(w http.ResponseWriter, r *http.Request, sess *session.Session, pending *session.PendingAuth) error {
 	code := r.FormValue("code")
 	if code == "" {
 		return fmt.Errorf("no code in callback: %q", r.URL.RawQuery)
@@ -277,7 +277,7 @@ func (s *Server) completeAuth(w http.ResponseWriter, r *http.Request, sess *sess
 // claimsFromToken verifies the ID token in a token response and returns its
 // claims. A response without one is not an error for every grant, so callers
 // that can live without it check the returned raw token instead.
-func (s *Server) claimsFromToken(r *http.Request, token *oauth2.Token) (*session.UserClaims, string, error) {
+func (s *Tester) claimsFromToken(r *http.Request, token *oauth2.Token) (*session.UserClaims, string, error) {
 	rawIDToken, ok := token.Extra("id_token").(string)
 	if !ok {
 		return nil, "", fmt.Errorf("no id_token in token response")
@@ -297,7 +297,7 @@ func (s *Server) claimsFromToken(r *http.Request, token *oauth2.Token) (*session
 
 // handleLogout ends the app's session and, when the provider supports it, the
 // provider's session too.
-func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+func (s *Tester) handleLogout(w http.ResponseWriter, r *http.Request) {
 	var idToken string
 	if sess := s.existingSession(r); sess != nil {
 		idToken = sess.SignOut()
@@ -326,15 +326,6 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	logoutURL.RawQuery = q.Encode()
 
 	http.Redirect(w, r, logoutURL.String(), http.StatusFound)
-}
-
-func containsScope(scopes []string, want string) bool {
-	for _, s := range scopes {
-		if s == want {
-			return true
-		}
-	}
-	return false
 }
 
 func withoutScope(scopes []string, drop string) []string {

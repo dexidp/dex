@@ -38,12 +38,6 @@
 {{else}}
 
 <div class="card">
-    <nav class="tabs">
-        {{range .Sections}}
-        <a href="/admin?section={{.ID}}" class="tab{{if .Current}} tab--current{{end}}">{{.Label}}</a>
-        {{end}}
-    </nav>
-
     {{if eq .Section "clients"}}
     {{if .Clients}}
     <table class="table">
@@ -70,13 +64,13 @@
     <p class="hint">ListClients returns nothing. Clients from a static config are not stored, and so are not listed.</p>
     {{end}}
 
-    {{if not .Mode}}
+    {{if not .Form}}
     <div class="form-actions">
         <a href="/admin?section=clients&amp;mode=create" class="button button-primary">Create a client</a>
     </div>
     {{end}}
 
-    {{if eq .Mode "create"}}
+    {{if eq .Form "create"}}
     <div class="subhead">CreateClient</div>
     <form action="/admin/client/create" method="post" class="form">
         <input type="hidden" name="section" value="clients">
@@ -325,14 +319,14 @@
     <p class="hint">ListPasswords returns nothing. Users from staticPasswords are not stored, and so are not listed.</p>
     {{end}}
 
-    {{if not .Mode}}
+    {{if not .Form}}
     <div class="form-actions">
         <a href="/admin?section=passwords&amp;mode=create" class="button button-primary">Create a password</a>
         <a href="/admin?section=passwords&amp;mode=verify" class="button">Verify a password</a>
     </div>
     {{end}}
 
-    {{if eq .Mode "create"}}
+    {{if eq .Form "create"}}
     <div class="subhead">CreatePassword</div>
     <form action="/admin/password/create" method="post" class="form">
         <input type="hidden" name="section" value="passwords">
@@ -395,7 +389,7 @@
     </form>
     {{end}}
 
-    {{if eq .Mode "verify"}}
+    {{if eq .Form "verify"}}
     <div class="subhead">VerifyPassword</div>
     <form action="/admin/password/verify" method="post" class="form">
         <input type="hidden" name="section" value="passwords">
@@ -444,14 +438,14 @@
     <p class="hint">ListConnectors returns nothing. Connectors from the config file are not stored, and so are not listed.</p>
     {{end}}
 
-    {{if not .Mode}}
+    {{if not .Form}}
     <div class="form-actions">
         <a href="/admin?section=connectors&amp;mode=create" class="button button-primary">Create a connector</a>
         <a href="/admin?section=connectors&amp;mode=terminate" class="button">Terminate a connector's sessions</a>
     </div>
     {{end}}
 
-    {{if eq .Mode "terminate"}}
+    {{if eq .Form "terminate"}}
     <div class="subhead">TerminateSessionsByConnector</div>
     <form action="/admin/session/terminate-connector" method="post" class="form">
         <input type="hidden" name="section" value="connectors">
@@ -470,7 +464,7 @@
     </form>
     {{end}}
 
-    {{if eq .Mode "create"}}
+    {{if eq .Form "create"}}
     <div class="subhead">CreateConnector</div>
     <form action="/admin/connector/create" method="post" class="form">
         <input type="hidden" name="section" value="connectors">
@@ -570,7 +564,7 @@
 
     {{if eq .Section "sessions"}}
     <p class="hint">
-        Pick a user from the Users tab, or name one here. Sessions are keyed by the
+        Pick a user from the Users section, or name one here. Sessions are keyed by the
         ID the connector gave the user; refresh tokens by the sub claim, which the
         app derives from that ID and the connector. Listing sessions needs dex
         started with <code>DEX_API_SESSIONS_IDENTITIES_CRUD=true</code>.

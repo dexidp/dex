@@ -1,4 +1,4 @@
-package server
+package admin
 
 import (
 	"net/http"
@@ -28,7 +28,7 @@ func TestDetailRedirectStaysLocal(t *testing.T) {
 		{"javascript:alert(1)", "/admin?notice=done"},
 	}
 
-	s := &Server{}
+	s := &Console{}
 	for _, tc := range tests {
 		r := httptest.NewRequest(http.MethodPost, "/admin/consent/revoke",
 			strings.NewReader(url.Values{"back": {tc.back}}.Encode()))

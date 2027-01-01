@@ -1,4 +1,4 @@
-package server
+package flows
 
 import (
 	"bytes"
@@ -14,7 +14,7 @@ import (
 )
 
 // handleDeviceStart initiates the Device Code Flow by requesting a device code from the IdP.
-func (s *Server) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
+func (s *Tester) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 	var reqBody struct {
 		Scopes       []string `json:"scopes"`
 		CrossClients []string `json:"cross_clients"`
@@ -80,25 +80,24 @@ func (s *Server) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleDeviceStatus renders the device flow pending page with verification URL and user code.
-func (s *Server) handleDeviceStatus(w http.ResponseWriter, r *http.Request) {
+func (s *Tester) handleDeviceStatus(w http.ResponseWriter, r *http.Request) {
 	device := s.sessionState(r).Device
 	if device == nil {
 		http.Error(w, "No device flow in progress", http.StatusBadRequest)
 		return
 	}
 
-	s.renderer.RenderDevicePage(w, DevicePageData{
-		AdminEnabled:    s.admin != nil,
+	s.web.Render(w, "device", DevicePageData{
+		Page:            page(navFlows, "Device code"),
 		DeviceCode:      device.DeviceCode,
 		UserCode:        device.UserCode,
 		VerificationURI: device.VerificationURI,
 		PollInterval:    device.PollInterval,
-		LogoURI:         dexLogoDataURI,
 	})
 }
 
 // handleDevicePoll polls the token endpoint on behalf of the device.
-func (s *Server) handleDevicePoll(w http.ResponseWriter, r *http.Request) {
+func (s *Tester) handleDevicePoll(w http.ResponseWriter, r *http.Request) {
 	sess := s.existingSession(r)
 	device := s.sessionState(r).Device
 	if device == nil {
@@ -191,7 +190,7 @@ func (s *Server) handleDevicePoll(w http.ResponseWriter, r *http.Request) {
 
 // handleDeviceComplete displays the token obtained via the Device Code Flow and
 // signs this browser in with it, the same as any other completed flow.
-func (s *Server) handleDeviceComplete(w http.ResponseWriter, r *http.Request) {
+func (s *Tester) handleDeviceComplete(w http.ResponseWriter, r *http.Request) {
 	sess := s.existingSession(r)
 	device := s.sessionState(r).Device
 	if device == nil || device.Token == nil {

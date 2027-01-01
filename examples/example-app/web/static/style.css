@@ -36,14 +36,54 @@ body {
     width: 140px;
 }
 
+/* The mode toggle: two segments, the current one filled. */
+.modes {
+    display: flex;
+    margin: 16px auto 0;
+    max-width: 320px;
+}
+
+.mode {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    flex: 1;
+    font-size: 14px;
+    font-weight: 600;
+    padding: 8px 14px;
+    text-align: center;
+    text-decoration: none;
+}
+
+.mode:first-child {
+    border-radius: 8px 0 0 8px;
+}
+
+.mode:last-child {
+    border-left: 0;
+    border-radius: 0 8px 8px 0;
+}
+
+.mode:hover {
+    color: var(--fg);
+}
+
+.mode[aria-current="page"] {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+}
+
 .nav {
     display: flex;
-    gap: 20px;
+    flex-wrap: wrap;
+    gap: 8px 20px;
     justify-content: center;
-    margin: 16px 0 24px;
+    margin: 12px 0 24px;
 }
 
 .nav a {
+    border-bottom: 2px solid transparent;
     color: var(--muted);
     font-size: 14px;
     text-decoration: none;
@@ -51,7 +91,12 @@ body {
 
 .nav a:hover {
     color: var(--accent);
-    text-decoration: underline;
+}
+
+.nav a[aria-current="page"] {
+    border-bottom-color: var(--accent);
+    color: var(--fg);
+    font-weight: 600;
 }
 
 .card {
@@ -504,33 +549,6 @@ pre.code {
     margin: 4px 0;
     padding: 10px;
     white-space: pre-wrap;
-}
-
-/* Section tabs on the API page. */
-.tabs {
-    border-bottom: 1px solid var(--border);
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    margin-bottom: 16px;
-}
-
-.tab {
-    border-bottom: 2px solid transparent;
-    color: var(--muted);
-    font-size: 14px;
-    font-weight: 600;
-    padding: 6px 10px;
-    text-decoration: none;
-}
-
-.tab:hover {
-    color: var(--fg);
-}
-
-.tab--current {
-    border-bottom-color: var(--accent);
-    color: var(--fg);
 }
 
 /* Row actions sit in a column of their own so the buttons line up down the
