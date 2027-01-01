@@ -65,8 +65,10 @@ form {
     margin: 0;
 }
 
-/* Shell: sidebar and main. */
+/* Shell: sidebar and main. The shell paints the sidebar's column, because the
+   sidebar itself is only as tall as the window. */
 .shell {
+    background: linear-gradient(to right, var(--tint) 219px, var(--line) 219px 220px, transparent 220px);
     display: grid;
     grid-template-columns: 220px minmax(0, 1fr);
     min-height: 100vh;
@@ -74,8 +76,6 @@ form {
 
 .sidebar {
     align-self: start;
-    background: var(--tint);
-    border-right: 1px solid var(--line);
     display: flex;
     flex-direction: column;
     gap: 16px;
@@ -698,12 +698,13 @@ input[type="checkbox"] {
 /* The sidebar becomes a top bar. */
 @media (max-width: 860px) {
     .shell {
+        background: none;
         display: block;
     }
 
     .sidebar {
+        background: var(--tint);
         border-bottom: 1px solid var(--line);
-        border-right: 0;
         flex-direction: row;
         flex-wrap: wrap;
         gap: 10px 16px;
