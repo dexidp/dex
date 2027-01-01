@@ -78,6 +78,12 @@ func (d *Database) DeleteAuthSession(ctx context.Context, id string) error {
 
 // UpdateAuthSession changes an auth session using an updater function.
 func (d *Database) UpdateAuthSession(ctx context.Context, id string, updater func(s storage.AuthSession) (storage.AuthSession, error)) error {
+	return d.withRetry(ctx, func() error {
+		return d.updateAuthSession(ctx, id, updater)
+	})
+}
+
+func (d *Database) updateAuthSession(ctx context.Context, id string, updater func(s storage.AuthSession) (storage.AuthSession, error)) error {
 	tx, err := d.BeginTx(ctx)
 	if err != nil {
 		return convertDBError("update auth session tx: %w", err)

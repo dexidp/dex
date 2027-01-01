@@ -69,6 +69,12 @@ func (d *Database) DeleteClient(ctx context.Context, id string) error {
 
 // UpdateClient changes an oauth2 client by id using an updater function and saves it to the database.
 func (d *Database) UpdateClient(ctx context.Context, id string, updater func(old storage.Client) (storage.Client, error)) error {
+	return d.withRetry(ctx, func() error {
+		return d.updateClient(ctx, id, updater)
+	})
+}
+
+func (d *Database) updateClient(ctx context.Context, id string, updater func(old storage.Client) (storage.Client, error)) error {
 	tx, err := d.BeginTx(ctx)
 	if err != nil {
 		return convertDBError("update client tx: %w", err)

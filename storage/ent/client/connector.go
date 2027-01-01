@@ -59,6 +59,12 @@ func (d *Database) DeleteConnector(ctx context.Context, id string) error {
 
 // UpdateConnector changes a connector by id using an updater function and saves it to the database.
 func (d *Database) UpdateConnector(ctx context.Context, id string, updater func(old storage.Connector) (storage.Connector, error)) error {
+	return d.withRetry(ctx, func() error {
+		return d.updateConnector(ctx, id, updater)
+	})
+}
+
+func (d *Database) updateConnector(ctx context.Context, id string, updater func(old storage.Connector) (storage.Connector, error)) error {
 	tx, err := d.BeginTx(ctx)
 	if err != nil {
 		return convertDBError("update connector tx: %w", err)
