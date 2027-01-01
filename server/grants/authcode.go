@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/dexidp/dex/server/connectors"
@@ -69,7 +70,12 @@ func (g *authorizationCode) Authorize(ctx context.Context, req *Request, client 
 	if err != nil {
 		return nil, err
 	}
-	return issueTokens(ctx, g.logger, g.issuer, auth, authCode.ID, withRefresh)
+	resp, err := issueTokens(ctx, g.logger, g.issuer, auth, authCode.ID, withRefresh)
+	if err != nil {
+		return nil, err
+	}
+	resp.Scope = strings.Join(authCode.Scopes, " ")
+	return resp, nil
 }
 
 // ExchangeAuthCode consumes a validated authorization code and returns the

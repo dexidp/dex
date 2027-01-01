@@ -10,7 +10,6 @@ import (
 
 	"github.com/dexidp/dex/connector"
 	"github.com/dexidp/dex/server/oauth2"
-	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/server/useridentity"
 	"github.com/dexidp/dex/storage"
 )
@@ -85,7 +84,7 @@ func (h *Handler) finalizeLogin(ctx context.Context, identity connector.Identity
 
 	offlineAccessRequested := false
 	for _, scope := range authReq.Scopes {
-		if scope == tokens.ScopeOfflineAccess {
+		if scope == oauth2.ScopeOfflineAccess {
 			offlineAccessRequested = true
 			break
 		}

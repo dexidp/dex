@@ -23,7 +23,8 @@ func (d *Database) CreateClient(ctx context.Context, client storage.Client) erro
 		SetSSOSharedWith(client.SSOSharedWith).
 		SetBackchannelLogoutURI(client.BackchannelLogoutURI).
 		SetRefreshTokenLifetime(client.RefreshTokenLifetime).
-		SetInitiateLoginURI(client.InitiateLoginURI)
+		SetInitiateLoginURI(client.InitiateLoginURI).
+		SetDefaultScopes(client.DefaultScopes)
 	if client.ClientCredentialsClaims != nil {
 		create = create.SetClientCredentialsClaims(client.ClientCredentialsClaims)
 	}
@@ -97,7 +98,8 @@ func (d *Database) UpdateClient(ctx context.Context, id string, updater func(old
 		SetSSOSharedWith(newClient.SSOSharedWith).
 		SetBackchannelLogoutURI(newClient.BackchannelLogoutURI).
 		SetRefreshTokenLifetime(newClient.RefreshTokenLifetime).
-		SetInitiateLoginURI(newClient.InitiateLoginURI)
+		SetInitiateLoginURI(newClient.InitiateLoginURI).
+		SetDefaultScopes(newClient.DefaultScopes)
 	if newClient.ClientCredentialsClaims != nil {
 		update = update.SetClientCredentialsClaims(newClient.ClientCredentialsClaims)
 	} else {

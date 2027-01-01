@@ -134,6 +134,12 @@ func (_c *OAuth2ClientCreate) SetClientCredentialsClaims(v *storage.ClientCreden
 	return _c
 }
 
+// SetDefaultScopes sets the "default_scopes" field.
+func (_c *OAuth2ClientCreate) SetDefaultScopes(v []string) *OAuth2ClientCreate {
+	_c.mutation.SetDefaultScopes(v)
+	return _c
+}
+
 // SetID sets the "id" field.
 func (_c *OAuth2ClientCreate) SetID(v string) *OAuth2ClientCreate {
 	_c.mutation.SetID(v)
@@ -302,6 +308,10 @@ func (_c *OAuth2ClientCreate) createSpec() (*OAuth2Client, *sqlgraph.CreateSpec)
 	if value, ok := _c.mutation.ClientCredentialsClaims(); ok {
 		_spec.SetField(oauth2client.FieldClientCredentialsClaims, field.TypeJSON, value)
 		_node.ClientCredentialsClaims = value
+	}
+	if value, ok := _c.mutation.DefaultScopes(); ok {
+		_spec.SetField(oauth2client.FieldDefaultScopes, field.TypeJSON, value)
+		_node.DefaultScopes = value
 	}
 	return _node, _spec
 }

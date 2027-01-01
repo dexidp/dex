@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/go-jose/go-jose/v4"
 
@@ -234,6 +235,11 @@ type Client struct {
 	// grant enabled by the server.
 	GrantTypes []string `json:"grantTypes,omitempty"`
 
+	// DefaultScopes are the missing scopes Dex adds on /auth for code, implicit,
+	// hybrid, and the device flow's browser step. Token-endpoint grants (password,
+	// client_credentials, token exchange, and refresh) use their own scope rules.
+	DefaultScopes []string `json:"defaultScopes"`
+
 	// MFAChain is an ordered list of MFA authenticator IDs that a user must complete
 	// during login. Empty means no MFA required.
 	MFAChain []string `json:"mfaChain"`
@@ -294,6 +300,25 @@ func ValidateGrantTypes(grantTypes []string) error {
 	for _, grantType := range grantTypes {
 		if !oauth2.ClientGrantTypes[grantType] {
 			return fmt.Errorf("unknown grant type %q", grantType)
+		}
+	}
+	return nil
+}
+
+// ValidateDefaultScopes accepts only the standard scopes supported by /auth.
+// Clients must request cross-client audience scopes explicitly.
+func ValidateDefaultScopes(scopes []string) error {
+	for _, scope := range scopes {
+		if scope == "" || strings.ContainsFunc(scope, unicode.IsSpace) {
+			return fmt.Errorf("invalid default scope %q: expected a non-empty scope without whitespace", scope)
+		}
+		switch scope {
+		case oauth2.ScopeOpenID, oauth2.ScopeOfflineAccess, oauth2.ScopeEmail, oauth2.ScopeProfile, oauth2.ScopeGroups, oauth2.ScopeFederatedID:
+		default:
+			if strings.HasPrefix(scope, oauth2.ScopeCrossClientPrefix) {
+				return fmt.Errorf("invalid default scope %q: cross-client audience scopes must be requested explicitly", scope)
+			}
+			return fmt.Errorf("invalid default scope %q: unsupported authorization scope", scope)
 		}
 	}
 	return nil

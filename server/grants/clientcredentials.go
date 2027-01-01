@@ -28,14 +28,14 @@ func (g *clientCredentials) RequiresClientAuth() bool {
 
 var clientCredentialsScopePolicy = ScopePolicy{
 	Standard: map[string]bool{
-		tokens.ScopeOpenID:  true,
-		tokens.ScopeEmail:   true,
-		tokens.ScopeProfile: true,
-		tokens.ScopeGroups:  true,
+		oauth2.ScopeOpenID:  true,
+		oauth2.ScopeEmail:   true,
+		oauth2.ScopeProfile: true,
+		oauth2.ScopeGroups:  true,
 	},
 	Rejected: map[string]string{
-		tokens.ScopeOfflineAccess: "client_credentials grant does not support offline_access scope.",
-		tokens.ScopeFederatedID:   "client_credentials grant does not support federated:id scope.",
+		oauth2.ScopeOfflineAccess: "client_credentials grant does not support offline_access scope.",
+		oauth2.ScopeFederatedID:   "client_credentials grant does not support federated:id scope.",
 	},
 	ErrorType: oauth2.InvalidScope,
 }
@@ -59,10 +59,10 @@ func (g *clientCredentials) Authorize(ctx context.Context, req *Request, client 
 	claims := storage.Claims{UserID: client.ID}
 	for _, scope := range req.Scopes {
 		switch scope {
-		case tokens.ScopeProfile:
+		case oauth2.ScopeProfile:
 			claims.Username = client.Name
 			claims.PreferredUsername = client.Name
-		case tokens.ScopeGroups:
+		case oauth2.ScopeGroups:
 			if client.ClientCredentialsClaims != nil {
 				claims.Groups = client.ClientCredentialsClaims.Groups
 			}

@@ -283,6 +283,24 @@ func (_u *OAuth2ClientUpdate) ClearClientCredentialsClaims() *OAuth2ClientUpdate
 	return _u
 }
 
+// SetDefaultScopes sets the "default_scopes" field.
+func (_u *OAuth2ClientUpdate) SetDefaultScopes(v []string) *OAuth2ClientUpdate {
+	_u.mutation.SetDefaultScopes(v)
+	return _u
+}
+
+// AppendDefaultScopes appends value to the "default_scopes" field.
+func (_u *OAuth2ClientUpdate) AppendDefaultScopes(v []string) *OAuth2ClientUpdate {
+	_u.mutation.AppendDefaultScopes(v)
+	return _u
+}
+
+// ClearDefaultScopes clears the value of the "default_scopes" field.
+func (_u *OAuth2ClientUpdate) ClearDefaultScopes() *OAuth2ClientUpdate {
+	_u.mutation.ClearDefaultScopes()
+	return _u
+}
+
 // Mutation returns the OAuth2ClientMutation object of the builder.
 func (_u *OAuth2ClientUpdate) Mutation() *OAuth2ClientMutation {
 	return _u.mutation
@@ -436,6 +454,17 @@ func (_u *OAuth2ClientUpdate) sqlSave(ctx context.Context) (_node int, err error
 	}
 	if _u.mutation.ClientCredentialsClaimsCleared() {
 		_spec.ClearField(oauth2client.FieldClientCredentialsClaims, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.DefaultScopes(); ok {
+		_spec.SetField(oauth2client.FieldDefaultScopes, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedDefaultScopes(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, oauth2client.FieldDefaultScopes, value)
+		})
+	}
+	if _u.mutation.DefaultScopesCleared() {
+		_spec.ClearField(oauth2client.FieldDefaultScopes, field.TypeJSON)
 	}
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
@@ -711,6 +740,24 @@ func (_u *OAuth2ClientUpdateOne) ClearClientCredentialsClaims() *OAuth2ClientUpd
 	return _u
 }
 
+// SetDefaultScopes sets the "default_scopes" field.
+func (_u *OAuth2ClientUpdateOne) SetDefaultScopes(v []string) *OAuth2ClientUpdateOne {
+	_u.mutation.SetDefaultScopes(v)
+	return _u
+}
+
+// AppendDefaultScopes appends value to the "default_scopes" field.
+func (_u *OAuth2ClientUpdateOne) AppendDefaultScopes(v []string) *OAuth2ClientUpdateOne {
+	_u.mutation.AppendDefaultScopes(v)
+	return _u
+}
+
+// ClearDefaultScopes clears the value of the "default_scopes" field.
+func (_u *OAuth2ClientUpdateOne) ClearDefaultScopes() *OAuth2ClientUpdateOne {
+	_u.mutation.ClearDefaultScopes()
+	return _u
+}
+
 // Mutation returns the OAuth2ClientMutation object of the builder.
 func (_u *OAuth2ClientUpdateOne) Mutation() *OAuth2ClientMutation {
 	return _u.mutation
@@ -894,6 +941,17 @@ func (_u *OAuth2ClientUpdateOne) sqlSave(ctx context.Context) (_node *OAuth2Clie
 	}
 	if _u.mutation.ClientCredentialsClaimsCleared() {
 		_spec.ClearField(oauth2client.FieldClientCredentialsClaims, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.DefaultScopes(); ok {
+		_spec.SetField(oauth2client.FieldDefaultScopes, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedDefaultScopes(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, oauth2client.FieldDefaultScopes, value)
+		})
+	}
+	if _u.mutation.DefaultScopesCleared() {
+		_spec.ClearField(oauth2client.FieldDefaultScopes, field.TypeJSON)
 	}
 	_node = &OAuth2Client{config: _u.config}
 	_spec.Assign = _node.assignValues

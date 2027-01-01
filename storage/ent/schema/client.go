@@ -67,6 +67,8 @@ func (OAuth2Client) Fields() []ent.Field {
 			Optional(),
 		field.JSON("client_credentials_claims", &storage.ClientCredentialsClaims{}).
 			Optional(),
+		field.JSON("default_scopes", []string{}).
+			Optional(),
 	}
 }
 

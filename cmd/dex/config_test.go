@@ -138,6 +138,46 @@ func TestStaticClientGrantTypes(t *testing.T) {
 	}
 }
 
+func TestStaticClientDefaultScopes(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		value   string
+		want    []string
+		wantErr string
+	}{
+		{
+			name:  "supported scopes",
+			value: "[openid, offline_access, email, profile, groups, federated:id]",
+			want:  []string{"openid", "offline_access", "email", "profile", "groups", "federated:id"},
+		},
+		{name: "unknown scope", value: "[unrecognized]", wantErr: "unsupported authorization scope"},
+		{name: "empty scope", value: `['']`, wantErr: "expected a non-empty scope without whitespace"},
+		{name: "whitespace", value: `["open\u00a0id"]`, wantErr: "expected a non-empty scope without whitespace"},
+		{
+			name:    "cross-client audience",
+			value:   "[audience:server:client_id:peer]",
+			wantErr: "cross-client audience scopes must be requested explicitly",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configuration := Config{
+				Issuer:  "http://127.0.0.1:5556/dex",
+				Storage: Storage{Type: "sqlite3", Config: &sql.SQLite3{File: "examples/dex.db"}},
+				Web:     Web{HTTP: "127.0.0.1:5556"},
+			}
+			require.NoError(t, yaml.Unmarshal([]byte("staticClients:\n- id: application\n  defaultScopes: "+tc.value+"\n"), &configuration))
+			err := configuration.Validate()
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, `staticClients: client "application": invalid default scope`)
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, configuration.StaticClients[0].DefaultScopes)
+		})
+	}
+}
+
 func TestStaticClientInitiateLoginURI(t *testing.T) {
 	for _, testCase := range []struct {
 		name    string

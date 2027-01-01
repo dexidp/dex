@@ -151,6 +151,9 @@ func (c Config) Validate() error {
 		if err := client.ValidateURIs(); err != nil {
 			return fmt.Errorf("staticClients: client %q: %w", client.ID, err)
 		}
+		if err := storage.ValidateDefaultScopes(client.DefaultScopes); err != nil {
+			return fmt.Errorf("staticClients: client %q: %w", client.ID, err)
+		}
 		if client.IDJAGPolicy != nil && !c.OAuth2.TokenExchange.idJAGEnabled() {
 			return fmt.Errorf("staticClients: client %q has idJAGPolicies but %s is not listed in oauth2.tokenExchange.tokenTypes", client.ID, oauth2.TokenTypeIDJAG)
 		}

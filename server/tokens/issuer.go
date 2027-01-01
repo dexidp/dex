@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/dexidp/dex/server/oauth2"
 	"github.com/dexidp/dex/server/signer"
 	"github.com/dexidp/dex/storage"
 )
@@ -162,15 +163,15 @@ func (i *Issuer) signToken(ctx context.Context, auth Authorization, accessToken,
 	clientID := auth.Client.ID
 	for _, scope := range auth.Scopes {
 		switch {
-		case scope == ScopeEmail:
+		case scope == oauth2.ScopeEmail:
 			tok.Email = auth.Claims.Email
 			tok.EmailVerified = &auth.Claims.EmailVerified
-		case scope == ScopeGroups:
+		case scope == oauth2.ScopeGroups:
 			tok.Groups = auth.Claims.Groups
-		case scope == ScopeProfile:
+		case scope == oauth2.ScopeProfile:
 			tok.Name = auth.Claims.Username
 			tok.PreferredUsername = auth.Claims.PreferredUsername
-		case scope == ScopeFederatedID:
+		case scope == oauth2.ScopeFederatedID:
 			tok.FederatedIDClaims = &FederatedIDClaims{
 				ConnectorID: auth.ConnectorID,
 				UserID:      auth.Claims.UserID,

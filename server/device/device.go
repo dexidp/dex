@@ -411,6 +411,7 @@ func (h *Handler) completeDeviceAuthorization(w http.ResponseWriter, r *http.Req
 		h.Logger.ErrorContext(ctx, "could not issue tokens for device flow", "client_id", deviceReq.ClientID, "err", err)
 		return "", &deviceFlowError{status: http.StatusInternalServerError, message: "Failed to exchange auth code."}
 	}
+	resp.Scope = strings.Join(authCode.Scopes, " ")
 
 	old, err := h.Storage.GetDeviceToken(ctx, deviceReq.DeviceCode)
 	if err != nil || h.Now().After(old.Expiry) {

@@ -5,33 +5,22 @@ import (
 	"strings"
 
 	"github.com/dexidp/dex/connector"
-)
-
-// OIDC scope values. They all live here so scope handling stays in one place.
-const (
-	ScopeOpenID        = "openid"
-	ScopeOfflineAccess = "offline_access" // Request a refresh token.
-	ScopeGroups        = "groups"
-	ScopeEmail         = "email"
-	ScopeProfile       = "profile"
-	ScopeFederatedID   = "federated:id"
-
-	scopeCrossClientPrefix = "audience:server:client_id:"
+	"github.com/dexidp/dex/server/oauth2"
 )
 
 // HasOpenID reports whether the openid scope was requested, i.e. whether an
 // ID token should be issued.
 func HasOpenID(scopes []string) bool {
-	return slices.Contains(scopes, ScopeOpenID)
+	return slices.Contains(scopes, oauth2.ScopeOpenID)
 }
 
 // ParseCrossClientScope extracts the peer client ID from a cross-client audience
 // scope, reporting whether the scope was one.
 func ParseCrossClientScope(scope string) (string, bool) {
-	if !strings.HasPrefix(scope, scopeCrossClientPrefix) {
+	if !strings.HasPrefix(scope, oauth2.ScopeCrossClientPrefix) {
 		return "", false
 	}
-	return scope[len(scopeCrossClientPrefix):], true
+	return scope[len(oauth2.ScopeCrossClientPrefix):], true
 }
 
 // ConnectorScopes returns what Dex asks a connector for when a client
@@ -48,9 +37,9 @@ func ConnectorScopes(clientScopes []string, sessionsEnabled bool) connector.Scop
 	s := connector.Scopes{Groups: sessionsEnabled}
 	for _, scope := range clientScopes {
 		switch scope {
-		case ScopeOfflineAccess:
+		case oauth2.ScopeOfflineAccess:
 			s.OfflineAccess = true
-		case ScopeGroups:
+		case oauth2.ScopeGroups:
 			s.Groups = true
 		}
 	}

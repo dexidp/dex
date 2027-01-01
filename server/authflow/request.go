@@ -290,6 +290,15 @@ func (h *Handler) parseAuthorizationRequest(r *http.Request) (*storage.AuthReque
 		return nil, "", newredirectedAuthErr(oauth2.InvalidRequest, "PKCE is required. The code_challenge parameter must be provided.")
 	}
 
+	if len(client.DefaultScopes) > 0 {
+		seen := make(map[string]struct{})
+		scopes = slices.DeleteFunc(append(scopes, client.DefaultScopes...), func(scope string) bool {
+			_, duplicate := seen[scope]
+			seen[scope] = struct{}{}
+			return duplicate
+		})
+	}
+
 	var (
 		unrecognized  []string
 		invalidScopes []string
@@ -297,9 +306,9 @@ func (h *Handler) parseAuthorizationRequest(r *http.Request) (*storage.AuthReque
 	hasOpenIDScope := false
 	for _, scope := range scopes {
 		switch scope {
-		case tokens.ScopeOpenID:
+		case oauth2.ScopeOpenID:
 			hasOpenIDScope = true
-		case tokens.ScopeOfflineAccess, tokens.ScopeEmail, tokens.ScopeProfile, tokens.ScopeGroups, tokens.ScopeFederatedID:
+		case oauth2.ScopeOfflineAccess, oauth2.ScopeEmail, oauth2.ScopeProfile, oauth2.ScopeGroups, oauth2.ScopeFederatedID:
 		default:
 			peerID, ok := tokens.ParseCrossClientScope(scope)
 			if !ok {
@@ -356,7 +365,7 @@ func (h *Handler) parseAuthorizationRequest(r *http.Request) (*storage.AuthReque
 		return nil, "", newredirectedAuthErr(oauth2.UnauthorizedClient, "Grant type is not allowed for this client.")
 	}
 	if !client.AllowsGrantType(oauth2.GrantTypeRefreshToken) {
-		scopes = slices.DeleteFunc(scopes, func(scope string) bool { return scope == tokens.ScopeOfflineAccess })
+		scopes = slices.DeleteFunc(scopes, func(scope string) bool { return scope == oauth2.ScopeOfflineAccess })
 	}
 
 	if rt.token && !rt.code && !rt.idToken {

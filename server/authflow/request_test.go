@@ -20,6 +20,7 @@ import (
 	"github.com/dexidp/dex/server/signer"
 	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
+	"github.com/dexidp/dex/storage/memory"
 )
 
 func TestParseAuthorizationRequest(t *testing.T) {
@@ -436,6 +437,100 @@ func TestParseAuthorizationRequest(t *testing.T) {
 					t.Fatalf("%s: unsupported error type", tc.name)
 				}
 			}
+		})
+	}
+}
+
+func TestParseAuthorizationRequestDefaultScopes(t *testing.T) {
+	const (
+		redirectURI = "https://example.com/callback"
+		trusted     = "audience:server:client_id:trusted"
+		untrusted   = "audience:server:client_id:untrusted"
+	)
+	for _, tc := range []struct {
+		name     string
+		scope    string
+		defaults []string
+		want     []string
+		wantErr  string
+		device   bool
+	}{
+		{
+			name:     "requested scopes first, then unique defaults",
+			scope:    "email openid email",
+			defaults: []string{"openid", "groups", "email", "profile", "groups"},
+			want:     []string{"email", "openid", "groups", "profile"},
+		},
+		{
+			name:     "openid supplied by default",
+			scope:    "email",
+			defaults: []string{"openid", "groups"},
+			want:     []string{"email", "openid", "groups"},
+		},
+		{
+			name:     "device browser authorization",
+			scope:    "email",
+			defaults: []string{"openid", "groups"},
+			want:     []string{"email", "openid", "groups"},
+			device:   true,
+		},
+		{
+			name:     "explicitly requested trusted cross-client audience",
+			scope:    "openid " + trusted,
+			defaults: []string{"groups"},
+			want:     []string{"openid", trusted, "groups"},
+		},
+		{
+			name:     "explicitly requested untrusted cross-client audience",
+			scope:    "openid " + untrusted,
+			defaults: []string{"groups"},
+			wantErr:  "Client can't request scope(s)",
+		},
+		{
+			name:  "no defaults keeps requested scopes",
+			scope: "email openid email",
+			want:  []string{"email", "openid", "email"},
+		},
+		{
+			name:    "no defaults still requires openid",
+			scope:   "email",
+			wantErr: "Missing required scope(s)",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, storage.ValidateDefaultScopes(tc.defaults))
+			logger := newLogger(t)
+			handler := Handler{
+				IssuerURL:              oauth2.IssuerURL{URL: url.URL{Path: "/dex"}},
+				Logger:                 logger,
+				SupportedResponseTypes: map[string]bool{"code": true},
+				Storage: storage.WithStaticClients(memory.New(logger), []storage.Client{
+					{ID: "app", Public: true, RedirectURIs: []string{redirectURI, oauth2.DeviceCallbackURI}, DefaultScopes: tc.defaults},
+					{ID: "trusted", TrustedPeers: []string{"app"}},
+					{ID: "untrusted"},
+				}),
+			}
+
+			query := url.Values{
+				"client_id":     {"app"},
+				"redirect_uri":  {redirectURI},
+				"response_type": {"code"},
+				"scope":         {tc.scope},
+			}
+			if tc.device {
+				query.Set("redirect_uri", handler.IssuerURL.AbsPath(oauth2.DeviceCallbackURI))
+			}
+			req := httptest.NewRequest(http.MethodGet, handler.IssuerURL.AbsPath("/auth")+"?"+query.Encode(), nil)
+			authReq, _, err := handler.parseAuthorizationRequest(req)
+			if tc.wantErr != "" {
+				var authErr *redirectedAuthErr
+				require.ErrorAs(t, err, &authErr)
+				require.Equal(t, oauth2.InvalidScope, authErr.Type)
+				require.Contains(t, authErr.Description, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, authReq.Scopes)
 		})
 	}
 }

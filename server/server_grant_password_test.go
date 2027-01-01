@@ -114,11 +114,9 @@ func TestHandlePassword(t *testing.T) {
 				rr := makeReq("test", "test")
 				require.Equal(t, 200, rr.Code)
 
-				var ref struct {
-					Token string `json:"refresh_token"`
-				}
-				err := json.Unmarshal(rr.Body.Bytes(), &ref)
-				require.NoError(t, err)
+				var response map[string]json.RawMessage
+				require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &response))
+				require.NotContains(t, response, "scope")
 
 				newSess, err := s.storage.GetOfflineSessions(ctx, "0-385-28089-0", "test")
 				if tc.offlineSessionCreated {

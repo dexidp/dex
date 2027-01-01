@@ -568,6 +568,11 @@ var migrations = []migration{
 		),
 		flavor: &flavorMySQL,
 	},
+	{
+		stmts: []string{
+			`alter table client add column default_scopes bytea;`,
+		},
+	},
 }
 
 // mysqlConnectorSpelling compares with the collation of connector.id, so connectors
