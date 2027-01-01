@@ -4,13 +4,13 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{{if .Title}}{{.Title}} · {{end}}Example App</title>
+    <title>{{if .Title}}{{.Title}} - {{end}}Example App</title>
     <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-    <div class="container">
-        <header>
-            <a href="/" class="logo-link"><img class="logo" src="/static/dex-glyph-color.svg" alt="Dex"></a>
+    <div class="shell">
+        <header class="sidebar">
+            <a href="/" class="brand"><img src="/static/dex-glyph-color.svg" alt="" width="32" height="32">Example app</a>
             <nav class="modes" aria-label="Mode">
                 <a href="/" class="mode"{{if eq .Mode "flows"}} aria-current="page"{{end}}>Flow tester</a>
                 <a href="/admin" class="mode"{{if eq .Mode "admin"}} aria-current="page"{{end}}>Admin API</a>
@@ -20,7 +20,9 @@
                 {{end}}
             </nav>
         </header>
-        {{template "content" .}}
+        <main class="container">
+            {{template "content" .}}
+        </main>
     </div>
     <script src="/static/app.js"></script>
 </body>

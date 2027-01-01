@@ -1,71 +1,62 @@
 {{define "content"}}
-<p class="hint client-line">{{if .Public}}public client{{else}}confidential client{{end}}, client ID <span class="mono">{{.ClientID}}</span></p>
+<div class="head">
+    <h1>Flow tester</h1>
+    <p class="hint">{{if .Public}}public client{{else}}confidential client{{end}}, client ID <span class="mono">{{.ClientID}}</span></p>
+</div>
 {{if .User}}
-<div class="card" id="signed-in-card">
-    <div class="card-title">Signed in</div>
-    <div class="kv">
-        {{if .User.Name}}<div class="k">Name</div><div class="v">{{.User.Name}}</div>{{end}}
-        {{if .User.Email}}<div class="k">Email</div><div class="v">{{.User.Email}}</div>{{end}}
-        <div class="k">Subject</div><div class="v mono">{{.User.Subject}}</div>
-        {{if .User.SessionID}}<div class="k">Session (sid)</div><div class="v mono">{{.User.SessionID}}</div>{{end}}
-        {{with .Token}}
-        {{if .AccessToken}}<div class="k">Access token</div><div class="v mono">{{.AccessToken}}</div>{{end}}
-        {{if .Expiry}}<div class="k">Expires</div><div class="v">{{.Expiry}}{{if .Expired}} — expired, refreshing on next load{{end}}</div>{{end}}
-        <div class="k">Refresh token</div><div class="v">{{if .RefreshToken}}held{{else}}none — request offline_access to get one{{end}}</div>
+<section class="strip" id="signed-in-card">
+    <div class="strip-body">
+        <h2>Signed in</h2>
+        <div class="facts">
+            {{if .User.Name}}<div><div class="k">Name</div><div class="v">{{.User.Name}}</div></div>{{end}}
+            {{if .User.Email}}<div><div class="k">Email</div><div class="v">{{.User.Email}}</div></div>{{end}}
+            <div><div class="k">Subject</div><div class="v mono">{{.User.Subject}}</div></div>
+            {{if .User.SessionID}}<div><div class="k">Session (sid)</div><div class="v mono">{{.User.SessionID}}</div></div>{{end}}
+            {{with .Token}}
+            {{if .AccessToken}}<div><div class="k">Access token</div><div class="v mono">{{.AccessToken}}</div></div>{{end}}
+            {{if .Expiry}}<div><div class="k">Expires</div><div class="v">{{.Expiry}}{{if .Expired}} (expired, refreshing on next load){{end}}</div></div>{{end}}
+            <div><div class="k">Refresh token</div><div class="v">{{if .RefreshToken}}held{{else}}none, request offline_access to get one{{end}}</div></div>
+            {{end}}
+        </div>
+        {{if not .ProviderSessions}}
+        <p class="hint">The provider has no sessions, so this app's sign-in lasts until its tokens can no longer be refreshed.</p>
+        {{else if .SessionCheck}}
+        <p class="hint">Loading this page confirms the session with dex using prompt=none, so signing out of dex elsewhere ends this session too.</p>
         {{end}}
     </div>
-    <div class="form-actions">
+    <div class="row">
         <a href="/tools" class="button">Inspect tokens</a>
         <form action="/logout" method="post">
-            <button type="submit" class="button button-secondary">Log out</button>
+            <button type="submit" class="button">Log out</button>
         </form>
     </div>
-    {{if not .ProviderSessions}}
-    <p class="hint">The provider has no sessions, so this app's sign-in lasts until its tokens can no longer be refreshed.</p>
-    {{else if .SessionCheck}}
-    <p class="hint">Loading this page confirms the session with dex using prompt=none, so signing out of dex elsewhere ends this session too.</p>
-    {{end}}
-</div>
+</section>
 {{end}}
 {{/* Rendered whichever way round, so a back-channel logout can swap the two
      without the page having to build markup the template already owns. */}}
-<div class="card" id="signed-out-card"{{if .User}} hidden{{end}}>
-    <div class="card-title">Not signed in</div>
-    <p class="hint">
-        The example client for <b>dex</b>. Pick a flow to run it and see what comes back.
-        Configuration for each one is in the
-        <a href="https://github.com/dexidp/dex/blob/master/examples/example-app/README.md" target="_blank" rel="noopener">README</a>.
-    </p>
-</div>
+<section class="strip" id="signed-out-card"{{if .User}} hidden{{end}}>
+    <div class="strip-body">
+        <h2>Not signed in</h2>
+        <p class="hint">
+            The example client for <b>dex</b>. Pick a flow to run it and see what comes back.
+            Configuration for each one is in the
+            <a href="https://github.com/dexidp/dex/blob/master/examples/example-app/README.md" target="_blank" rel="noopener">README</a>.
+        </p>
+    </div>
+</section>
 
-<div class="card">
-    <div class="card-title">Flows through the browser</div>
-    <ul class="flows">
-        <li class="flow">
-            <div class="flow-text">
-                <div class="flow-name">Authorization code{{if .PKCE}} with PKCE{{end}}</div>
-                <div class="flow-desc">The one web applications use. Redirects to dex and comes back with a code, or with tokens in the URL fragment for other response types.</div>
-            </div>
-            <form action="/login" method="post" id="login-form">
-                <button type="submit" class="button button-primary">Run</button>
-            </form>
-        </li>
-        {{if .DeviceSupported}}
-        <li class="flow">
-            <div class="flow-text">
-                <div class="flow-name">Device code</div>
-                <div class="flow-desc">For input-constrained devices: shows a code to type in elsewhere while this page polls.</div>
-            </div>
-            <button type="button" id="device-grant-btn" class="button button-primary">Run</button>
-        </li>
-        {{end}}
-    </ul>
+<div class="split split--main">
+    {{/* Everything the request is made of sits inside the form: app.js adds
+         scope boxes and audience chips that carry no form attribute. */}}
+    <form action="/login" method="post" id="login-form" class="pane">
+        <div class="section-head">
+            <h2>Authorization code{{if .PKCE}} with PKCE{{end}} request</h2>
+            <button type="submit" class="button button-primary">Run</button>
+        </div>
+        <p class="hint">The one web applications use. Redirects to dex and comes back with a code, or with tokens in the URL fragment for other response types. The device flow takes the scopes and cross-client audiences from here and nothing else.</p>
 
-    <details class="advanced">
-        <summary>Authorization request options</summary>
-        <p class="hint">These apply to the authorization code flow. The device flow takes the scopes and cross-client audiences from this panel and nothing else.</p>
-        <div class="form-row form-row--wide">
-            <label>Scopes</label>
+        <div class="form-row">
+            <span class="label">Scopes</span>
             <div class="form-control">
                 <div class="scopes-list" id="scopes-list">
                     {{range .ScopesSupported}}
@@ -76,103 +67,118 @@
                     {{end}}
                 </div>
                 {{if eq (len .ScopesSupported) 0}}
-                <small class="hint">The provider advertises no scopes — add them by hand.</small>
+                <small class="hint">The provider advertises no scopes, add them by hand.</small>
                 {{end}}
-                <div class="inline-input">
-                    <input type="text" id="custom_scope_input" placeholder="custom-scope">
-                    <button type="button" id="add-custom-scope" class="button button-small">Add</button>
+                <div class="inline-input short">
+                    <input type="text" id="custom_scope_input" placeholder="custom-scope" aria-label="Custom scope">
+                    <button type="button" id="add-custom-scope" class="button">Add</button>
                 </div>
                 <small class="hint">openid is always requested. offline_access is what gets you a refresh token.</small>
                 <label class="checkbox"><input type="checkbox" id="no_scope" name="no_scope" value="1" form="login-form"> send no scope parameter (dex applies the client's default scopes)</label>
                 <small class="hint">dex adds a client's default scopes to every request. Without a scope parameter they are all that is requested, so they have to include openid.</small>
             </div>
         </div>
-        <div class="form-row">
-            <label for="cross_client_input">Cross-client audience</label>
-            <div class="form-control">
-                <div id="cross-client-list"></div>
-                <div class="inline-input">
-                    <input type="text" id="cross_client_input" placeholder="other-client-id">
-                    <button type="button" id="add-cross-client" class="button button-small">Add</button>
-                </div>
-                <small class="hint">Sent as audience:server:client_id:&lt;id&gt;, which asks dex for a token another client will accept.</small>
-            </div>
-        </div>
-        <div class="form-row">
-            <label for="connector_id">Connector</label>
-            <div class="form-control">
-                <input type="text" id="connector_id" name="connector_id" placeholder="connector id" form="login-form">
-                <small class="hint">Skips dex's connector selection screen.</small>
-            </div>
-        </div>
-        <div class="form-row">
-            <label for="response_type">response_type</label>
-            <div class="form-control">
-                <select id="response_type" name="response_type" form="login-form">
-                    {{range .ResponseTypes}}<option value="{{.}}">{{.}}</option>{{end}}
-                </select>
-                <small class="hint">dex enables values other than code with oauth2.responseTypes in its config.</small>
-            </div>
-        </div>
-        <div class="form-row">
-            <label for="pkce">PKCE</label>
-            <div class="form-control">
-                <select id="pkce" name="pkce" form="login-form"{{if .Public}} disabled{{end}}>
-                    {{range .PKCEChoices}}<option value="{{.}}"{{if eq . $.DefaultPKCE}} selected{{end}}>{{.}}</option>{{end}}
-                </select>
-                <small class="hint">Used when the response type includes code.{{if .Public}} A public client always sends S256.{{end}}</small>
-            </div>
-        </div>
-        <div class="form-row">
-            <label for="prompt">prompt</label>
-            <div class="form-control">
-                <select id="prompt" name="prompt" form="login-form">
-                    <option value="">(not sent)</option>
-                    {{range .PromptValues}}<option value="{{.}}">{{.}}</option>{{end}}
-                </select>
-            </div>
-        </div>
-        <div class="form-row">
-            <label for="max_age">max_age</label>
-            <div class="form-control">
-                <input type="number" min="0" id="max_age" name="max_age" placeholder="seconds" form="login-form">
-                <small class="hint">How old the sign-in at dex may be. Empty is not sent.</small>
-            </div>
-        </div>
-        <div class="form-row">
-            <label for="login_hint">login_hint</label>
-            <div class="form-control">
-                <input type="text" id="login_hint" name="login_hint" placeholder="user@example.com" form="login-form">
-                <small class="hint">Prefills the username on dex's password form.</small>
-            </div>
-        </div>
-        <div class="form-row">
-            <label for="id_token_hint">id_token_hint</label>
-            <div class="form-control">
-                <label class="checkbox"><input type="checkbox" id="id_token_hint" name="id_token_hint" value="1" form="login-form"{{if not .HasIDToken}} disabled{{end}}> send the ID token this app holds</label>
-                {{if not .HasIDToken}}<small class="hint">Sign in first: the app holds no ID token for this browser.</small>{{end}}
-            </div>
-        </div>
-    </details>
-</div>
 
-<div class="card">
-    <div class="card-title">Flows without a browser</div>
-    <p class="hint">These call the token endpoint directly. Each one asks for its own parameters.</p>
-    <ul class="flows">
-        {{range .Grants}}
-        <li class="flow">
-            <div class="flow-text">
-                <div class="flow-name">{{.Title}}{{if .Tag}} <span class="tag">{{.Tag}}</span>{{end}}</div>
-                <div class="flow-desc">{{.Summary}}</div>
+        <div class="form-grid">
+            <div class="form-row">
+                <label for="cross_client_input">Cross-client audience</label>
+                <div class="form-control">
+                    <div id="cross-client-list" class="chips"></div>
+                    <div class="inline-input">
+                        <input type="text" id="cross_client_input" placeholder="other-client-id">
+                        <button type="button" id="add-cross-client" class="button">Add</button>
+                    </div>
+                    <small class="hint">Sent as audience:server:client_id:&lt;id&gt;, which asks dex for a token another client will accept.</small>
+                </div>
             </div>
-            <a href="/grant/{{.ID}}" class="button">Open</a>
-        </li>
+            <div class="form-row">
+                <label for="connector_id">Connector</label>
+                <div class="form-control">
+                    <input type="text" id="connector_id" name="connector_id" placeholder="connector id" form="login-form">
+                    <small class="hint">Skips dex's connector selection screen.</small>
+                </div>
+            </div>
+            <div class="form-row">
+                <label for="response_type">response_type</label>
+                <div class="form-control">
+                    <select id="response_type" name="response_type" form="login-form">
+                        {{range .ResponseTypes}}<option value="{{.}}">{{.}}</option>{{end}}
+                    </select>
+                    <small class="hint">dex enables values other than code with oauth2.responseTypes in its config.</small>
+                </div>
+            </div>
+            <div class="form-row">
+                <label for="pkce">PKCE</label>
+                <div class="form-control">
+                    <select id="pkce" name="pkce" form="login-form"{{if .Public}} disabled{{end}}>
+                        {{range .PKCEChoices}}<option value="{{.}}"{{if eq . $.DefaultPKCE}} selected{{end}}>{{.}}</option>{{end}}
+                    </select>
+                    <small class="hint">Used when the response type includes code.{{if .Public}} A public client always sends S256.{{end}}</small>
+                </div>
+            </div>
+            <div class="form-row">
+                <label for="prompt">prompt</label>
+                <div class="form-control">
+                    <select id="prompt" name="prompt" form="login-form">
+                        <option value="">(not sent)</option>
+                        {{range .PromptValues}}<option value="{{.}}">{{.}}</option>{{end}}
+                    </select>
+                </div>
+            </div>
+            <div class="form-row">
+                <label for="max_age">max_age</label>
+                <div class="form-control">
+                    <input type="number" min="0" id="max_age" name="max_age" placeholder="seconds" form="login-form">
+                    <small class="hint">How old the sign-in at dex may be. Empty is not sent.</small>
+                </div>
+            </div>
+            <div class="form-row">
+                <label for="login_hint">login_hint</label>
+                <div class="form-control">
+                    <input type="text" id="login_hint" name="login_hint" placeholder="user@example.com" form="login-form">
+                    <small class="hint">Prefills the username on dex's password form.</small>
+                </div>
+            </div>
+            <div class="form-row">
+                <span class="label">id_token_hint</span>
+                <div class="form-control">
+                    <label class="checkbox"><input type="checkbox" id="id_token_hint" name="id_token_hint" value="1" form="login-form"{{if not .HasIDToken}} disabled{{end}}> send the ID token this app holds</label>
+                    {{if not .HasIDToken}}<small class="hint">Sign in first: the app holds no ID token for this browser.</small>{{end}}
+                </div>
+            </div>
+        </div>
+    </form>
+
+    <div class="pane">
+        {{if .DeviceSupported}}
+        <section>
+            <div class="section-head">
+                <h2>Device code</h2>
+                <button type="button" id="device-grant-btn" class="button button-primary">Run</button>
+            </div>
+            <p class="hint">For input-constrained devices: shows a code to type in elsewhere while this page polls.</p>
+        </section>
         {{end}}
-    </ul>
-    {{range .Hidden}}<p class="hint">{{.}}</p>{{end}}
-    {{if not .Grants}}
-    <p class="hint">The provider advertises none of these grants. oauth2.grantTypes in dex's config decides.</p>
-    {{end}}
+
+        <section>
+            <h2>Flows without a browser</h2>
+            <p class="hint">These call the token endpoint directly. Each one asks for its own parameters.</p>
+            <ul class="list">
+                {{range .Grants}}
+                <li>
+                    <div>
+                        <h3>{{.Title}}{{if .Tag}} <span class="tag">{{.Tag}}</span>{{end}}</h3>
+                        <p class="hint">{{.Summary}}</p>
+                    </div>
+                    <a href="/grant/{{.ID}}" class="button button-small">Open</a>
+                </li>
+                {{end}}
+            </ul>
+            {{range .Hidden}}<p class="hint">{{.}}</p>{{end}}
+            {{if not .Grants}}
+            <p class="hint">The provider advertises none of these grants. oauth2.grantTypes in dex's config decides.</p>
+            {{end}}
+        </section>
+    </div>
 </div>
 {{end}}

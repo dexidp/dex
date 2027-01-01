@@ -1,29 +1,27 @@
 {{define "content"}}
-<div class="card">
-    <div class="card-title">Tools</div>
-    <p class="hint">
-        Two of these answer questions that sound alike and are not:
-        introspection asks dex whether it still honours a token, verification checks
-        the signature and lifetime for yourself. A revoked token passes verification
-        and fails introspection.
-    </p>
-    <ul class="flows">
-        {{range .Tools}}
-        <li class="flow">
-            <div class="flow-text">
-                <div class="flow-name">{{.Title}}</div>
-                <div class="flow-desc">{{.Summary}}</div>
-            </div>
-            <a href="/tools/{{.ID}}" class="button">Open</a>
-        </li>
-        {{end}}
-        <li class="flow">
-            <div class="flow-text">
-                <div class="flow-name">Refresh</div>
-                <div class="flow-desc">Redeem a refresh token for a new set.</div>
-            </div>
-            <a href="/grant/refresh" class="button">Open</a>
-        </li>
-    </ul>
-</div>
+<div class="head"><h1>Tools</h1></div>
+<p class="hint">
+    Two of these answer questions that sound alike and are not:
+    introspection asks dex whether it still honours a token, verification checks
+    the signature and lifetime for yourself. A revoked token passes verification
+    and fails introspection.
+</p>
+<ul class="list list--grid">
+    {{range .Tools}}
+    <li>
+        <div>
+            <h2>{{.Title}}</h2>
+            <p class="hint">{{.Summary}}</p>
+        </div>
+        <a href="/tools/{{.ID}}" class="button">Open</a>
+    </li>
+    {{end}}
+    <li>
+        <div>
+            <h2>Refresh</h2>
+            <p class="hint">Redeem a refresh token for a new set.</p>
+        </div>
+        <a href="/grant/refresh" class="button">Open</a>
+    </li>
+</ul>
 {{end}}

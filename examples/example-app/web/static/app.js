@@ -35,6 +35,7 @@
 
         const remove = document.createElement("button");
         remove.type = "button";
+        remove.setAttribute("aria-label", "Remove");
         remove.textContent = "×";
         remove.onclick = () => crossClientList.removeChild(chip);
 
@@ -254,7 +255,7 @@ document.querySelectorAll(".fill-token").forEach(function (btn) {
     });
 });
 
-// List fields — redirect URIs, trusted peers, allowed connectors — are lists in
+// List fields (redirect URIs, trusted peers, allowed connectors) are lists in
 // the API, so the form collects them as one value each rather than as lines of
 // text somebody has to split.
 document.querySelectorAll(".chip-add").forEach(function (btn) {
@@ -281,6 +282,7 @@ document.querySelectorAll(".chip-add").forEach(function (btn) {
         var remove = document.createElement("button");
         remove.type = "button";
         remove.className = "chip-remove";
+        remove.setAttribute("aria-label", "Remove");
         remove.textContent = "×";
         remove.addEventListener("click", function () { chip.remove(); });
 
@@ -315,7 +317,7 @@ document.querySelectorAll(".chip-remove").forEach(function (btn) {
 
     // Only where the notice has something to say. A stream is a connection held
     // open for as long as the page lives, and a browser allows six of them per
-    // host, so opening one from every page — the admin screens included — is how
+    // host, so opening one from every page, the admin screens included, is how
     // you starve the rest of the site of connections.
     if (!document.getElementById("signed-in-card")) return;
 
@@ -335,21 +337,20 @@ document.querySelectorAll(".chip-remove").forEach(function (btn) {
             return;
         }
 
-        const container = document.querySelector(".container");
-        if (!container || document.getElementById("backchannel-banner")) return;
+        const signedOut = document.getElementById("signed-out-card");
+        if (!signedOut || document.getElementById("backchannel-banner")) return;
 
         // The session is over, so the page must stop showing one. Leaving the
         // signed-in card up next to a notice saying you are signed out is the
         // page contradicting itself.
         document.getElementById("signed-in-card")?.remove();
-        document.getElementById("signed-out-card")?.removeAttribute("hidden");
+        signedOut.removeAttribute("hidden");
 
-        const card = document.createElement("div");
-        card.className = "card";
+        const card = document.createElement("section");
+        card.className = "strip banner";
         card.id = "backchannel-banner";
 
-        const title = document.createElement("div");
-        title.className = "card-title";
+        const title = document.createElement("h2");
         title.textContent = "Signed out by back-channel logout";
 
         const hint = document.createElement("p");
@@ -358,19 +359,18 @@ document.querySelectorAll(".chip-remove").forEach(function (btn) {
         hint.textContent =
             "dex pushed a logout token to this app at " + at +
             ". Nothing was loaded here to find that out" +
-            (notice.sid ? " — session " + notice.sid : "") + ".";
-
-        const actions = document.createElement("div");
-        actions.className = "form-actions";
+            (notice.sid ? ", session " + notice.sid : "") + ".";
 
         const dismiss = document.createElement("button");
         dismiss.type = "button";
-        dismiss.className = "button button-secondary";
+        dismiss.className = "button";
         dismiss.textContent = "Dismiss";
         dismiss.addEventListener("click", function () { card.remove(); });
 
-        actions.append(dismiss);
-        card.append(title, hint, actions);
-        container.insertBefore(card, container.querySelector(".card"));
+        const body = document.createElement("div");
+        body.className = "strip-body";
+        body.append(title, hint);
+        card.append(body, dismiss);
+        signedOut.before(card);
     });
 })();

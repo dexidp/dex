@@ -1,12 +1,12 @@
 {{define "content"}}
-<div class="card">
-    <div class="card-title">{{.Title}}</div>
-    {{if .Verdict}}<p class="verdict">{{.Verdict}}</p>{{end}}
-    <pre class="json">{{.Body}}</pre>
+<div class="head">
+    <h1>{{.Title}}</h1>
     <div class="row">
         {{if .LastGrant}}<a href="/tokens" class="button">Back to the {{.LastGrant}} tokens</a>{{end}}
         <a href="/tools" class="button">Tools</a>
-        <a href="/" class="button button-secondary">Home</a>
+        <a href="/" class="button">Home</a>
     </div>
 </div>
+{{if .Verdict}}<p class="verdict">{{.Verdict}}</p>{{end}}
+<pre class="json json--full">{{.Body}}</pre>
 {{end}}

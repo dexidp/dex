@@ -1,160 +1,309 @@
 :root {
-    --fg: #1a1a1a;
-    --muted: #6b7280;
-    --border: #e1e4e8;
-    --accent: #2f6fb0;
-    --bad: #b3261e;
-    --surface: #fff;
-    --page: #f4f5f7;
+    --ink: #17242f;
+    --muted: #5b6b78;
+    --page: #fff;
+    --tint: #f2f6f9;
+    --line: #d9e1e7;
+    --blue: #1f6fa8;
+    --red: #c42f3f;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 * {
     box-sizing: border-box;
 }
 
+/* Author display rules would otherwise beat the attribute. */
+[hidden] {
+    display: none !important;
+}
+
 body {
-    background-color: var(--page);
-    color: var(--fg);
-    font-family: -apple-system, system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    line-height: 1.5;
+    background: var(--page);
+    color: var(--ink);
+    font: 14px/1.5 -apple-system, system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     margin: 0;
-    padding: 32px 16px 64px;
 }
 
-.container {
-    margin: 0 auto;
-    max-width: 640px;
+a {
+    color: var(--blue);
 }
 
-.logo-link {
-    display: block;
-    text-align: center;
+:focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: 2px;
 }
 
-.logo {
-    height: auto;
-    width: 140px;
+h1,
+h2,
+h3 {
+    line-height: 1.3;
+    margin: 0;
+    overflow-wrap: anywhere;
 }
 
-/* The mode toggle: two segments, the current one filled. */
-.modes {
+h1 {
+    font-size: 22px;
+    font-weight: 600;
+}
+
+h2 {
+    font-size: 15px;
+    font-weight: 600;
+}
+
+h3 {
+    font-size: 14px;
+    font-weight: 600;
+}
+
+p {
+    margin: 0;
+}
+
+form {
+    margin: 0;
+}
+
+/* Shell: sidebar and main. */
+.shell {
+    display: grid;
+    grid-template-columns: 220px minmax(0, 1fr);
+    min-height: 100vh;
+}
+
+.sidebar {
+    align-self: start;
+    background: var(--tint);
+    border-right: 1px solid var(--line);
     display: flex;
-    margin: 16px auto 0;
-    max-width: 320px;
+    flex-direction: column;
+    gap: 16px;
+    height: 100vh;
+    overflow-y: auto;
+    padding: 20px 12px;
+    position: sticky;
+    top: 0;
+}
+
+.brand {
+    align-items: center;
+    color: var(--ink);
+    display: flex;
+    font-size: 15px;
+    font-weight: 600;
+    gap: 10px;
+    padding: 0 8px;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.modes {
+    background: var(--page);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    display: flex;
+    padding: 2px;
 }
 
 .mode {
-    background: var(--surface);
-    border: 1px solid var(--border);
+    border-radius: 4px;
     color: var(--muted);
     flex: 1;
-    font-size: 14px;
-    font-weight: 600;
-    padding: 8px 14px;
+    font-size: 13px;
+    padding: 5px 6px;
     text-align: center;
     text-decoration: none;
-}
-
-.mode:first-child {
-    border-radius: 8px 0 0 8px;
-}
-
-.mode:last-child {
-    border-left: 0;
-    border-radius: 0 8px 8px 0;
-}
-
-.mode:hover {
-    color: var(--fg);
+    white-space: nowrap;
 }
 
 .mode[aria-current="page"] {
-    background: var(--accent);
-    border-color: var(--accent);
+    background: var(--blue);
     color: #fff;
 }
 
 .nav {
     display: flex;
-    flex-wrap: wrap;
-    gap: 8px 20px;
-    justify-content: center;
-    margin: 12px 0 24px;
+    flex-direction: column;
+    gap: 2px;
 }
 
 .nav a {
-    border-bottom: 2px solid transparent;
+    border-radius: 4px;
     color: var(--muted);
-    font-size: 14px;
+    padding: 5px 8px;
     text-decoration: none;
+    white-space: nowrap;
 }
 
 .nav a:hover {
-    color: var(--accent);
+    color: var(--ink);
 }
 
 .nav a[aria-current="page"] {
-    border-bottom-color: var(--accent);
-    color: var(--fg);
+    background: #e0eaf2;
+    color: var(--ink);
     font-weight: 600;
 }
 
-.card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    margin-bottom: 16px;
-    padding: 20px;
+.container {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    max-width: 1504px;
+    min-width: 0;
+    padding: 28px 32px 64px;
 }
 
-.card-title {
-    font-size: 15px;
-    font-weight: 600;
-    margin-bottom: 12px;
+/* Page head: the h1 and what can be done from here. */
+.head {
+    align-items: flex-start;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    justify-content: space-between;
+}
+
+.section-head {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    justify-content: space-between;
+}
+
+.section-head--start {
+    justify-content: flex-start;
+}
+
+.narrow,
+.form:not(.form-grid) {
+    max-width: 760px;
+}
+
+.narrow,
+.pane,
+.pane section,
+.container > section:not(.strip) {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+}
+
+/* Two columns, one when narrow. */
+.split {
+    display: grid;
+    gap: 40px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.split--main {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+}
+
+.split--one {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.split > .pane {
+    gap: 28px;
+}
+
+.split > form.pane {
+    gap: 14px;
+}
+
+/* The sign-in state, running across. */
+.strip {
+    align-items: flex-start;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 24px;
+    justify-content: space-between;
+    padding-bottom: 16px;
+}
+
+.strip-body {
+    display: flex;
+    flex: 1 1 400px;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+.banner {
+    background: var(--tint);
+    border: 1px solid var(--blue);
+    border-radius: 6px;
+    padding: 12px 16px;
+}
+
+.facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 28px;
+}
+
+.facts > div {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.facts .k {
+    color: var(--muted);
+    font-size: 12px;
 }
 
 .hint {
     color: var(--muted);
     font-size: 13px;
-    margin: 6px 0;
 }
 
-.client-line {
-    margin: -12px 0 12px;
-    text-align: center;
-}
-
-.verdict {
-    background: #f4f5f7;
-    border-left: 3px solid var(--accent);
+.verdict,
+.note {
+    background: var(--tint);
+    border-left: 3px solid var(--blue);
     font-size: 13px;
-    margin: 12px 0;
+    overflow-wrap: anywhere;
     padding: 8px 12px;
 }
 
 .verdict-bad {
-    border-left-color: var(--bad);
-    color: var(--bad);
+    border-left-color: var(--red);
+    color: var(--red);
 }
 
-/* Label/value pairs. */
+.note {
+    border-left-color: #c58a1b;
+}
+
+/* Label and value pairs. */
 .kv {
     display: grid;
     font-size: 13px;
     gap: 6px 16px;
-    grid-template-columns: 140px minmax(0, 1fr);
+    grid-template-columns: minmax(0, 180px) minmax(0, 1fr);
+}
+
+.kv:empty {
+    display: none;
 }
 
 .kv .k {
     color: var(--muted);
-}
-
-.kv .v {
     overflow-wrap: anywhere;
 }
 
-.mono {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+.kv .v {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.mono,
+code {
+    font-family: var(--mono);
     font-size: 12.5px;
 }
 
@@ -163,149 +312,199 @@ body {
 }
 
 .user-code code {
-    font-size: 20px;
+    font-size: 24px;
     letter-spacing: 0.08em;
 }
 
-pre.token,
-pre.json {
-    background: #f7f8fa;
-    border: 1px solid var(--border);
+.tag {
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 400;
+    padding: 1px 5px;
+    white-space: nowrap;
+}
+
+pre {
+    background: var(--tint);
+    border: 1px solid var(--line);
     border-radius: 6px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-family: var(--mono);
     font-size: 12px;
-    margin: 8px 0;
-    max-height: 320px;
+    margin: 0;
+    max-height: 440px;
     overflow: auto;
     overflow-wrap: anywhere;
-    padding: 10px;
+    padding: 10px 12px;
     white-space: pre-wrap;
 }
 
-.row {
+.json--full {
+    max-height: none;
+}
+
+.row,
+.form-actions {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
-    margin-top: 12px;
-}
-
-.stack {
-    margin-top: 12px;
 }
 
 .button {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    color: var(--fg);
+    background: var(--page);
+    border: 1px solid #c3ced7;
+    border-radius: 5px;
+    color: var(--ink);
     cursor: pointer;
     display: inline-block;
     font: inherit;
-    font-size: 14px;
-    font-weight: 600;
-    padding: 8px 14px;
+    font-weight: 500;
+    line-height: 20px;
+    padding: 6px 14px;
     text-decoration: none;
+    white-space: nowrap;
 }
 
 .button:hover {
-    border-color: #b0b5bd;
+    border-color: var(--muted);
+}
+
+.button:disabled {
+    cursor: default;
+    opacity: 0.6;
 }
 
 .button-primary {
-    background: var(--accent);
-    border-color: var(--accent);
+    background: var(--blue);
+    border-color: var(--blue);
     color: #fff;
+    font-weight: 600;
 }
 
 .button-primary:hover {
-    filter: brightness(0.94);
+    background: #195c8c;
+    border-color: #195c8c;
 }
 
-.button-secondary {
-    color: var(--muted);
+.button-danger {
+    color: var(--red);
 }
 
 .button-small {
     font-size: 13px;
-    padding: 6px 10px;
+    padding: 2px 10px;
 }
 
-.field {
+/* Forms: label above control. */
+.form,
+.form-row,
+.form-control {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    margin-bottom: 12px;
+    min-width: 0;
 }
 
-.field > label {
-    font-size: 14px;
+.form {
+    gap: 16px;
+}
+
+.form-grid {
+    display: grid;
+    gap: 16px 24px;
+    grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+}
+
+.form-grid > input[type="hidden"] {
+    display: none;
+}
+
+.form-row {
+    gap: 4px;
+}
+
+.form-row > label,
+.label {
+    font-size: 13px;
     font-weight: 600;
+}
+
+.form-control {
+    gap: 6px;
+}
+
+.form-row--wide,
+.form-grid > .form-actions {
+    grid-column: 1 / -1;
+}
+
+.short {
+    max-width: 420px;
+}
+
+.inline-form {
+    align-items: flex-end;
+    flex-direction: row;
+    flex-wrap: wrap;
+    max-width: none !important;
+}
+
+.inline-form .form-row {
+    flex: 0 1 280px;
 }
 
 textarea,
 select,
-input[type="text"],
-input[type="email"],
-input[type="password"],
-input[type="number"] {
-    border: 1px solid var(--border);
-    border-radius: 6px;
+input:not([type="checkbox"]):not([type="hidden"]) {
+    background: var(--page);
+    border: 1px solid #c3ced7;
+    border-radius: 5px;
+    color: inherit;
     font: inherit;
-    font-size: 14px;
-    padding: 8px 10px;
+    min-width: 0;
+    padding: 6px 10px;
     width: 100%;
 }
 
+select,
+input:not([type="checkbox"]):not([type="hidden"]) {
+    height: 34px;
+}
+
 textarea {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-family: var(--mono);
     font-size: 12px;
     resize: vertical;
 }
 
-.checkbox {
+input[type="checkbox"] {
+    accent-color: var(--blue);
+    flex: none;
+    margin: 0;
+}
+
+.checkbox,
+.scope-item {
     align-items: center;
     display: flex;
-    font-size: 14px;
-    font-weight: 400;
-    gap: 8px;
+    gap: 6px;
 }
 
-.checkbox input {
-    width: auto;
-}
-
-.advanced {
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    margin-top: 12px;
-    padding: 12px;
-}
-
-.advanced summary {
-    cursor: pointer;
-    font-size: 14px;
-    font-weight: 600;
-}
-
-.advanced .field {
-    margin-top: 12px;
+.scope-item {
+    font-size: 13px;
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 
 .scopes-list {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px 14px;
+    gap: 6px 18px;
 }
 
-.scope-item {
-    align-items: center;
-    display: flex;
-    font-size: 13px;
-    gap: 6px;
-}
-
-.scope-item input {
-    width: auto;
+.scopes-list--grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr));
 }
 
 .inline-input {
@@ -313,169 +512,37 @@ textarea {
     gap: 8px;
 }
 
+.chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.chips:not(:has(*)) {
+    display: none;
+}
+
 .chip {
     align-items: center;
-    background: #f4f5f7;
-    border: 1px solid var(--border);
-    border-radius: 6px;
+    background: var(--tint);
+    border: 1px solid var(--line);
+    border-radius: 4px;
     display: inline-flex;
     font-size: 13px;
     gap: 6px;
-    margin: 4px 4px 0 0;
-    padding: 3px 8px;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    padding: 2px 8px;
 }
 
 .chip button {
     background: none;
     border: 0;
+    color: var(--muted);
     cursor: pointer;
-    font-size: 14px;
+    font-size: 15px;
     line-height: 1;
-    padding: 0;
-}
-
-.table {
-    border-collapse: collapse;
-    font-size: 13px;
-    margin-bottom: 12px;
-    width: 100%;
-}
-
-.table th {
-    border-bottom: 1px solid var(--border);
-    color: var(--muted);
-    font-weight: 600;
-    padding: 6px 8px 6px 0;
-    text-align: left;
-}
-
-.table td {
-    border-bottom: 1px solid var(--border);
-    padding: 8px 8px 8px 0;
-    vertical-align: top;
-}
-
-/* The last row's rule and the following section's rule would otherwise sit one
-   pixel apart and read as a double line. */
-.table tr:last-child td {
-    border-bottom: 0;
-}
-
-.row-actions {
-    display: flex;
-    gap: 6px;
-}
-
-.row-actions form {
-    margin: 0;
-}
-
-.mfa-device {
-    white-space: nowrap;
-}
-
-.tag {
-    background: #f4f5f7;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    font-size: 11px;
-    padding: 1px 5px;
-}
-
-@media (max-width: 480px) {
-    .kv {
-        grid-template-columns: minmax(0, 1fr);
-    }
-}
-
-/* Flow lists. The front page offers flows, not their parameters: six grants'
-   worth of inputs on one screen is a wall with no way to tell which fields
-   belong together, and most of them are irrelevant to what you came to do. */
-.flows {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-}
-
-.flow {
-    align-items: center;
-    border-top: 1px solid var(--border);
-    display: flex;
-    gap: 16px;
-    justify-content: space-between;
-    padding: 12px 0;
-}
-
-.flow:first-child {
-    border-top: 0;
-    padding-top: 4px;
-}
-
-.flow-text {
-    min-width: 0;
-}
-
-.flow-name {
-    font-size: 14px;
-    font-weight: 600;
-}
-
-.flow-desc {
-    color: var(--muted);
-    font-size: 13px;
-}
-
-.flow form {
-    margin: 0;
-}
-
-/* Forms. One label column, so every field on a page lines up whatever its
-   control is. */
-.form {
-    margin-top: 16px;
-}
-
-.form-row {
-    display: grid;
-    gap: 4px 16px;
-    grid-template-columns: 150px minmax(0, 1fr);
-    margin-bottom: 14px;
-}
-
-.form-row > label {
-    font-size: 13px;
-    font-weight: 600;
-    padding-top: 8px;
-}
-
-/* Tokens and lists get the full width; identifiers do not need it. */
-.form-row--wide {
-    grid-template-columns: minmax(0, 1fr);
-}
-
-.form-row--wide > label {
-    padding-top: 0;
-}
-
-.form-control {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    max-width: 420px;
-}
-
-.form-row--wide .form-control {
-    max-width: none;
-}
-
-.form-control .hint {
-    margin: 0;
-}
-
-.form-actions {
-    display: flex;
-    gap: 8px;
-    margin-top: 16px;
+    padding: 0 2px;
 }
 
 .req {
@@ -483,45 +550,119 @@ textarea {
     font-weight: 400;
 }
 
-.subhead {
-    border-top: 1px solid var(--border);
-    font-size: 14px;
-    font-weight: 600;
-    margin-top: 16px;
-    padding-top: 16px;
+/* Things to open: grants and tools. */
+.list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
 }
 
-.note {
-    background: #fff8e6;
-    border-left: 3px solid #d9a441;
+.list li {
+    align-items: center;
+    border-top: 1px solid var(--line);
+    display: flex;
+    gap: 16px;
+    justify-content: space-between;
+    padding: 10px 0;
+}
+
+.list--grid {
+    display: grid;
+    gap: 0 40px;
+    grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr));
+}
+
+/* Tables scroll inside their own wrapper, never the page. */
+.table-wrap {
+    overflow-x: auto;
+}
+
+.table {
+    border-collapse: separate;
+    border-spacing: 0;
     font-size: 13px;
-    margin: 12px 0;
-    padding: 8px 12px;
+    width: 100%;
 }
 
-@media (max-width: 560px) {
-    .form-row {
-        grid-template-columns: minmax(0, 1fr);
-    }
-
-    .form-row > label {
-        padding-top: 0;
-    }
-
-    .flow {
-        align-items: flex-start;
-        flex-direction: column;
-        gap: 8px;
-    }
+.table th,
+.table td {
+    border-bottom: 1px solid var(--line);
+    padding: 8px 16px 8px 0;
+    text-align: left;
+    vertical-align: baseline;
 }
 
-/* Syntax colours. Enough contrast to separate the parts, not so much that the
-   block becomes a Christmas tree. */
-.json-key {
-    color: #2f6fb0;
+.table th {
+    color: var(--muted);
+    font-weight: 600;
+    white-space: nowrap;
 }
 
-.json-string {
+.table td {
+    overflow-wrap: break-word;
+}
+
+.table .hint {
+    font-size: 12px;
+}
+
+.table td.mono:first-child:not(.meta-name) {
+    white-space: nowrap;
+}
+
+.table .date {
+    white-space: nowrap;
+}
+
+.table .agent {
+    min-width: 160px;
+    overflow-wrap: anywhere;
+}
+
+.meta-name {
+    color: var(--muted);
+    white-space: nowrap;
+    width: 1%;
+}
+
+/* The action column stays in view when a narrow table scrolls. */
+.table .actions-col {
+    background: var(--page);
+    padding-right: 0;
+    position: sticky;
+    right: 0;
+    text-align: right;
+    width: 1%;
+}
+
+.row-actions {
+    display: flex;
+    gap: 6px;
+    justify-content: flex-end;
+}
+
+.mfa-device,
+.mfa-reset {
+    border-top: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-top: 12px;
+}
+
+.mfa-reset form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.json-key,
+.jwt-payload {
+    color: var(--blue);
+}
+
+.json-string,
+.jwt-signature {
     color: #227a4b;
 }
 
@@ -535,154 +676,66 @@ textarea {
 }
 
 .jwt-header {
-    color: #b3261e;
+    color: var(--red);
 }
 
-.jwt-payload {
-    color: #2f6fb0;
+/* Dates break after the day so the session table still fits. */
+@media (max-width: 1360px) {
+    .table .date {
+        min-width: 7.5em;
+        white-space: normal;
+        width: 7.5em;
+    }
 }
 
-.jwt-signature {
-    color: #227a4b;
-}
-
-pre.code {
-    background: #f7f8fa;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 12px;
-    margin: 4px 0;
-    padding: 10px;
-    white-space: pre-wrap;
-}
-
-/* Row actions sit in a column of their own so the buttons line up down the
-   table instead of wherever the text before them happens to end. */
-.table .actions-col {
-    text-align: right;
-    white-space: nowrap;
-    width: 1%;
-}
-
-.table .row-actions {
-    display: flex;
-    gap: 6px;
-    justify-content: flex-end;
-}
-
-.table .button-small {
-    line-height: 1.2;
-}
-
-/* The flow list starts far enough below the heading to read as a list under it
-   rather than a first row of it. */
-.card-title + .flows,
-.card-title + .hint + .flows {
-    margin-top: 16px;
-}
-
-.card .table {
-    display: block;
-    overflow-x: auto;
-}
-
-/* An object's header: what it is on the left, the way back on the right. */
-.detail-head {
-    align-items: flex-start;
-    display: flex;
-    gap: 16px;
-    justify-content: space-between;
-}
-
-.detail-head .card-title {
-    margin-bottom: 2px;
-    overflow-wrap: anywhere;
-}
-
-.detail-head .hint {
-    margin: 0;
-}
-
-.table a {
-    color: var(--fg);
-}
-
-.table a:hover {
-    color: var(--accent);
-}
-
-/* A label column sized for "Redirect URIs" cannot hold
-   "device_authorization_endpoint" — the metadata page names its own fields, so
-   it gets a column wide enough for them and labels that wrap rather than run
-   into their values. */
-.kv .k {
-    overflow-wrap: anywhere;
-}
-
-.kv--metadata {
-    grid-template-columns: minmax(0, 280px) minmax(0, 1fr);
-}
-
-@media (max-width: 620px) {
-    .kv--metadata {
+@media (max-width: 1100px) {
+    .split,
+    .split--main {
         grid-template-columns: minmax(0, 1fr);
     }
 }
 
-/* Grant types are URNs; side by side they wrap to one per line, so they get a
-   grid with cells wide enough to hold one. */
-.scopes-list--grid {
-    display: grid;
-    gap: 6px 16px;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+/* The sidebar becomes a top bar. */
+@media (max-width: 860px) {
+    .shell {
+        display: block;
+    }
+
+    .sidebar {
+        border-bottom: 1px solid var(--line);
+        border-right: 0;
+        flex-direction: row;
+        flex-wrap: wrap;
+        gap: 10px 16px;
+        height: auto;
+        justify-content: space-between;
+        padding: 12px 16px;
+        position: static;
+    }
+
+    .nav {
+        flex-basis: 100%;
+        flex-direction: row;
+        flex-wrap: wrap;
+    }
+
+    .container {
+        padding: 20px 16px 48px;
+    }
 }
 
-.chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-}
+@media (max-width: 560px) {
+    .kv {
+        gap: 2px;
+        grid-template-columns: minmax(0, 1fr);
+    }
 
-.chips:empty {
-    display: none;
-}
+    .kv .v {
+        margin-bottom: 8px;
+    }
 
-.chip-remove {
-    background: none;
-    border: 0;
-    cursor: pointer;
-    font-size: 14px;
-    line-height: 1;
-    padding: 0;
+    .meta-name {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
 }
-
-/* One authenticator per block, so its keys and its actions read as belonging
-   to it rather than to the section. */
-.mfa-device {
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    margin-bottom: 12px;
-    padding: 12px;
-}
-
-.mfa-device .subhead {
-    border-top: 0;
-    margin-top: 0;
-    padding-top: 0;
-}
-
-.mfa-reset {
-    border-top: 1px solid var(--border);
-    margin-top: 16px;
-    padding-top: 16px;
-}
-
-/* Metadata names are long and fixed; values are lists. A column for the name
-   and pills for the values beats a two-column grid that has to fit both. */
-.meta-name {
-    color: var(--muted);
-    white-space: nowrap;
-    width: 1%;
-}
-

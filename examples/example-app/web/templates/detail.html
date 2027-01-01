@@ -1,24 +1,39 @@
 {{define "content"}}
-<div class="card">
-    <div class="detail-head">
-        <div>
-            <div class="card-title">{{.Title}}</div>
-            <div class="hint">{{.Kind}}</div>
-        </div>
-        <a href="{{.BackURL}}" class="button button-secondary">Back</a>
+<div class="head">
+    <div>
+        <h1>{{.Title}}</h1>
+        <p class="hint">{{.Kind}}</p>
     </div>
-    {{if .Notice}}<p class="verdict">{{.Notice}}</p>{{end}}
-    {{if .Error}}<p class="verdict verdict-bad">{{.Error}}</p>{{end}}
+    <div class="row">
+        <a href="{{.BackURL}}" class="button">Back</a>
+        {{with .Client}}<a href="/admin?section=clients&amp;mode=edit&amp;edit={{.ID}}" class="button button-primary">Edit</a>{{end}}
+    </div>
 </div>
+{{if .Notice}}<p class="verdict">{{.Notice}}</p>{{end}}
+{{if .Error}}<p class="verdict verdict-bad">{{.Error}}</p>{{end}}
 
 {{with .Client}}
-<div class="card">
-    <div class="card-title">Client</div>
+<div class="split">
+<div class="pane">
+<section>
+    <h2>Client</h2>
     <div class="kv">
         <div class="k">ID</div><div class="v mono">{{.ID}}</div>
         <div class="k">Name</div><div class="v">{{if .Name}}{{.Name}}{{else}}<span class="hint">not set</span>{{end}}</div>
-        <div class="k">Type</div><div class="v">{{if .Public}}public — no secret{{else}}confidential{{end}}</div>
+        <div class="k">Type</div><div class="v">{{if .Public}}public, no secret{{else}}confidential{{end}}</div>
         {{if .Secret}}<div class="k">Secret</div><div class="v mono">{{.Secret}}</div>{{end}}
+    </div>
+    <p class="note">
+        The API's UpdateClient does not carry a secret or the public flag, so
+        neither can be changed here: dex expects a client that needs a new secret
+        to be deleted and created again.
+    </p>
+</section>
+</div>
+<div class="pane">
+<section>
+    <h2>Settings</h2>
+    <div class="kv">
         <div class="k">Logo URL</div><div class="v mono">{{if .LogoURL}}{{.LogoURL}}{{else}}<span class="hint">not set</span>{{end}}</div>
         <div class="k">Redirect URIs</div>
         <div class="v mono">{{range .RedirectURIs}}{{.}}<br>{{else}}<span class="hint">none</span>{{end}}</div>
@@ -31,30 +46,26 @@
         <div class="k">SSO shared with</div>
         <div class="v mono">{{range .SSOSharedWith}}{{.}}<br>{{else}}<span class="hint">the sessions default</span>{{end}}</div>
         <div class="k">Post-logout redirect URIs</div>
-        <div class="v mono">{{range .PostLogoutRedirectURIs}}{{.}}<br>{{else}}<span class="hint">none — logout cannot redirect back</span>{{end}}</div>
+        <div class="v mono">{{range .PostLogoutRedirectURIs}}{{.}}<br>{{else}}<span class="hint">none, logout cannot redirect back</span>{{end}}</div>
         <div class="k">Back-channel logout URI</div>
-        <div class="v mono">{{if .BackchannelLogoutURI}}{{.BackchannelLogoutURI}}{{else}}<span class="hint">not set — this client is not notified when a session ends</span>{{end}}</div>
+        <div class="v mono">{{if .BackchannelLogoutURI}}{{.BackchannelLogoutURI}}{{else}}<span class="hint">not set, this client is not notified when a session ends</span>{{end}}</div>
         <div class="k">Grant types</div>
         <div class="v mono">{{range .GrantTypes}}{{.}}<br>{{else}}<span class="hint">unrestricted</span>{{end}}</div>
         <div class="k">Initiate login URI</div>
         <div class="v mono">{{if .InitiateLoginURI}}{{.InitiateLoginURI}}{{else}}<span class="hint">not set</span>{{end}}</div>
         <div class="k">Refresh token lifetime</div>
-        <div class="v mono">{{if eq .RefreshTokenLifetime "session"}}session — refreshing stops when the browser session ends{{else}}standalone — refresh tokens outlive the browser session{{end}}</div>
+        <div class="v mono">{{if eq .RefreshTokenLifetime "session"}}session: refreshing stops when the browser session ends{{else}}standalone: refresh tokens outlive the browser session{{end}}</div>
     </div>
-    <div class="form-actions">
-        <a href="/admin?section=clients&amp;mode=edit&amp;edit={{.ID}}" class="button button-primary">Edit</a>
-    </div>
-    <p class="note">
-        The API's UpdateClient does not carry a secret or the public flag, so
-        neither can be changed here: dex expects a client that needs a new secret
-        to be deleted and created again.
-    </p>
+</section>
+</div>
 </div>
 {{end}}
 
 {{with .Connector}}
-<div class="card">
-    <div class="card-title">Connector</div>
+<div class="split">
+<div class="pane">
+<section>
+    <h2>Connector</h2>
     <div class="kv">
         <div class="k">ID</div><div class="v mono">{{.ID}}</div>
         <div class="k">Type</div><div class="v mono">{{.Type}}</div>
@@ -62,15 +73,15 @@
         <div class="k">Grant types</div>
         <div class="v mono">{{range .GrantTypes}}{{.}}<br>{{else}}<span class="hint">unrestricted</span>{{end}}</div>
     </div>
-</div>
-
-<div class="card">
-    <div class="card-title">Configuration</div>
+</section>
+<section>
+    <h2>Configuration</h2>
     {{if .Config}}<pre class="json">{{.Config}}</pre>{{else}}<p class="hint">No configuration stored.</p>{{end}}
+</section>
 </div>
-
-<div class="card">
-    <div class="card-title">UpdateConnector</div>
+<div class="pane">
+<section>
+    <h2>UpdateConnector</h2>
     <form action="/admin/connector/update" method="post" class="form">
         <input type="hidden" name="id" value="{{.ID}}">
         <input type="hidden" name="back" value="/admin/connector/{{.ID}}">
@@ -90,7 +101,7 @@
             </div>
         </div>
         <div class="form-row form-row--wide">
-            <label>Grant types</label>
+            <span class="label">Grant types</span>
             <div class="form-control">
                 <select name="grant_mode">
                     <option value="">Leave as they are</option>
@@ -109,15 +120,19 @@
         </div>
         <div class="form-actions">
             <button type="submit" class="button button-primary">Update</button>
-            <a href="/admin?section=connectors" class="button button-secondary">Cancel</a>
+            <a href="/admin?section=connectors" class="button">Cancel</a>
         </div>
     </form>
+</section>
+</div>
 </div>
 {{end}}
 
 {{with .Identity}}
-<div class="card">
-    <div class="card-title">Identity</div>
+<div class="split">
+<div class="pane">
+<section>
+    <h2>Identity</h2>
     <div class="kv">
         <div class="k">User ID</div><div class="v mono">{{.UserID}}</div>
         <div class="k">Connector</div><div class="v mono">{{.ConnectorID}}</div>
@@ -133,10 +148,107 @@
         their last sign-in, and dex re-records it at the next one. For the local
         connector, the entry behind it is in the Passwords section.
     </p>
-</div>
+</section>
+<section>
+    <h2>Consents</h2>
+    {{if .Consents}}
+    <div class="table-wrap">
+    <table class="table">
+        <tr><th>Client</th><th>Scopes</th><th class="actions-col"></th></tr>
+        {{range .Consents}}
+        <tr>
+            <td class="mono">{{.ClientID}}</td>
+            <td class="small">{{range .Scopes}}{{.}} {{end}}</td>
+            <td class="actions-col">
+                <div class="row-actions">
+                    <form action="/admin/consent/revoke" method="post">
+                        <input type="hidden" name="user_id" value="{{$.Identity.UserID}}">
+                        <input type="hidden" name="connector_id" value="{{$.Identity.ConnectorID}}">
+                        <input type="hidden" name="client_id" value="{{.ClientID}}">
+                        <input type="hidden" name="back" value="/admin/user/{{$.Identity.ConnectorID}}/{{$.Identity.UserID}}">
+                        <button type="submit" class="button button-small button-danger">Revoke</button>
+                    </form>
+                </div>
+            </td>
+        </tr>
+        {{end}}
+    </table>
+    </div>
+    <p class="hint">Revoking one puts the consent screen back in front of the user for that client.</p>
+    {{else}}
+    <p class="hint">Nothing approved yet, or the client skips the consent screen.</p>
+    {{end}}
+</section>
+<section>
+    <h2>Multi-factor</h2>
+    {{if .MFADevices}}
+    {{range .MFADevices}}
+    <div class="mfa-device">
+        <h3>{{.AuthenticatorID}}</h3>
+        <div class="kv">
+            <div class="k">Secret</div><div class="v">{{if .HasSecret}}enrolled{{else}}<span class="hint">none</span>{{end}}</div>
+            <div class="k">Keys</div><div class="v">{{len .Credentials}}</div>
+        </div>
 
-<div class="card">
-    <div class="card-title">Account lock</div>
+        {{if .Credentials}}
+        <div class="table-wrap">
+        <table class="table">
+            <tr><th>Key</th><th>Transport</th><th>Uses</th><th>Registered</th><th class="actions-col"></th></tr>
+            {{range .Credentials}}
+            <tr>
+                <td>
+                    {{if .DisplayName}}{{.DisplayName}}{{else}}<span class="hint">unnamed</span>{{end}}
+                    <div class="mono small hint">{{.ID}}</div>
+                </td>
+                <td class="small">{{range .Transport}}{{.}} {{else}}<span class="hint">unknown</span>{{end}}</td>
+                <td class="small">{{.SignCount}}</td>
+                <td class="small date">{{.Created}}</td>
+                <td class="actions-col">
+                    <div class="row-actions">
+                        <form action="/admin/webauthn/delete" method="post">
+                            <input type="hidden" name="user_id" value="{{$.Identity.UserID}}">
+                            <input type="hidden" name="connector_id" value="{{$.Identity.ConnectorID}}">
+                            <input type="hidden" name="credential_id" value="{{.ID}}">
+                            <input type="hidden" name="back" value="/admin/user/{{$.Identity.ConnectorID}}/{{$.Identity.UserID}}">
+                            <button type="submit" class="button button-small button-danger">Delete</button>
+                        </form>
+                    </div>
+                </td>
+            </tr>
+            {{end}}
+        </table>
+        </div>
+        {{end}}
+
+        {{if .HasSecret}}
+        <form action="/admin/mfa/secret/delete" method="post">
+            <input type="hidden" name="user_id" value="{{$.Identity.UserID}}">
+            <input type="hidden" name="connector_id" value="{{$.Identity.ConnectorID}}">
+            <input type="hidden" name="authenticator_id" value="{{.AuthenticatorID}}">
+            <input type="hidden" name="back" value="/admin/user/{{$.Identity.ConnectorID}}/{{$.Identity.UserID}}">
+            <div class="form-actions"><button type="submit" class="button button-small button-danger">Delete this secret</button></div>
+        </form>
+        {{end}}
+    </div>
+    {{end}}
+
+    <div class="mfa-reset">
+        <form action="/admin/mfa/reset" method="post">
+            <input type="hidden" name="user_id" value="{{.UserID}}">
+            <input type="hidden" name="connector_id" value="{{.ConnectorID}}">
+            <input type="hidden" name="back" value="/admin/user/{{.ConnectorID}}/{{.UserID}}">
+            <p class="hint">Clears every factor above at once; the user enrols again on their next sign-in.</p>
+            <div class="form-actions"><button type="submit" class="button button-danger">Reset all MFA</button></div>
+        </form>
+    </div>
+    {{else}}
+    <p class="hint">Nothing enrolled.</p>
+    {{end}}
+</section>
+</div>
+<div class="pane">
+<section>
+    <h2>Account lock</h2>
     <div class="kv">
         <div class="k">State</div>
         <div class="v">{{if .LockedUntil}}<span class="tag">locked</span> until {{.LockedUntil}}{{else}}not locked{{end}}</div>
@@ -158,7 +270,7 @@
                 </select>
             </div>
         </div>
-        <div class="form-actions"><button type="submit" class="button">Lock</button></div>
+        <div class="form-actions"><button type="submit" class="button button-danger">Lock</button></div>
     </form>
     {{if .LockedUntil}}
     <form action="/admin/identity/unlock" method="post">
@@ -168,104 +280,18 @@
         <div class="form-actions"><button type="submit" class="button">Unlock</button></div>
     </form>
     {{end}}
-</div>
-
-<div class="card">
-    <div class="card-title">Consents</div>
-    {{if .Consents}}
-    <table class="table">
-        <tr><th>Client</th><th>Scopes</th><th class="actions-col"></th></tr>
-        {{range .Consents}}
-        <tr>
-            <td class="mono">{{.ClientID}}</td>
-            <td class="small">{{range .Scopes}}{{.}} {{end}}</td>
-            <td class="actions-col">
-                <div class="row-actions">
-                    <form action="/admin/consent/revoke" method="post">
-                        <input type="hidden" name="user_id" value="{{$.Identity.UserID}}">
-                        <input type="hidden" name="connector_id" value="{{$.Identity.ConnectorID}}">
-                        <input type="hidden" name="client_id" value="{{.ClientID}}">
-                        <input type="hidden" name="back" value="/admin/user/{{$.Identity.ConnectorID}}/{{$.Identity.UserID}}">
-                        <button type="submit" class="button button-small">Revoke</button>
-                    </form>
-                </div>
-            </td>
-        </tr>
-        {{end}}
-    </table>
-    <p class="hint">Revoking one puts the consent screen back in front of the user for that client.</p>
-    {{else}}
-    <p class="hint">Nothing approved yet, or the client skips the consent screen.</p>
-    {{end}}
-</div>
-
-<div class="card">
-    <div class="card-title">Multi-factor</div>
-    {{if .MFADevices}}
-    {{range .MFADevices}}
-    <div class="mfa-device">
-        <div class="subhead">{{.AuthenticatorID}}</div>
-        <div class="kv">
-            <div class="k">Secret</div><div class="v">{{if .HasSecret}}enrolled{{else}}<span class="hint">none</span>{{end}}</div>
-            <div class="k">Keys</div><div class="v">{{len .Credentials}}</div>
-        </div>
-
-        {{if .Credentials}}
-        <table class="table">
-            <tr><th>Key</th><th>Transport</th><th>Uses</th><th>Registered</th><th class="actions-col"></th></tr>
-            {{range .Credentials}}
-            <tr>
-                <td>
-                    {{if .DisplayName}}{{.DisplayName}}{{else}}<span class="hint">unnamed</span>{{end}}
-                    <div class="mono small hint">{{.ID}}</div>
-                </td>
-                <td class="small">{{range .Transport}}{{.}} {{else}}<span class="hint">unknown</span>{{end}}</td>
-                <td class="small">{{.SignCount}}</td>
-                <td class="small">{{.Created}}</td>
-                <td class="actions-col">
-                    <div class="row-actions">
-                        <form action="/admin/webauthn/delete" method="post">
-                            <input type="hidden" name="user_id" value="{{$.Identity.UserID}}">
-                            <input type="hidden" name="connector_id" value="{{$.Identity.ConnectorID}}">
-                            <input type="hidden" name="credential_id" value="{{.ID}}">
-                            <input type="hidden" name="back" value="/admin/user/{{$.Identity.ConnectorID}}/{{$.Identity.UserID}}">
-                            <button type="submit" class="button button-small">Delete</button>
-                        </form>
-                    </div>
-                </td>
-            </tr>
-            {{end}}
-        </table>
-        {{end}}
-
-        {{if .HasSecret}}
-        <form action="/admin/mfa/secret/delete" method="post">
-            <input type="hidden" name="user_id" value="{{$.Identity.UserID}}">
-            <input type="hidden" name="connector_id" value="{{$.Identity.ConnectorID}}">
-            <input type="hidden" name="authenticator_id" value="{{.AuthenticatorID}}">
-            <input type="hidden" name="back" value="/admin/user/{{$.Identity.ConnectorID}}/{{$.Identity.UserID}}">
-            <div class="form-actions"><button type="submit" class="button button-small">Delete this secret</button></div>
-        </form>
-        {{end}}
+</section>
+<section>
+    <h2>Sessions</h2>
+    <p class="hint">Sessions and refresh tokens for this user are in the Sessions section.</p>
+    <div class="form-actions">
+        <a href="/admin?section=sessions&amp;user_id={{.UserID}}&amp;connector_id={{.ConnectorID}}" class="button">Open them</a>
     </div>
-    {{end}}
-
-    <div class="mfa-reset">
-        <form action="/admin/mfa/reset" method="post">
-            <input type="hidden" name="user_id" value="{{.UserID}}">
-            <input type="hidden" name="connector_id" value="{{.ConnectorID}}">
-            <input type="hidden" name="back" value="/admin/user/{{.ConnectorID}}/{{.UserID}}">
-            <p class="hint">Clears every factor above at once; the user enrols again on their next sign-in.</p>
-            <div class="form-actions"><button type="submit" class="button">Reset all MFA</button></div>
-        </form>
-    </div>
-    {{else}}
-    <p class="hint">Nothing enrolled.</p>
-    {{end}}
+</section>
 </div>
-
-<div class="card">
-    <div class="card-title">Delete identity</div>
+</div>
+<section>
+    <h2>Delete identity</h2>
     <p class="hint">
         Removes everything dex holds about this user: the identity, sessions,
         refresh tokens and, for the local connector, the password entry. The next
@@ -275,16 +301,8 @@
         <input type="hidden" name="section" value="identities">
         <input type="hidden" name="user_id" value="{{.UserID}}">
         <input type="hidden" name="connector_id" value="{{.ConnectorID}}">
-        <div class="form-actions"><button type="submit" class="button">Delete identity</button></div>
+        <div class="form-actions"><button type="submit" class="button button-danger">Delete identity</button></div>
     </form>
-</div>
-
-<div class="card">
-    <div class="card-title">Sessions</div>
-    <p class="hint">Sessions and refresh tokens for this user are in the Sessions section.</p>
-    <div class="form-actions">
-        <a href="/admin?section=sessions&amp;user_id={{.UserID}}&amp;connector_id={{.ConnectorID}}" class="button">Open them</a>
-    </div>
-</div>
+</section>
 {{end}}
 {{end}}
