@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"slices"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -36,15 +35,27 @@ func (s *Tester) handleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.shouldCheckProvider(st) {
-		s.startAuth(w, r, sess, nil, "", true)
+		// A silent check needs only enough scope to identify the user.
+		s.startAuth(w, r, sess, authOptions{
+			Scopes:       []string{"profile", "email"},
+			Prompt:       "none",
+			ResponseType: responseTypeCode,
+			PKCE:         s.defaultPKCE(),
+			silent:       true,
+		})
 		return
 	}
 
 	data := IndexPageData{
 		Page:            page(navFlows, ""),
 		ScopesSupported: s.scopesSupported,
-		PKCE:            s.pkce,
+		PKCE:            s.defaultPKCE() != pkceOff,
 		SessionCheck:    s.sessionCheckInterval,
+
+		PromptValues:  promptValues,
+		ResponseTypes: s.responseTypeChoices(),
+		PKCEChoices:   s.pkceChoices(),
+		DefaultPKCE:   s.defaultPKCE(),
 
 		DeviceSupported: s.provider.Endpoint().DeviceAuthURL != "" && s.supportsGrant(grantDeviceCode),
 	}
@@ -55,6 +66,7 @@ func (s *Tester) handleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	if st.SignedIn() {
 		data.User = st.Claims
+		data.HasIDToken = st.IDToken != ""
 		data.Token = tokenSummary(st.Token, st.IDToken)
 	}
 
@@ -90,6 +102,12 @@ func (s *Tester) shouldCheckProvider(st session.State) bool {
 	return time.Since(st.LastProviderCheck) > s.sessionCheckInterval
 }
 
+// expired reports whether a sign-in's token is due for renewal. A sign-in from
+// the implicit flow may hold no access token, so only the expiry counts.
+func expired(token *oauth2.Token) bool {
+	return token != nil && !token.Expiry.IsZero() && time.Until(token.Expiry) < 10*time.Second
+}
+
 // refreshIfExpired renews an expired access token, and ends the app's session
 // if the provider will not renew it: a refresh token dex has revoked is as good
 // an answer as a failed session check.
@@ -97,7 +115,7 @@ func (s *Tester) shouldCheckProvider(st session.State) bool {
 // dex rotates refresh tokens, so concurrent page loads take turns, and the
 // result is dropped if the session signed in or out while the request ran.
 func (s *Tester) refreshIfExpired(r *http.Request, sess *session.Session, st session.State) {
-	if st.Token == nil || st.Token.Valid() {
+	if !expired(st.Token) {
 		return
 	}
 
@@ -105,7 +123,7 @@ func (s *Tester) refreshIfExpired(r *http.Request, sess *session.Session, st ses
 	defer unlock()
 
 	st = sess.State()
-	if st.Token == nil || st.Token.Valid() {
+	if !expired(st.Token) {
 		return
 	}
 	if st.Token.RefreshToken == "" {
@@ -132,7 +150,7 @@ func (s *Tester) refreshIfExpired(r *http.Request, sess *session.Session, st ses
 	sess.ApplyRefresh(st.Generation, claims, token, rawIDToken)
 }
 
-// handleLogin starts the authorization code flow.
+// handleLogin starts an authorization with the options of the front page.
 func (s *Tester) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, fmt.Sprintf("failed to parse form: %v", err), http.StatusBadRequest)
@@ -140,66 +158,48 @@ func (s *Tester) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sess := s.session(w, r)
-	scopes := buildScopes(r.Form["extra_scopes"], r.Form["cross_client"])
-	s.startAuth(w, r, sess, scopes, r.FormValue("connector_id"), false)
+	o, err := s.parseAuthOptions(r.PostForm, sess.State().IDToken)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	s.startAuth(w, r, sess, o)
 }
 
-// startAuth sends the browser to the provider. Each call gets its own state,
-// nonce and PKCE verifier, kept on this browser's session: they are what ties
-// the callback back to the request that started it, and reusing them across
-// requests would leave nothing to check.
-func (s *Tester) startAuth(w http.ResponseWriter, r *http.Request, sess *session.Session, scopes []string, connectorID string, silent bool) {
-	if silent {
-		// A silent check needs only enough scope to identify the user.
-		scopes = []string{oidc.ScopeOpenID, "profile", "email"}
+// takeAuth returns the authorization a response's state belongs to. When there
+// is none it writes the response and reports false.
+func (s *Tester) takeAuth(w http.ResponseWriter, r *http.Request, state string) (*session.Session, *session.PendingAuth, bool) {
+	// A browser without a session started nothing. Not creating one here also
+	// keeps a stray callback from replacing the browser's cookie.
+	sess := s.existingSession(r)
+	if sess != nil {
+		if pending, ok := sess.TakeAuth(state); ok {
+			return sess, pending, true
+		}
 	}
 
-	pending := sess.StartAuth(silent)
-
-	opts := []oauth2.AuthCodeOption{oidc.Nonce(pending.Nonce)}
-	if s.pkce {
-		opts = append(opts,
-			oauth2.SetAuthURLParam("code_challenge", oauth2.S256ChallengeFromVerifier(pending.CodeVerifier)),
-			oauth2.SetAuthURLParam("code_challenge_method", "S256"),
-		)
+	// A state is good for one callback, so coming back to this URL (the
+	// browser's Back button, a reload, a bookmark) finds nothing pending.
+	// For a browser that already holds what the callback produced that is
+	// not an error, it is the page it is looking for.
+	if s.sessionState(r).Last != nil {
+		http.Redirect(w, r, "/tokens", http.StatusSeeOther)
+	} else {
+		http.Error(w, "no authorization in progress for this state: a callback is good once, so start the flow again", http.StatusBadRequest)
 	}
-	if silent {
-		opts = append(opts, oauth2.SetAuthURLParam("prompt", "none"))
-	}
-	if connectorID != "" {
-		opts = append(opts, oauth2.SetAuthURLParam("connector_id", connectorID))
-	}
-
-	// Providers that do not take offline_access as a scope want a parameter.
-	if !s.offlineAsScope && slices.Contains(scopes, oidc.ScopeOfflineAccess) {
-		opts = append(opts, oauth2.AccessTypeOffline)
-		scopes = withoutScope(scopes, oidc.ScopeOfflineAccess)
-	}
-
-	http.Redirect(w, r, s.oauth2Config(scopes).AuthCodeURL(pending.State, opts...), http.StatusSeeOther)
+	return nil, nil, false
 }
 
 // handleAuthCallback finishes an authorization this browser started.
 func (s *Tester) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
-	// A browser without a session started nothing. Not creating one here also
-	// keeps a stray callback from replacing the browser's cookie.
-	sess := s.existingSession(r)
-
-	var pending *session.PendingAuth
-	var ok bool
-	if sess != nil {
-		pending, ok = sess.TakeAuth(r.FormValue("state"))
+	// With neither, the answer is in the fragment, which only the page can read.
+	if q := r.URL.Query(); !q.Has("code") && !q.Has("error") {
+		s.web.Render(w, "fragment", FragmentPageData{Page: page(navFlows, "Response"), Action: s.fragmentPath()})
+		return
 	}
+
+	sess, pending, ok := s.takeAuth(w, r, r.FormValue("state"))
 	if !ok {
-		// A state is good for one callback, so coming back to this URL — the
-		// browser's Back button, a reload, a bookmark — finds nothing pending.
-		// For a browser that already holds what the callback produced that is
-		// not an error, it is the page it is looking for.
-		if s.sessionState(r).Last != nil {
-			http.Redirect(w, r, "/tokens", http.StatusSeeOther)
-			return
-		}
-		http.Error(w, "no authorization in progress for this state — a callback is good once, so start the flow again", http.StatusBadRequest)
 		return
 	}
 
@@ -217,7 +217,7 @@ func (s *Tester) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		if err := s.completeAuth(w, r, sess, pending); err != nil {
+		if err := s.completeSilent(w, r, sess, pending); err != nil {
 			slog.Error("silent session check", "err", err)
 			sess.SignOut()
 		}
@@ -230,63 +230,85 @@ func (s *Tester) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.completeAuth(w, r, sess, pending); err != nil {
+	result, claims, err := s.exchange(r.Context(), r.FormValue("code"), pending)
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	s.signIn(w, sess, claims, result)
 
 	// The result lives at its own address rather than at the callback: a page
 	// rendered on a URL that carries a one-use code is a page that cannot be
 	// reloaded or come back to.
-	st := sess.State()
-	sess.RememberTokens(fromOAuth2("Authorization code", st.Token, st.IDToken))
+	result.Grant = "Authorization code"
+	result.AuthURL = pending.URL
+	sess.RememberTokens(result)
 	http.Redirect(w, r, "/tokens", http.StatusSeeOther)
 }
 
-// completeAuth exchanges the code and records the sign-in.
-func (s *Tester) completeAuth(w http.ResponseWriter, r *http.Request, sess *session.Session, pending *session.PendingAuth) error {
-	code := r.FormValue("code")
-	if code == "" {
-		return fmt.Errorf("no code in callback: %q", r.URL.RawQuery)
-	}
-
-	ctx := oidc.ClientContext(r.Context(), s.http)
-
-	var opts []oauth2.AuthCodeOption
-	if s.pkce {
-		opts = append(opts, oauth2.VerifierOption(pending.CodeVerifier))
-	}
-
-	token, err := s.oauth2Config(nil).Exchange(ctx, code, opts...)
-	if err != nil {
-		return fmt.Errorf("failed to get token: %v", err)
-	}
-
-	claims, rawIDToken, err := s.claimsFromToken(r.Context(), token)
+// completeSilent finishes the app's own session check. For a signed-in browser
+// it confirms who is signed in and keeps the tokens: the check asks for fewer
+// scopes, so its token set has no refresh token.
+func (s *Tester) completeSilent(w http.ResponseWriter, r *http.Request, sess *session.Session, pending *session.PendingAuth) error {
+	result, claims, err := s.exchange(r.Context(), r.FormValue("code"), pending)
 	if err != nil {
 		return err
 	}
-
-	// The nonce ties the ID token to the authorization this browser started.
-	idToken, err := s.verifier.Verify(r.Context(), rawIDToken)
-	if err == nil && idToken.Nonce != pending.Nonce {
-		return fmt.Errorf("id token nonce does not match the authorization request")
-	}
-
-	// A silent check confirms who is signed in; it does not re-issue the
-	// sign-in. Its token set is narrower than the one the flow asked for — no
-	// offline_access, so no refresh token — and storing it would quietly cost
-	// the app the refresh token it already had.
-	if pending.Silent && sess.State().SignedIn() {
+	if sess.State().SignedIn() {
 		sess.Confirm(claims)
 		return nil
 	}
+	s.signIn(w, sess, claims, result)
+	return nil
+}
 
-	sess.SignIn(claims, token, rawIDToken)
+// exchange redeems an authorization code and verifies the ID token it returns.
+func (s *Tester) exchange(ctx context.Context, code string, pending *session.PendingAuth) (*TokenResult, *session.UserClaims, error) {
+	if code == "" {
+		return nil, nil, fmt.Errorf("no code in callback")
+	}
+
+	form := url.Values{
+		"grant_type":   {"authorization_code"},
+		"code":         {code},
+		"redirect_uri": {s.redirectURI},
+	}
+	if pending.ChallengeMethod != "" {
+		form.Set("code_verifier", pending.CodeVerifier)
+	}
+	result, err := s.requestToken(ctx, form)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get token: %v", err)
+	}
+	if result.IDToken == "" {
+		return nil, nil, fmt.Errorf("no id_token in token response")
+	}
+	_, claims, err := s.verifyIDToken(ctx, result.IDToken, pending.Nonce)
+	if err != nil {
+		return nil, nil, err
+	}
+	return result, claims, nil
+}
+
+// verifyIDToken verifies an ID token answering an authorization request. The
+// nonce ties it to the request this browser started.
+func (s *Tester) verifyIDToken(ctx context.Context, raw, nonce string) (*oidc.IDToken, *session.UserClaims, error) {
+	idToken, claims, err := s.parseIDToken(ctx, raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	if idToken.Nonce != nonce {
+		return nil, nil, fmt.Errorf("id token nonce does not match the authorization request")
+	}
+	return idToken, claims, nil
+}
+
+// signIn records the sign-in a verified authorization response amounts to.
+func (s *Tester) signIn(w http.ResponseWriter, sess *session.Session, claims *session.UserClaims, result *TokenResult) {
+	sess.SignIn(claims, toOAuth2(result), result.IDToken)
 	// A new ID on sign-in, silent or not, keeps a cookie planted beforehand from
 	// following the user into the signed-in session.
 	s.sessions.Rotate(w, sess, s.secureCookies())
-	return nil
 }
 
 // claimsFromToken verifies the ID token in a token response and returns its
@@ -297,17 +319,24 @@ func (s *Tester) claimsFromToken(ctx context.Context, token *oauth2.Token) (*ses
 	if !ok {
 		return nil, "", fmt.Errorf("no id_token in token response")
 	}
-
-	idToken, err := s.verifier.Verify(ctx, rawIDToken)
+	_, claims, err := s.parseIDToken(ctx, rawIDToken)
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to verify ID token: %v", err)
+		return nil, "", err
 	}
+	return claims, rawIDToken, nil
+}
 
+// parseIDToken verifies an ID token's signature, issuer, audience and expiry.
+func (s *Tester) parseIDToken(ctx context.Context, raw string) (*oidc.IDToken, *session.UserClaims, error) {
+	idToken, err := s.verifier.Verify(oidc.ClientContext(ctx, s.http), raw)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to verify ID token: %v", err)
+	}
 	var claims session.UserClaims
 	if err := idToken.Claims(&claims); err != nil {
-		return nil, "", fmt.Errorf("failed to decode ID token claims: %v", err)
+		return nil, nil, fmt.Errorf("failed to decode ID token claims: %v", err)
 	}
-	return &claims, rawIDToken, nil
+	return idToken, &claims, nil
 }
 
 // handleLogout ends the app's session and, when the provider supports it, the

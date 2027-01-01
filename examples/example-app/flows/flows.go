@@ -5,7 +5,6 @@ package flows
 import (
 	"context"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -74,11 +73,8 @@ func (s *Tester) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /events", s.handleEvents)
 
 	// Parse redirect URI to register callback on the correct path.
-	callbackPath := "/callback"
-	if u, err := url.Parse(s.redirectURI); err == nil && u.Path != "" {
-		callbackPath = u.Path
-	}
-	mux.HandleFunc("GET "+callbackPath, s.handleAuthCallback)
+	mux.HandleFunc("GET "+s.callbackPath(), s.handleAuthCallback)
+	mux.HandleFunc("POST "+s.fragmentPath(), s.handleFragment)
 
 	mux.HandleFunc("POST /device/login", s.handleDeviceStart)
 	mux.HandleFunc("GET /device", s.handleDeviceStatus)

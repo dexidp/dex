@@ -241,7 +241,8 @@ textarea,
 select,
 input[type="text"],
 input[type="email"],
-input[type="password"] {
+input[type="password"],
+input[type="number"] {
     border: 1px solid var(--border);
     border-radius: 6px;
     font: inherit;

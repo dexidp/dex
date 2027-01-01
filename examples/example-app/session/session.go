@@ -35,6 +35,12 @@ type UserClaims struct {
 	SessionID string `json:"sid"`
 }
 
+// Param is one named parameter of a request or a response.
+type Param struct {
+	Name  string
+	Value string
+}
+
 // PendingAuth is one authorization the app has started and not yet finished.
 // Everything in it belongs to a single authorization request: reusing any of it
 // across requests is what the state and PKCE parameters exist to prevent.
@@ -46,6 +52,11 @@ type PendingAuth struct {
 	// session at the provider") rather than an error to show the user.
 	Silent  bool
 	Created time.Time
+
+	// What was asked for, which decides how the answer is read.
+	ResponseType    string
+	ChallengeMethod string // PKCE; empty when no challenge was sent
+	URL             string // the authorization URL
 }
 
 // TokenResult is the token set one flow produced. A stored result is never
@@ -60,6 +71,11 @@ type TokenResult struct {
 	Expiry          time.Time
 	Scope           string
 	Raw             []byte // the token endpoint's JSON body, when the app saw it
+
+	// What was sent and received on the way, for showing.
+	AuthURL        string  // the authorization request
+	FragmentParams []Param // the implicit or hybrid response
+	TokenRequest   []Param // the token request, secrets abbreviated
 }
 
 // Device is a device authorization this browser started, and how it ended.
@@ -267,29 +283,31 @@ func (s *Session) signOutLocked() string {
 	return idToken
 }
 
-// StartAuth records an authorization the app is about to send the browser off
-// to complete, and returns it. Each one carries its own state and PKCE
-// verifier.
-func (s *Session) StartAuth(silent bool) *PendingAuth {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	// Anything still pending from a much earlier request was abandoned.
-	for state, p := range s.pending {
-		if time.Since(p.Created) > 10*time.Minute {
-			delete(s.pending, state)
-		}
-	}
-
-	p := &PendingAuth{
+// NewPendingAuth returns an authorization with its own state, nonce and PKCE
+// verifier, for the caller to describe and pass to StartAuth.
+func NewPendingAuth(silent bool) *PendingAuth {
+	return &PendingAuth{
 		State:        randomString(),
 		Nonce:        randomString(),
 		CodeVerifier: oauth2.GenerateVerifier(),
 		Silent:       silent,
 		Created:      time.Now(),
 	}
+}
+
+// StartAuth records an authorization the app is about to send the browser off
+// to complete. p must not be modified afterwards.
+func (s *Session) StartAuth(p *PendingAuth) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// Anything still pending from a much earlier request was abandoned.
+	for state, old := range s.pending {
+		if time.Since(old.Created) > 10*time.Minute {
+			delete(s.pending, state)
+		}
+	}
 	s.pending[p.State] = p
-	return p
 }
 
 // TakeAuth returns the pending authorization matching a callback's state

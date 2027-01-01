@@ -113,7 +113,10 @@
             var value = input.value.trim();
             if (!value) return;
 
-            var existing = list.querySelector('input[value="' + value + '"]');
+            // Compare values: a scope may hold characters a selector would not.
+            var existing = Array.from(list.querySelectorAll("input")).find(function (box) {
+                return box.value === value;
+            });
             if (existing) {
                 existing.checked = true;
             } else {
@@ -161,9 +164,6 @@
             // Get cross-client values
             const crossClients = formData.getAll("cross_client");
 
-            // Get connector_id if specified
-            const connectorId = formData.get("connector_id") || "";
-
             // Initiate device flow with options
             const response = await fetch('/device/login', {
                 method: 'POST',
@@ -172,8 +172,7 @@
                 },
                 body: JSON.stringify({
                     scopes: scopes,
-                    cross_clients: crossClients,
-                    connector_id: connectorId
+                    cross_clients: crossClients
                 })
             });
 

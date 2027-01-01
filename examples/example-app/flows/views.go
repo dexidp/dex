@@ -68,6 +68,13 @@ type IndexPageData struct {
 	PKCE            bool
 	SessionCheck    time.Duration
 
+	// The authorization request options.
+	PromptValues  []string
+	ResponseTypes []string
+	PKCEChoices   []string
+	DefaultPKCE   string
+	HasIDToken    bool
+
 	// Only what the provider says it supports is offered.
 	DeviceSupported bool
 	Grants          []Grant
@@ -85,6 +92,13 @@ type TokenPageData struct {
 	ExpiresIn          string
 	Claims             string
 	RawResponse        string
+	AuthParams         []session.Param // the query of AuthURL
+}
+
+// FragmentPageData holds data for the page that reads the URL fragment.
+type FragmentPageData struct {
+	web.Page
+	Action string // where the fragment's parameters are posted
 }
 
 // DevicePageData holds data for the device flow template.

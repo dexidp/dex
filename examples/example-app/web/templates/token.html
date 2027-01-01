@@ -58,6 +58,34 @@
 </div>
 {{end}}
 
+{{if .AuthURL}}
+<div class="card">
+    <div class="card-title">Authorization request</div>
+    <pre class="token">{{.AuthURL}}</pre>
+    <div class="kv">
+        {{range .AuthParams}}<div class="k">{{.Name}}</div><div class="v mono">{{.Value}}</div>{{end}}
+    </div>
+</div>
+{{end}}
+
+{{if .FragmentParams}}
+<div class="card">
+    <div class="card-title">Fragment response</div>
+    <div class="kv">
+        {{range .FragmentParams}}<div class="k">{{.Name}}</div><div class="v mono">{{.Value}}</div>{{end}}
+    </div>
+</div>
+{{end}}
+
+{{if .TokenRequest}}
+<div class="card">
+    <div class="card-title">Token request</div>
+    <div class="kv">
+        {{range .TokenRequest}}<div class="k">{{.Name}}</div><div class="v mono">{{.Value}}</div>{{end}}
+    </div>
+</div>
+{{end}}
+
 {{if .RawResponse}}
 <div class="card">
     <div class="card-title">Token endpoint response</div>

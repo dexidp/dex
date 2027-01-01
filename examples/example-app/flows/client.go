@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 
+	"github.com/dexidp/dex/examples/example-app/session"
 	"github.com/dexidp/dex/examples/example-app/web"
 )
 
@@ -30,6 +32,9 @@ type Client struct {
 	scopesSupported []string
 	grantsSupported []string
 	offlineAsScope  bool
+
+	responseTypesSupported    []string
+	challengeMethodsSupported []string
 
 	userInfoURL        string
 	introspectURL      string
@@ -52,6 +57,8 @@ func discover(cfg Config) (*Client, error) {
 	var discovery struct {
 		ScopesSupported       []string `json:"scopes_supported"`
 		GrantTypesSupported   []string `json:"grant_types_supported"`
+		ResponseTypes         []string `json:"response_types_supported"`
+		ChallengeMethods      []string `json:"code_challenge_methods_supported"`
 		UserInfoEndpoint      string   `json:"userinfo_endpoint"`
 		IntrospectionEndpoint string   `json:"introspection_endpoint"`
 		EndSessionEndpoint    string   `json:"end_session_endpoint"`
@@ -84,6 +91,9 @@ func discover(cfg Config) (*Client, error) {
 		scopesSupported: discovery.ScopesSupported,
 		grantsSupported: discovery.GrantTypesSupported,
 		offlineAsScope:  offlineAsScope,
+
+		responseTypesSupported:    discovery.ResponseTypes,
+		challengeMethodsSupported: discovery.ChallengeMethods,
 
 		userInfoURL:        discovery.UserInfoEndpoint,
 		introspectURL:      introspectURL,
@@ -160,7 +170,8 @@ func (e *tokenError) Error() string {
 	}
 }
 
-// requestToken posts a grant to the token endpoint.
+// requestToken posts a grant to the token endpoint. The result records the
+// request it made.
 func (c *Client) requestToken(ctx context.Context, form url.Values) (*TokenResult, error) {
 	resp, body, err := c.postForm(ctx, c.provider.Endpoint().TokenURL, form)
 	if err != nil {
@@ -179,7 +190,38 @@ func (c *Client) requestToken(ctx context.Context, form url.Values) (*TokenResul
 			body:        strings.TrimSpace(string(body)),
 		}
 	}
-	return parseTokenResponse(body)
+	result, err := parseTokenResponse(body)
+	if err != nil {
+		return nil, err
+	}
+	result.TokenRequest = redactedParams(form)
+	return result, nil
+}
+
+// redactedParams lists a token request's form for showing: secrets are hidden
+// and tokens abbreviated.
+func redactedParams(form url.Values) []session.Param {
+	params := sortedParams(form)
+	for i, p := range params {
+		switch p.Name {
+		case "client_secret", "password":
+			params[i].Value = "(hidden)"
+		case "code", "code_verifier", "refresh_token", "subject_token", "actor_token":
+			params[i].Value = abbreviate(p.Value)
+		}
+	}
+	return params
+}
+
+// sortedParams lists values by name.
+func sortedParams(values url.Values) []session.Param {
+	var params []session.Param
+	for _, name := range slices.Sorted(maps.Keys(values)) {
+		for _, value := range values[name] {
+			params = append(params, session.Param{Name: name, Value: value})
+		}
+	}
+	return params
 }
 
 // scopeField offers the scopes the provider advertises, with defaults ticked.

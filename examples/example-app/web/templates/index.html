@@ -8,7 +8,7 @@
         <div class="k">Subject</div><div class="v mono">{{.User.Subject}}</div>
         {{if .User.SessionID}}<div class="k">Session (sid)</div><div class="v mono">{{.User.SessionID}}</div>{{end}}
         {{with .Token}}
-        <div class="k">Access token</div><div class="v mono">{{.AccessToken}}</div>
+        {{if .AccessToken}}<div class="k">Access token</div><div class="v mono">{{.AccessToken}}</div>{{end}}
         {{if .Expiry}}<div class="k">Expires</div><div class="v">{{.Expiry}}{{if .Expired}} — expired, refreshing on next load{{end}}</div>{{end}}
         <div class="k">Refresh token</div><div class="v">{{if .RefreshToken}}held{{else}}none — request offline_access to get one{{end}}</div>
         {{end}}
@@ -41,7 +41,7 @@
         <li class="flow">
             <div class="flow-text">
                 <div class="flow-name">Authorization code{{if .PKCE}} with PKCE{{end}}</div>
-                <div class="flow-desc">The one web applications use. Redirects to dex and comes back with a code.</div>
+                <div class="flow-desc">The one web applications use. Redirects to dex and comes back with a code, or with tokens in the URL fragment for other response types.</div>
             </div>
             <form action="/login" method="post" id="login-form">
                 <button type="submit" class="button button-primary">Run</button>
@@ -60,7 +60,7 @@
 
     <details class="advanced">
         <summary>Authorization request options</summary>
-        <p class="hint">These apply to both flows above.</p>
+        <p class="hint">These apply to the authorization code flow. The device flow takes the scopes and cross-client audiences from this panel and nothing else.</p>
         <div class="form-row form-row--wide">
             <label>Scopes</label>
             <div class="form-control">
@@ -98,6 +98,54 @@
             <div class="form-control">
                 <input type="text" id="connector_id" name="connector_id" placeholder="connector id" form="login-form">
                 <small class="hint">Skips dex's connector selection screen.</small>
+            </div>
+        </div>
+        <div class="form-row">
+            <label for="response_type">response_type</label>
+            <div class="form-control">
+                <select id="response_type" name="response_type" form="login-form">
+                    {{range .ResponseTypes}}<option value="{{.}}">{{.}}</option>{{end}}
+                </select>
+                <small class="hint">dex enables values other than code with oauth2.responseTypes in its config.</small>
+            </div>
+        </div>
+        <div class="form-row">
+            <label for="pkce">PKCE</label>
+            <div class="form-control">
+                <select id="pkce" name="pkce" form="login-form">
+                    {{range .PKCEChoices}}<option value="{{.}}"{{if eq . $.DefaultPKCE}} selected{{end}}>{{.}}</option>{{end}}
+                </select>
+                <small class="hint">Used when the response type includes code.</small>
+            </div>
+        </div>
+        <div class="form-row">
+            <label for="prompt">prompt</label>
+            <div class="form-control">
+                <select id="prompt" name="prompt" form="login-form">
+                    <option value="">(not sent)</option>
+                    {{range .PromptValues}}<option value="{{.}}">{{.}}</option>{{end}}
+                </select>
+            </div>
+        </div>
+        <div class="form-row">
+            <label for="max_age">max_age</label>
+            <div class="form-control">
+                <input type="number" min="0" id="max_age" name="max_age" placeholder="seconds" form="login-form">
+                <small class="hint">How old the sign-in at dex may be. Empty is not sent.</small>
+            </div>
+        </div>
+        <div class="form-row">
+            <label for="login_hint">login_hint</label>
+            <div class="form-control">
+                <input type="text" id="login_hint" name="login_hint" placeholder="user@example.com" form="login-form">
+                <small class="hint">Prefills the username on dex's password form.</small>
+            </div>
+        </div>
+        <div class="form-row">
+            <label for="id_token_hint">id_token_hint</label>
+            <div class="form-control">
+                <label class="checkbox"><input type="checkbox" id="id_token_hint" name="id_token_hint" value="1" form="login-form"{{if not .HasIDToken}} disabled{{end}}> send the ID token this app holds</label>
+                {{if not .HasIDToken}}<small class="hint">Sign in first: the app holds no ID token for this browser.</small>{{end}}
             </div>
         </div>
     </details>

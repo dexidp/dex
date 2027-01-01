@@ -395,6 +395,202 @@ func TestBackchannelLogoutDuringRefresh(t *testing.T) {
 	b.expectSignedIn(false)
 }
 
+// deliver plays the browser arriving at a callback URL. For a response in the
+// fragment it does what the callback page's script does.
+func (b *browser) deliver(callbackURL string) response {
+	t := b.app.t
+	t.Helper()
+	u, err := url.Parse(callbackURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Fragment == "" {
+		return b.get(callbackURL)
+	}
+	params, err := url.ParseQuery(u.EscapedFragment())
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Fragment, u.RawFragment = "", ""
+	page := b.get(u.String())
+	expectStatus(t, page, http.StatusOK)
+	expectContains(t, page, `data-action="/callback/fragment"`)
+	return b.post("/callback/fragment", params)
+}
+
+// loginURL starts the flow with the given options and returns the provider URL.
+func (b *browser) loginURL(options url.Values) string {
+	b.app.t.Helper()
+	resp := b.post("/login", options)
+	expectStatus(b.app.t, resp, http.StatusSeeOther)
+	return resp.location
+}
+
+func TestAuthorizationRequestOptions(t *testing.T) {
+	app := newApp(t)
+	b := app.browser()
+
+	plain := query(t, b.loginURL(nil))
+	for _, param := range []string{"prompt", "max_age", "login_hint", "id_token_hint", "connector_id"} {
+		if plain.Has(param) {
+			t.Errorf("%s sent without being set", param)
+		}
+	}
+	if got := plain.Get("response_type"); got != "code" {
+		t.Errorf("response_type = %q, want code", got)
+	}
+
+	b.signIn(alice)
+	set := query(t, b.loginURL(url.Values{
+		"prompt":        {"login"},
+		"max_age":       {"60"},
+		"login_hint":    {"bob@example.com"},
+		"id_token_hint": {"1"},
+		"connector_id":  {"mock"},
+		"extra_scopes":  {"email"},
+		"cross_client":  {"peer"},
+	}))
+	for param, want := range map[string]string{
+		"prompt":       "login",
+		"max_age":      "60",
+		"login_hint":   "bob@example.com",
+		"connector_id": "mock",
+		"scope":        "openid email audience:server:client_id:peer",
+	} {
+		if got := set.Get(param); got != want {
+			t.Errorf("%s = %q, want %q", param, got, want)
+		}
+	}
+	if set.Get("id_token_hint") == "" {
+		t.Error("no id_token_hint")
+	}
+
+	expectStatus(t, b.post("/login", url.Values{"prompt": {"bogus"}}), http.StatusBadRequest)
+}
+
+func TestFragmentResponses(t *testing.T) {
+	tests := []struct {
+		responseType string
+		grant        string
+		signedIn     bool
+		codeExchange bool
+	}{
+		{responseType: "id_token", grant: "Implicit (id_token)", signedIn: true},
+		{responseType: "id_token token", grant: "Implicit (id_token token)", signedIn: true},
+		{responseType: "code id_token", grant: "Hybrid (code id_token)", signedIn: true, codeExchange: true},
+		{responseType: "token", grant: "Implicit (token)"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.responseType, func(t *testing.T) {
+			app := newApp(t)
+			b := app.browser()
+
+			authURL := b.loginURL(url.Values{"response_type": {tc.responseType}})
+			expectRedirect(t, b.deliver(app.idp.Authorize(authURL, alice)), http.StatusSeeOther, "/tokens")
+
+			tokens := b.get("/tokens")
+			expectContains(t, tokens, tc.grant, "Fragment response", "Authorization request")
+			if tc.codeExchange {
+				expectContains(t, tokens, "Token endpoint response", "Token request")
+			}
+			if got := len(app.idp.TokenRequests()) == 1; got != tc.codeExchange {
+				t.Errorf("code exchanged = %v, want %v", got, tc.codeExchange)
+			}
+			// The second load is past any refresh of a sign-in without an access token.
+			b.expectSignedIn(tc.signedIn)
+			b.expectSignedIn(tc.signedIn)
+		})
+	}
+}
+
+func TestFragmentRefused(t *testing.T) {
+	t.Run("wrong state", func(t *testing.T) {
+		app := newApp(t)
+		b := app.browser()
+		callback := app.idp.Authorize(b.loginURL(url.Values{"response_type": {"id_token"}}), alice)
+
+		resp := b.deliver(strings.Replace(callback, "state=", "state=x", 1))
+		expectStatus(t, resp, http.StatusBadRequest)
+		b.expectSignedIn(false)
+	})
+
+	t.Run("another browser", func(t *testing.T) {
+		app := newApp(t)
+		victim, other := app.browser(), app.browser()
+		callback := app.idp.Authorize(victim.loginURL(url.Values{"response_type": {"id_token"}}), alice)
+
+		expectStatus(t, other.deliver(callback), http.StatusBadRequest)
+		other.expectSignedIn(false)
+	})
+
+	t.Run("wrong nonce", func(t *testing.T) {
+		app := newApp(t)
+		app.idp.OverrideNonce("not-the-requested-one")
+		b := app.browser()
+		authURL := b.loginURL(url.Values{"response_type": {"id_token"}})
+
+		resp := b.deliver(app.idp.Authorize(authURL, alice))
+		expectStatus(t, resp, http.StatusBadRequest)
+		expectContains(t, resp, "nonce")
+		b.expectSignedIn(false)
+	})
+
+	t.Run("swapped access token", func(t *testing.T) {
+		app := newApp(t)
+		b := app.browser()
+		authURL := b.loginURL(url.Values{"response_type": {"id_token token"}})
+		callback := app.idp.Authorize(authURL, alice)
+
+		resp := b.deliver(strings.Replace(callback, "access_token=", "access_token=x", 1))
+		expectStatus(t, resp, http.StatusBadRequest)
+		expectContains(t, resp, "access token does not match")
+		b.expectSignedIn(false)
+	})
+}
+
+func TestPKCEPerRequest(t *testing.T) {
+	for _, method := range []string{"off", "plain", "S256"} {
+		t.Run(method, func(t *testing.T) {
+			app := newApp(t)
+			b := app.browser()
+
+			authURL := b.loginURL(url.Values{"pkce": {method}})
+			q := query(t, authURL)
+			expectRedirect(t, b.get(app.idp.Authorize(authURL, alice)), http.StatusSeeOther, "/tokens")
+
+			requests := app.idp.TokenRequests()
+			if len(requests) != 1 {
+				t.Fatalf("%d token requests, want 1", len(requests))
+			}
+			challenge, verifier := q.Get("code_challenge"), requests[0].Get("code_verifier")
+			switch method {
+			case "off":
+				if challenge != "" || verifier != "" {
+					t.Errorf("challenge %q, verifier %q, want neither", challenge, verifier)
+				}
+			case "plain":
+				if challenge == "" || challenge != verifier || q.Get("code_challenge_method") != "plain" {
+					t.Errorf("challenge %q, verifier %q", challenge, verifier)
+				}
+			case "S256":
+				if challenge == "" || challenge == verifier {
+					t.Errorf("challenge %q, verifier %q", challenge, verifier)
+				}
+			}
+		})
+	}
+}
+
+// The token page shows what a direct grant sent, without the secrets in it.
+func TestTokenRequestIsRedacted(t *testing.T) {
+	app := newApp(t)
+	resp := app.browser().post("/grant/password", url.Values{"username": {"bob@example.com"}, "password": {fakeidp.Password}})
+	expectStatus(t, resp, http.StatusOK)
+	// The password is the same word as the grant type, so look at its own row.
+	expectContains(t, resp, "Token request", "bob@example.com", `<div class="k">password</div><div class="v mono">(hidden)</div>`)
+}
+
 // silentCheck loads the home page and expects to be sent to the provider.
 func silentCheck(t *testing.T, b *browser) string {
 	t.Helper()

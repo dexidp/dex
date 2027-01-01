@@ -64,6 +64,7 @@ type authorization struct {
 	redirectURI string
 	nonce       string
 	challenge   string
+	method      string // of the challenge
 	user        User
 }
 
@@ -118,22 +119,54 @@ func New(t testing.TB) *Provider {
 func (p *Provider) URL() string { return p.server.URL }
 
 // Authorize signs the user in for an authorization URL the client redirected
-// to, and returns the callback URL the browser would be sent back to.
+// to, and returns the callback URL the browser would be sent back to. Implicit
+// and hybrid responses come in its fragment.
 func (p *Provider) Authorize(authURL string, user User) string {
 	p.t.Helper()
 	q := p.parseAuthURL(authURL)
+	responseType := strings.Fields(q.Get("response_type"))
+	result := url.Values{}
 
-	code := random()
 	p.mu.Lock()
-	p.codes[code] = authorization{
-		redirectURI: q.Get("redirect_uri"),
-		nonce:       q.Get("nonce"),
-		challenge:   q.Get("code_challenge"),
-		user:        user,
-	}
-	p.mu.Unlock()
+	defer p.mu.Unlock()
 
-	return callback(q, url.Values{"code": {code}})
+	nonce := q.Get("nonce")
+	if p.nonceOverride != "" {
+		nonce = p.nonceOverride
+	}
+
+	if slices.Contains(responseType, "code") {
+		code := random()
+		p.codes[code] = authorization{
+			redirectURI: q.Get("redirect_uri"),
+			nonce:       q.Get("nonce"),
+			challenge:   q.Get("code_challenge"),
+			method:      q.Get("code_challenge_method"),
+			user:        user,
+		}
+		result.Set("code", code)
+	}
+	var access string
+	if slices.Contains(responseType, "token") {
+		access = random()
+		p.accessTokens[access] = user
+		result.Set("access_token", access)
+		result.Set("token_type", "bearer")
+		result.Set("expires_in", "3600")
+	}
+	if slices.Contains(responseType, "id_token") {
+		claims := p.claims(user)
+		claims["name"] = user.Name
+		claims["email"] = user.Email
+		claims["nonce"] = nonce
+		if access != "" {
+			sum := sha256.Sum256([]byte(access))
+			claims["at_hash"] = base64.RawURLEncoding.EncodeToString(sum[:len(sum)/2])
+		}
+		result.Set("id_token", p.Sign(claims))
+	}
+
+	return callback(q, result)
 }
 
 // LoginRequired answers a prompt=none authorization URL for a browser the
@@ -157,7 +190,7 @@ func (p *Provider) parseAuthURL(authURL string) url.Values {
 		p.t.Fatalf("not an authorization URL of this provider: %q", authURL)
 	}
 	q := u.Query()
-	if q.Get("client_id") != ClientID || q.Get("response_type") != "code" ||
+	if q.Get("client_id") != ClientID || q.Get("response_type") == "" ||
 		q.Get("state") == "" || !slices.Contains(strings.Fields(q.Get("scope")), "openid") {
 		p.t.Fatalf("bad authorization request: %q", authURL)
 	}
@@ -166,7 +199,11 @@ func (p *Provider) parseAuthURL(authURL string) url.Values {
 
 func callback(request, result url.Values) string {
 	result.Set("state", request.Get("state"))
-	return request.Get("redirect_uri") + "?" + result.Encode()
+	separator := "?"
+	if responseType := request.Get("response_type"); strings.Contains(responseType, "token") {
+		separator = "#"
+	}
+	return request.Get("redirect_uri") + separator + result.Encode()
 }
 
 // ApproveDevice approves the device authorization showing userCode.
@@ -314,7 +351,8 @@ func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
 			"authorization_code", "refresh_token", "client_credentials", "password",
 			grantDeviceCode, grantTokenExchange,
 		},
-		"response_types_supported":              []string{"code"},
+		"response_types_supported":              []string{"code", "id_token", "token"},
+		"code_challenge_methods_supported":      []string{"S256", "plain"},
 		"id_token_signing_alg_values_supported": []string{"RS256"},
 	})
 }
@@ -354,7 +392,7 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 	case "authorization_code":
 		a, ok := p.codes[form.Get("code")]
 		delete(p.codes, form.Get("code"))
-		if !ok || a.redirectURI != form.Get("redirect_uri") || !verifierMatches(a.challenge, form.Get("code_verifier")) {
+		if !ok || a.redirectURI != form.Get("redirect_uri") || !verifierMatches(a.challenge, a.method, form.Get("code_verifier")) {
 			oauthError(w, "invalid_grant")
 			return
 		}
@@ -498,9 +536,12 @@ func authenticated(r *http.Request) bool {
 	return id == ClientID && secret == ClientSecret
 }
 
-func verifierMatches(challenge, verifier string) bool {
-	if challenge == "" {
+func verifierMatches(challenge, method, verifier string) bool {
+	switch {
+	case challenge == "":
 		return verifier == ""
+	case method == "plain":
+		return verifier == challenge
 	}
 	sum := sha256.Sum256([]byte(verifier))
 	return base64.RawURLEncoding.EncodeToString(sum[:]) == challenge

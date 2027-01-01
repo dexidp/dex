@@ -67,6 +67,17 @@ func fromOAuth2(grant string, token *oauth2.Token, rawIDToken string) *TokenResu
 	}
 }
 
+// toOAuth2 is a token result as the oauth2 library holds tokens.
+func toOAuth2(result *TokenResult) *oauth2.Token {
+	token := &oauth2.Token{
+		AccessToken:  result.AccessToken,
+		TokenType:    result.TokenType,
+		RefreshToken: result.RefreshToken,
+		Expiry:       result.Expiry,
+	}
+	return token.WithExtra(map[string]any{"scope": result.Scope})
+}
+
 // heldTokens returns the tokens to prefill forms with: the last flow's result,
 // else the sign-in's.
 func heldTokens(st session.State) TokenResult {
@@ -85,6 +96,9 @@ func (s *Tester) renderTokens(w http.ResponseWriter, result *TokenResult) {
 	data := TokenPageData{
 		Page:        page(navTokens, "Tokens"),
 		TokenResult: result,
+	}
+	if u, err := url.Parse(result.AuthURL); err == nil {
+		data.AuthParams = sortedParams(u.Query())
 	}
 	if result.IDToken != "" {
 		data.IDTokenJWTLink = jwtIOLink(result.IDToken)

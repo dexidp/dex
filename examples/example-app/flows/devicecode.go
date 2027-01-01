@@ -21,7 +21,6 @@ func (s *Tester) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 	var reqBody struct {
 		Scopes       []string `json:"scopes"`
 		CrossClients []string `json:"cross_clients"`
-		ConnectorID  string   `json:"connector_id"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
@@ -37,9 +36,6 @@ func (s *Tester) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 	// dex authenticates the client on the device endpoint too, where the library
 	// sends only client_id.
 	opts := []oauth2.AuthCodeOption{oauth2.SetAuthURLParam("client_secret", s.clientSecret)}
-	if reqBody.ConnectorID != "" {
-		opts = append(opts, oauth2.SetAuthURLParam("connector_id", reqBody.ConnectorID))
-	}
 
 	auth, err := cfg.DeviceAuth(oidc.ClientContext(r.Context(), s.http), opts...)
 	if err != nil {

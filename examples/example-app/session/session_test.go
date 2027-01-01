@@ -27,7 +27,8 @@ func request(st *Store, cookie *http.Cookie) (*Session, *http.Cookie) {
 func TestRotate(t *testing.T) {
 	st := NewStore()
 	sess, oldCookie := request(st, nil)
-	pending := sess.StartAuth(false)
+	pending := NewPendingAuth(false)
+	sess.StartAuth(pending)
 
 	w := httptest.NewRecorder()
 	st.Rotate(w, sess, true)
