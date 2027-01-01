@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 
@@ -306,6 +307,13 @@ func (h *Handler) introspectRefreshToken(ctx context.Context, token string) (*In
 		}
 	}
 
+	// With sessions the stored claims have the user's groups even if the client
+	// never requested them.
+	var groups []string
+	if slices.Contains(refresh.Scopes, oauth2.ScopeGroups) {
+		groups = refresh.Claims.Groups
+	}
+
 	return &Introspection{
 		Active:    true,
 		ClientID:  refresh.ClientID,
@@ -322,7 +330,7 @@ func (h *Handler) introspectRefreshToken(ctx context.Context, token string) (*In
 		Extra: IntrospectionExtra{
 			Email:             refresh.Claims.Email,
 			EmailVerified:     &refresh.Claims.EmailVerified,
-			Groups:            refresh.Claims.Groups,
+			Groups:            groups,
 			Name:              refresh.Claims.Username,
 			PreferredUsername: refresh.Claims.PreferredUsername,
 		},
