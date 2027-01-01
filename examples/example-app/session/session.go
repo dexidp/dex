@@ -86,10 +86,17 @@ type DeviceError struct {
 //
 // Lock order: Store.mu, then Session.mu, never the reverse.
 type Session struct {
+	// refreshing is held while the sign-in's token is being refreshed, so that
+	// one refresh token is redeemed once. It is taken before any other lock.
+	refreshing sync.Mutex
+
 	// mu guards id and the fields below it up to pending.
 	mu sync.Mutex
 
 	id string
+
+	// generation counts sign-ins and sign-outs.
+	generation uint64
 
 	// claims and token are the result of the last completed sign-in.
 	claims  *UserClaims
@@ -128,6 +135,10 @@ type State struct {
 
 	Last *TokenResult // treat as immutable
 
+	// Generation identifies the sign-in, or the absence of one. SignIn and
+	// SignOut change it; a refresh of the same sign-in does not.
+	Generation uint64
+
 	LastProviderCheck time.Time
 }
 
@@ -153,6 +164,7 @@ func (s *Session) State() State {
 		IDToken:           s.idToken,
 		Last:              s.last,
 		LastProviderCheck: s.lastProviderCheck,
+		Generation:        s.generation,
 	}
 	if s.device != nil {
 		d := *s.device
@@ -167,12 +179,48 @@ func (s *Session) SignIn(claims *UserClaims, token *oauth2.Token, rawIDToken str
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.generation++
+	s.setTokensLocked(claims, token, rawIDToken)
+}
+
+// setTokensLocked stores what a sign-in or a refresh returned. Callers hold s.mu.
+func (s *Session) setTokensLocked(claims *UserClaims, token *oauth2.Token, rawIDToken string) {
 	s.claims = claims
 	s.token = token
 	if rawIDToken != "" {
 		s.idToken = rawIDToken
 	}
 	s.lastProviderCheck = time.Now()
+}
+
+// LockRefresh waits until no other request is refreshing this session's token,
+// and returns the function that ends the caller's turn. Read State again after
+// it returns: the previous holder may have done the work.
+func (s *Session) LockRefresh() (unlock func()) {
+	s.refreshing.Lock()
+	return s.refreshing.Unlock
+}
+
+// ApplyRefresh stores the result of a refresh started at the given generation.
+// It does nothing if the session has signed in or out since.
+func (s *Session) ApplyRefresh(generation uint64, claims *UserClaims, token *oauth2.Token, rawIDToken string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.generation == generation {
+		s.setTokensLocked(claims, token, rawIDToken)
+	}
+}
+
+// SignOutGeneration signs out, unless the session has signed in or out since the
+// given generation.
+func (s *Session) SignOutGeneration(generation uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.generation == generation {
+		s.signOutLocked()
+	}
 }
 
 // Confirm records that the provider still knows this user, without touching the
@@ -204,6 +252,7 @@ func (s *Session) SignOut() string {
 // signOutLocked clears the user from a session. Callers hold s.mu.
 func (s *Session) signOutLocked() string {
 	idToken := s.idToken
+	s.generation++
 	s.claims = nil
 	s.token = nil
 	s.idToken = ""

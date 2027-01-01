@@ -330,6 +330,71 @@ func TestPKCE(t *testing.T) {
 	}
 }
 
+// signInExpiring signs in with an access token the app already counts as
+// expired, so that the next page load refreshes it.
+func (b *browser) signInExpiring(user fakeidp.User) {
+	b.app.t.Helper()
+	b.app.idp.SetTokenLifetime(1)
+	b.signIn(user)
+	b.app.idp.SetTokenLifetime(3600)
+}
+
+func refreshRequests(idp *fakeidp.Provider) int {
+	n := 0
+	for _, form := range idp.TokenRequests() {
+		if form.Get("grant_type") == "refresh_token" {
+			n++
+		}
+	}
+	return n
+}
+
+// loadHome requests the home page in the background.
+func (b *browser) loadHome() <-chan response {
+	done := make(chan response, 1)
+	go func() { done <- b.get("/") }()
+	return done
+}
+
+func TestConcurrentRefresh(t *testing.T) {
+	app := newApp(t)
+	b := app.browser()
+	b.signInExpiring(alice)
+	held, release := app.idp.HoldRefreshes()
+
+	first := b.loadHome()
+	<-held
+	second := b.loadHome()
+	// Give the second load time to reach the point where it has to wait.
+	time.Sleep(200 * time.Millisecond)
+	release()
+
+	for _, done := range []<-chan response{first, second} {
+		expectContains(t, <-done, signedInMarker)
+	}
+	if n := refreshRequests(app.idp); n != 1 {
+		t.Errorf("%d refresh requests, want 1", n)
+	}
+	b.expectSignedIn(true)
+}
+
+func TestBackchannelLogoutDuringRefresh(t *testing.T) {
+	app := newApp(t)
+	b := app.browser()
+	b.signInExpiring(alice)
+	held, release := app.idp.HoldRefreshes()
+
+	load := b.loadHome()
+	<-held
+	expectStatus(t, app.backchannel(app.idp.LogoutToken(alice)), http.StatusOK)
+	release()
+
+	if resp := <-load; strings.Contains(resp.body, signedInMarker) {
+		t.Error("the refresh signed the browser back in")
+	}
+	b.expectSignedIn(false)
+}
+
 // silentCheck loads the home page and expects to be sent to the provider.
 func silentCheck(t *testing.T, b *browser) string {
 	t.Helper()

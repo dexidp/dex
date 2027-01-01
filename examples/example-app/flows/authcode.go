@@ -1,6 +1,7 @@
 package flows
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -90,32 +91,45 @@ func (s *Tester) shouldCheckProvider(st session.State) bool {
 }
 
 // refreshIfExpired renews an expired access token, and ends the app's session
-// if the provider will not renew it — a refresh token dex has revoked is as
-// good an answer as a failed session check.
+// if the provider will not renew it: a refresh token dex has revoked is as good
+// an answer as a failed session check.
+//
+// dex rotates refresh tokens, so concurrent page loads take turns, and the
+// result is dropped if the session signed in or out while the request ran.
 func (s *Tester) refreshIfExpired(r *http.Request, sess *session.Session, st session.State) {
 	if st.Token == nil || st.Token.Valid() {
 		return
 	}
+
+	unlock := sess.LockRefresh()
+	defer unlock()
+
+	st = sess.State()
+	if st.Token == nil || st.Token.Valid() {
+		return
+	}
 	if st.Token.RefreshToken == "" {
-		sess.SignOut()
+		sess.SignOutGeneration(st.Generation)
 		return
 	}
 
-	ctx := oidc.ClientContext(r.Context(), s.http)
+	// A browser that gives up on the page must not abort the request: dex may
+	// already have rotated the refresh token.
+	ctx := oidc.ClientContext(context.WithoutCancel(r.Context()), s.http)
 	token, err := s.oauth2Config(nil).TokenSource(ctx, st.Token).Token()
 	if err != nil {
 		slog.Error("refreshing expired token", "err", err)
-		sess.SignOut()
+		sess.SignOutGeneration(st.Generation)
 		return
 	}
 
-	claims, rawIDToken, err := s.claimsFromToken(r, token)
+	claims, rawIDToken, err := s.claimsFromToken(ctx, token)
 	if err != nil {
 		slog.Error("verifying refreshed token", "err", err)
-		sess.SignOut()
+		sess.SignOutGeneration(st.Generation)
 		return
 	}
-	sess.SignIn(claims, token, rawIDToken)
+	sess.ApplyRefresh(st.Generation, claims, token, rawIDToken)
 }
 
 // handleLogin starts the authorization code flow.
@@ -248,7 +262,7 @@ func (s *Tester) completeAuth(w http.ResponseWriter, r *http.Request, sess *sess
 		return fmt.Errorf("failed to get token: %v", err)
 	}
 
-	claims, rawIDToken, err := s.claimsFromToken(r, token)
+	claims, rawIDToken, err := s.claimsFromToken(r.Context(), token)
 	if err != nil {
 		return err
 	}
@@ -278,13 +292,13 @@ func (s *Tester) completeAuth(w http.ResponseWriter, r *http.Request, sess *sess
 // claimsFromToken verifies the ID token in a token response and returns its
 // claims. A response without one is not an error for every grant, so callers
 // that can live without it check the returned raw token instead.
-func (s *Tester) claimsFromToken(r *http.Request, token *oauth2.Token) (*session.UserClaims, string, error) {
+func (s *Tester) claimsFromToken(ctx context.Context, token *oauth2.Token) (*session.UserClaims, string, error) {
 	rawIDToken, ok := token.Extra("id_token").(string)
 	if !ok {
 		return nil, "", fmt.Errorf("no id_token in token response")
 	}
 
-	idToken, err := s.verifier.Verify(r.Context(), rawIDToken)
+	idToken, err := s.verifier.Verify(ctx, rawIDToken)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to verify ID token: %v", err)
 	}

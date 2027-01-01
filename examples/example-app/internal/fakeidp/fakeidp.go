@@ -85,6 +85,9 @@ type Provider struct {
 	tokenRequests []url.Values
 	nonceOverride string
 	slowDowns     int
+	lifetime      int           // of access tokens, in seconds
+	holdRefresh   chan struct{} // closed to let held refresh requests go
+	refreshHeld   chan struct{} // receives when a refresh request is held
 }
 
 // New starts a provider that is shut down when the test ends.
@@ -95,6 +98,7 @@ func New(t testing.TB) *Provider {
 		devices:       make(map[string]*device),
 		accessTokens:  make(map[string]User),
 		refreshTokens: make(map[string]User),
+		lifetime:      3600,
 	}
 
 	mux := http.NewServeMux()
@@ -193,6 +197,27 @@ func (p *Provider) OverrideNonce(nonce string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.nonceOverride = nonce
+}
+
+// SetTokenLifetime sets how long access tokens issued from now on last, in
+// seconds.
+func (p *Provider) SetTokenLifetime(seconds int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lifetime = seconds
+}
+
+// HoldRefreshes makes refresh requests wait until release is called. held
+// receives once for each request that is waiting.
+func (p *Provider) HoldRefreshes() (held <-chan struct{}, release func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	hold := make(chan struct{})
+	p.holdRefresh, p.refreshHeld = hold, make(chan struct{}, 16)
+
+	release = sync.OnceFunc(func() { close(hold) })
+	p.t.Cleanup(release)
+	return p.refreshHeld, release
 }
 
 // TokenRequests returns the form of every token request received so far.
@@ -307,8 +332,17 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 	}
 
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.tokenRequests = append(p.tokenRequests, maps.Clone(r.PostForm))
+	hold, held := p.holdRefresh, p.refreshHeld
+	p.mu.Unlock()
+
+	if hold != nil && r.PostForm.Get("grant_type") == "refresh_token" {
+		held <- struct{}{}
+		<-hold
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
 
 	if !authenticated(r) {
 		oauthError(w, "invalid_client")
@@ -397,7 +431,7 @@ func (p *Provider) issueLocked(w http.ResponseWriter, user User, nonce string) {
 		"refresh_token": refresh,
 		"id_token":      p.IDToken(user, nonce),
 		"token_type":    "bearer",
-		"expires_in":    3600,
+		"expires_in":    p.lifetime,
 	})
 }
 

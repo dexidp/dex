@@ -162,7 +162,7 @@ func (s *Tester) handleDeviceComplete(w http.ResponseWriter, r *http.Request) {
 
 	token := device.Token
 	rawIDToken, _ := token.Extra("id_token").(string)
-	if claims, raw, err := s.claimsFromToken(r, token); err == nil {
+	if claims, raw, err := s.claimsFromToken(r.Context(), token); err == nil {
 		sess.SignIn(claims, token, raw)
 		s.sessions.Rotate(w, sess, s.secureCookies())
 	}
