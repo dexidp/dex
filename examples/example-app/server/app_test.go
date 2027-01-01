@@ -798,7 +798,7 @@ func TestErrorPage(t *testing.T) {
 			"username": {"typed@example.com"}, "password": {"not-the-password"}, "scopes": {"openid", "added:scope"},
 		})
 		expectStatus(t, resp, http.StatusBadRequest)
-		expectContains(t, resp, "invalid_grant", "</html>", `href="/grant/password?retry=1"`, "Change and retry")
+		expectContains(t, resp, "invalid_grant", "</html>", "HTTP status from dex", "400 Bad Request", `href="/grant/password?retry=1"`, "Change and retry")
 		if strings.Contains(resp.body, "not-the-password") {
 			t.Error("the error page shows the password")
 		}
@@ -818,6 +818,7 @@ func TestErrorPage(t *testing.T) {
 		resp := b.get("/callback?error=access_denied&error_description=nope&state=" + q.Get("state"))
 		expectStatus(t, resp, http.StatusBadRequest)
 		expectContains(t, resp, "access_denied", "nope", "typed-connector", `href="/?retry=1"`)
+		expectOwnError(t, resp, true)
 		if strings.Contains(resp.body, q.Get("code_challenge")) {
 			t.Error("the error page shows the code verifier")
 		}
@@ -829,9 +830,27 @@ func TestErrorPage(t *testing.T) {
 			resp := b.get(path)
 			expectStatus(t, resp, http.StatusNotFound)
 			expectContains(t, resp, "</html>")
+			expectOwnError(t, resp, false)
 			if strings.Contains(resp.raw, `href="/" aria-current="page">Authorization code`) {
 				t.Errorf("GET %s marks a navigation item", path)
 			}
+		}
+	})
+
+	t.Run("redirect error in the fragment", func(t *testing.T) {
+		state := query(t, b.loginURL(url.Values{"response_type": {"id_token"}})).Get("state")
+		resp := b.deliver("/callback#error=access_denied&state=" + state)
+		expectStatus(t, resp, http.StatusBadRequest)
+		expectOwnError(t, resp, true)
+	})
+
+	t.Run("the app's own errors", func(t *testing.T) {
+		for _, resp := range []response{
+			b.get("/callback?code=x&state=unknown"),
+			b.post("/login", url.Values{"prompt": {"nope"}}),
+		} {
+			expectStatus(t, resp, http.StatusBadRequest)
+			expectOwnError(t, resp, false)
 		}
 	})
 
@@ -846,6 +865,18 @@ func TestErrorPage(t *testing.T) {
 		expectStatus(t, b.get(callback), http.StatusBadRequest)
 		expectStatus(t, b.get(callback), http.StatusBadRequest)
 	})
+}
+
+// expectOwnError checks an error page shows no status of the provider's, and
+// says "redirect" only for an error that came back on one.
+func expectOwnError(t *testing.T, resp response, redirected bool) {
+	t.Helper()
+	if strings.Contains(resp.body, "HTTP status") {
+		t.Errorf("shows a status the provider did not send: %s", resp.body)
+	}
+	if got := strings.Contains(resp.body, "back on the redirect"); got != redirected {
+		t.Errorf("says it came on the redirect: %v, want %v", got, redirected)
+	}
 }
 
 // silentCheck loads the home page and expects to be sent to the provider.

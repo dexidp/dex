@@ -62,6 +62,30 @@
     </section>
 
     <section>
+        <h2>Response</h2>
+        <div class="form-grid form-grid--4">
+            <div class="form-row">
+                <label for="response_type">response_type</label>
+                <div class="form-control">
+                    <select id="response_type" name="response_type">
+                        {{range .ResponseTypes}}<option value="{{.}}"{{if eq . ($.Form.Get "response_type")}} selected{{end}}>{{.}}</option>{{end}}
+                    </select>
+                    <small class="hint">dex enables values other than code with oauth2.responseTypes in its config.</small>
+                </div>
+            </div>
+            <div class="form-row">
+                <label for="pkce">PKCE</label>
+                <div class="form-control">
+                    <select id="pkce" name="pkce"{{if .Public}} disabled{{end}}>
+                        {{range .PKCEChoices}}<option value="{{.}}"{{if eq . (or ($.Form.Get "pkce") $.DefaultPKCE)}} selected{{end}}>{{.}}</option>{{end}}
+                    </select>
+                    <small class="hint">Used when the response type includes code.{{if .Public}} A public client always sends S256.{{end}}</small>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section>
         <h2>Sign-in at dex</h2>
         <div class="form-grid form-grid--4">
             <div class="form-row">
@@ -97,32 +121,8 @@
             <div class="form-row form-row--wide">
                 <label for="id_token_hint">id_token_hint</label>
                 <div class="form-control">
-                    <textarea id="id_token_hint" name="id_token_hint" rows="2">{{.IDToken}}</textarea>
+                    <textarea id="id_token_hint" name="id_token_hint" rows="4">{{.IDToken}}</textarea>
                     <small class="hint">Prefilled with this app's ID token when signed in. Paste another one to test, or clear it to send none.</small>
-                </div>
-            </div>
-        </div>
-    </section>
-
-    <section>
-        <h2>Response</h2>
-        <div class="form-grid form-grid--4">
-            <div class="form-row">
-                <label for="response_type">response_type</label>
-                <div class="form-control">
-                    <select id="response_type" name="response_type">
-                        {{range .ResponseTypes}}<option value="{{.}}"{{if eq . ($.Form.Get "response_type")}} selected{{end}}>{{.}}</option>{{end}}
-                    </select>
-                    <small class="hint">dex enables values other than code with oauth2.responseTypes in its config.</small>
-                </div>
-            </div>
-            <div class="form-row">
-                <label for="pkce">PKCE</label>
-                <div class="form-control">
-                    <select id="pkce" name="pkce"{{if .Public}} disabled{{end}}>
-                        {{range .PKCEChoices}}<option value="{{.}}"{{if eq . (or ($.Form.Get "pkce") $.DefaultPKCE)}} selected{{end}}>{{.}}</option>{{end}}
-                    </select>
-                    <small class="hint">Used when the response type includes code.{{if .Public}} A public client always sends S256.{{end}}</small>
                 </div>
             </div>
         </div>

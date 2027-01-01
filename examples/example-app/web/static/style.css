@@ -181,7 +181,10 @@ form {
     flex-direction: column;
     gap: var(--s4);
     min-width: 0;
-    padding: 28px var(--s6) 64px;
+    /* Named for the bar below, which has to reach these edges. */
+    --side: var(--s6);
+    --tail: 64px;
+    padding: 28px var(--side) var(--tail);
 }
 
 /* Page head: the h1 and what can be done from here. */
@@ -573,6 +576,7 @@ textarea {
     font-family: var(--mono);
     font-size: 12px;
     max-width: 1120px;
+    overflow-wrap: anywhere;
     resize: vertical;
 }
 
@@ -867,7 +871,9 @@ input[type="checkbox"] {
     }
 
     .container {
-        padding: 20px 16px 48px;
+        --side: var(--s4);
+        --tail: 48px;
+        padding-top: 20px;
     }
 }
 
@@ -926,15 +932,35 @@ input[type="checkbox"] {
     overflow-wrap: anywhere;
 }
 
-/* The front page's form is long: its button stays in view. The scroll padding
-   keeps a field reached by keyboard from ending up underneath. */
+/* The front page's form is long: its button stays in view, as a bar across the
+   main column. The scroll padding keeps a field reached by keyboard from ending
+   up underneath. */
 .form-actions--stuck {
     background: var(--page);
     border-top: 1px solid var(--line);
     bottom: 0;
-    padding: var(--s3) 0;
+    box-shadow: 0 -6px 12px rgb(23 36 47 / 12%);
+    margin: 0 calc(-1 * var(--side));
+    padding: var(--s3) var(--side);
     position: sticky;
     z-index: 1;
+}
+
+/* The shadow says there is more underneath, so it goes once the bar comes to
+   rest, which is the container's bottom padding short of the end of the page.
+   Without scroll timelines it stays. */
+@supports (animation-timeline: scroll()) {
+    .form-actions--stuck {
+        animation: rest linear both;
+        animation-timeline: scroll(root);
+        animation-range: calc(100% - var(--tail) - 1px) calc(100% - var(--tail));
+    }
+
+    @keyframes rest {
+        to {
+            box-shadow: none;
+        }
+    }
 }
 
 html:has(.form-actions--stuck) {

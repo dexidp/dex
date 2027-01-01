@@ -2,7 +2,6 @@ package flows
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -27,7 +26,8 @@ type ErrorPageData struct {
 	web.Page
 	Code        string
 	Description string
-	Status      string // of the provider's answer, else of this page
+	Status      string // of the provider's answer, if it gave one
+	Redirected  bool   // the provider sent the error back on the redirect
 	Raw         string // the provider's answer
 	Request     []session.Param
 	Back        string
@@ -39,7 +39,6 @@ func (s *Tester) fail(w http.ResponseWriter, r *http.Request, f failure) {
 	data := ErrorPageData{
 		Page:        s.page(f.back, f.what),
 		Description: f.err.Error(),
-		Status:      fmt.Sprintf("%d %s", f.status, http.StatusText(f.status)),
 		Back:        f.back,
 	}
 	if f.status == http.StatusNotFound {
@@ -49,8 +48,10 @@ func (s *Tester) fail(w http.ResponseWriter, r *http.Request, f failure) {
 	if errors.As(f.err, &answered) && answered.code != "" {
 		data.Code, data.Description = answered.code, answered.description
 	}
-	if errors.As(f.err, &answered) && answered.status != "" {
-		data.Status, data.Raw = answered.status, web.IndentJSON([]byte(answered.body))
+	if errors.As(f.err, &answered) {
+		// Only an error from a redirect comes without a status.
+		data.Status, data.Redirected = answered.status, answered.status == ""
+		data.Raw = web.IndentJSON([]byte(answered.body))
 	}
 	if u, err := url.Parse(f.authURL); err == nil && f.authURL != "" {
 		q := u.Query()
