@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -2119,4 +2120,82 @@ func TestRememberMeDefault(t *testing.T) {
 // issuer, for tests that exercise Manager behavior under a different config.
 func resetSessions(s *sessionTestServer, cfg *session.Config, issuer url.URL) {
 	s.Sessions = &session.Manager{Storage: s.Storage, Config: cfg, Now: s.Now, Logger: slog.Default(), IssuerURL: oauth2.IssuerURL{URL: issuer}}
+}
+
+func TestTrySessionLogin_SSOMaxAgeDoesNotMutateSession(t *testing.T) {
+	ctx := t.Context()
+	s := newTestSessionServer(t)
+	now := s.Now()
+	staleAuth := now.Add(-2 * time.Hour)
+	oldActivity := now.Add(-30 * time.Minute)
+	oldIdle := now.Add(30 * time.Minute)
+
+	require.NoError(t, s.Storage.CreateClient(ctx, storage.Client{
+		ID:            "client-a",
+		Secret:        "secret",
+		Name:          "Client A",
+		SSOSharedWith: []string{"client-b"},
+	}))
+	require.NoError(t, s.Storage.CreateClient(ctx, storage.Client{
+		ID:     "client-b",
+		Secret: "secret",
+		Name:   "Client B",
+	}))
+	require.NoError(t, s.Storage.CreateUserIdentity(ctx, storage.UserIdentity{
+		UserID:      "user-1",
+		ConnectorID: "mock",
+		Claims:      storage.Claims{UserID: "user-1", Email: "u@example.com"},
+		LastLogin:   now,
+	}))
+	require.NoError(t, s.Storage.CreateAuthSession(ctx, storage.AuthSession{
+		ID:          "test-nonce",
+		Secret:      "test-nonce",
+		UserID:      "user-1",
+		ConnectorID: "mock",
+		ClientStates: map[string]*storage.ClientAuthState{
+			"client-a": {AuthenticatedAt: staleAuth, LastActivity: oldActivity},
+		},
+		CreatedAt:      staleAuth,
+		LastActivity:   oldActivity,
+		IdleExpiry:     oldIdle,
+		AbsoluteExpiry: now.Add(24 * time.Hour),
+	}))
+	authReq := storage.AuthRequest{
+		ID:          "req-sso",
+		ClientID:    "client-b",
+		ConnectorID: "mock",
+		MaxAge:      3600,
+		Expiry:      now.Add(10 * time.Minute),
+	}
+	require.NoError(t, s.Storage.CreateAuthRequest(ctx, authReq))
+
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.AddCookie(&http.Cookie{Name: "dex_session", Value: internal.SessionCookieValue("test-nonce", "test-nonce", nil)})
+	w := httptest.NewRecorder()
+
+	ok := s.trySessionLogin(ctx, r, w, &authReq)
+	assert.False(t, ok, "stale SSO session must not satisfy max_age")
+
+	stored, err := s.Storage.GetAuthSession(ctx, "test-nonce")
+	require.NoError(t, err)
+	assert.NotContains(t, stored.ClientStates, "client-b", "rejected SSO login must not persist target client state")
+	assert.Equal(t, oldActivity, stored.LastActivity, "rejected SSO login must not bump LastActivity")
+	assert.Equal(t, oldIdle, stored.IdleExpiry, "rejected SSO login must not extend IdleExpiry")
+}
+
+func TestTrySessionLogin_MaxAgeDurationOverflow(t *testing.T) {
+	ctx := t.Context()
+	s := newTestSessionServer(t)
+	now := s.Now()
+
+	authReq := setupSessionWithIdentity(t, s, now, now.Add(-1*time.Second))
+	// Exceeds math.MaxInt64 / int64(time.Second), so time.Duration(MaxAge)*time.Second wraps negative.
+	authReq.MaxAge = int(math.MaxInt64/int64(time.Second)) + 1
+
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.AddCookie(&http.Cookie{Name: "dex_session", Value: internal.SessionCookieValue("test-nonce", "test-nonce", nil)})
+	w := httptest.NewRecorder()
+
+	ok := s.trySessionLogin(ctx, r, w, &authReq)
+	assert.True(t, ok, "large valid max_age must not overflow negative and force re-auth")
 }

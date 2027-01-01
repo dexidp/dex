@@ -29,6 +29,9 @@ const (
 	// StepApproved returns to the dispatcher from the consent screen and proves
 	// the user just approved, resolving consent for this request.
 	StepApproved Step = "step:approved"
+	// StepRejected returns to the dispatcher from the consent screen and proves
+	// the user just declined, ending the request with an error to the client.
+	StepRejected Step = "step:rejected"
 )
 
 // Authenticator returns the step of one MFA factor. The id comes from the
