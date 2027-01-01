@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/dexidp/dex/api/v2"
 	"github.com/dexidp/dex/storage"
 )
@@ -31,6 +34,7 @@ func (d dexAPI) GetClient(ctx context.Context, req *api.GetClientReq) (*api.GetC
 			PostLogoutRedirectUris: c.PostLogoutRedirectURIs,
 			RefreshTokenLifetime:   c.RefreshTokenLifetime,
 			InitiateLoginUri:       c.InitiateLoginURI,
+			DefaultScopes:          c.DefaultScopes,
 			Expiry:                 connectorExpiryToProto(c.Expiry),
 		},
 	}, nil
@@ -54,10 +58,14 @@ func (d dexAPI) CreateClient(ctx context.Context, req *api.CreateClientReq) (*ap
 	if err := storage.ValidateGrantTypes(req.Client.GrantTypes); err != nil {
 		return nil, err
 	}
+	if err := storage.ValidateDefaultScopes(req.Client.DefaultScopes); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 	expiry := connectorExpiryFromProto(req.Client.Expiry)
 	if err := d.expiry.Validate(expiry); err != nil {
 		return nil, fmt.Errorf("invalid expiry: %v", err)
 	}
+
 	c := storage.Client{
 		ID:                     req.Client.Id,
 		Secret:                 req.Client.Secret,
@@ -73,6 +81,7 @@ func (d dexAPI) CreateClient(ctx context.Context, req *api.CreateClientReq) (*ap
 		PostLogoutRedirectURIs: req.Client.PostLogoutRedirectUris,
 		RefreshTokenLifetime:   req.Client.RefreshTokenLifetime,
 		InitiateLoginURI:       req.Client.InitiateLoginUri,
+		DefaultScopes:          req.Client.DefaultScopes,
 		Expiry:                 expiry,
 	}
 	if err := d.checkURIs(c); err != nil {
@@ -138,6 +147,9 @@ func (d dexAPI) UpdateClient(ctx context.Context, req *api.UpdateClientReq) (*ap
 	}); err != nil {
 		return nil, err
 	}
+	if err := storage.ValidateDefaultScopes(req.GetNewDefaultScopes().GetValues()); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 
 	err := d.s.UpdateClient(ctx, req.Id, func(old storage.Client) (storage.Client, error) {
 		// The new_* fields carry explicit presence: when set they are applied
@@ -197,6 +209,9 @@ func (d dexAPI) UpdateClient(ctx context.Context, req *api.UpdateClientReq) (*ap
 		if req.InitiateLoginUri != nil {
 			old.InitiateLoginURI = req.GetInitiateLoginUri()
 		}
+		if req.NewDefaultScopes != nil {
+			old.DefaultScopes = req.NewDefaultScopes.Values
+		}
 		if req.NewExpiry != nil {
 			old.Expiry = newExpiry
 		}
@@ -247,6 +262,7 @@ func (d dexAPI) ListClients(ctx context.Context, req *api.ListClientReq) (*api.L
 			PostLogoutRedirectUris: client.PostLogoutRedirectURIs,
 			RefreshTokenLifetime:   client.RefreshTokenLifetime,
 			InitiateLoginUri:       client.InitiateLoginURI,
+			DefaultScopes:          client.DefaultScopes,
 			Expiry:                 connectorExpiryToProto(client.Expiry),
 		}
 		clients = append(clients, &c)

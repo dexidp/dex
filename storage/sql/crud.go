@@ -494,12 +494,12 @@ func (c *conn) UpdateKeys(ctx context.Context, updater func(old storage.Keys) (s
 		if firstUpdate {
 			_, err = tx.Exec(`
 				insert into keys (
-					id, verification_keys, signing_key, signing_key_pub, next_rotation
+					id, verification_keys, signing_key, signing_key_pub, next_rotation, id_tokens_valid_for
 				)
-				values ($1, $2, $3, $4, $5);
+				values ($1, $2, $3, $4, $5, $6);
 			`,
 				keysRowID, encoder(nk.VerificationKeys), encoder(nk.SigningKey),
-				encoder(nk.SigningKeyPub), nk.NextRotation,
+				encoder(nk.SigningKeyPub), nk.NextRotation, nk.IDTokensValidFor,
 			)
 			if err != nil {
 				return fmt.Errorf("insert: %v", err)
@@ -511,11 +511,12 @@ func (c *conn) UpdateKeys(ctx context.Context, updater func(old storage.Keys) (s
 				    verification_keys = $1,
 					signing_key = $2,
 					signing_key_pub = $3,
-					next_rotation = $4
-				where id = $5;
+					next_rotation = $4,
+					id_tokens_valid_for = $5
+				where id = $6;
 			`,
 				encoder(nk.VerificationKeys), encoder(nk.SigningKey),
-				encoder(nk.SigningKeyPub), nk.NextRotation, keysRowID,
+				encoder(nk.SigningKeyPub), nk.NextRotation, nk.IDTokensValidFor, keysRowID,
 			)
 			if err != nil {
 				return fmt.Errorf("update: %v", err)
@@ -532,12 +533,12 @@ func (c *conn) GetKeys(ctx context.Context) (keys storage.Keys, err error) {
 func getKeys(ctx context.Context, q querier) (keys storage.Keys, err error) {
 	err = q.QueryRow(`
 		select
-			verification_keys, signing_key, signing_key_pub, next_rotation
+			verification_keys, signing_key, signing_key_pub, next_rotation, id_tokens_valid_for
 		from keys
 		where id=$1
 	`, keysRowID).Scan(
 		decoder(&keys.VerificationKeys), decoder(&keys.SigningKey),
-		decoder(&keys.SigningKeyPub), &keys.NextRotation,
+		decoder(&keys.SigningKeyPub), &keys.NextRotation, &keys.IDTokensValidFor,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -577,9 +578,10 @@ func (c *conn) UpdateClient(ctx context.Context, id string, updater func(old sto
 				client_credentials_claims = $13,
 				grant_types = $14,
 				initiate_login_uri = $15,
-				expiry = $16
-			where id = $17;
-		`, nc.Secret, encoder(nc.RedirectURIs), encoder(nc.TrustedPeers), nc.Public, nc.Name, nc.LogoURL, encoder(nc.AllowedConnectors), encoder(nc.MFAChain), encoder(nc.PostLogoutRedirectURIs), encoder(nc.SSOSharedWith), nc.BackchannelLogoutURI, nc.RefreshTokenLifetime, encoder(nc.ClientCredentialsClaims), encoder(nc.GrantTypes), nc.InitiateLoginURI, encoder(nc.Expiry), id,
+				default_scopes = $16,
+				expiry = $17
+			where id = $18;
+		`, nc.Secret, encoder(nc.RedirectURIs), encoder(nc.TrustedPeers), nc.Public, nc.Name, nc.LogoURL, encoder(nc.AllowedConnectors), encoder(nc.MFAChain), encoder(nc.PostLogoutRedirectURIs), encoder(nc.SSOSharedWith), nc.BackchannelLogoutURI, nc.RefreshTokenLifetime, encoder(nc.ClientCredentialsClaims), encoder(nc.GrantTypes), nc.InitiateLoginURI, encoder(nc.DefaultScopes), encoder(nc.Expiry), id,
 		)
 		if err != nil {
 			return fmt.Errorf("update client: %w", err)
@@ -591,12 +593,12 @@ func (c *conn) UpdateClient(ctx context.Context, id string, updater func(old sto
 func (c *conn) CreateClient(ctx context.Context, cli storage.Client) error {
 	_, err := c.Exec(`
 		insert into client (
-			id, secret, redirect_uris, trusted_peers, public, name, logo_url, allowed_connectors, mfa_chain, post_logout_redirect_uris, sso_shared_with, backchannel_logout_uri, refresh_token_lifetime, client_credentials_claims, grant_types, initiate_login_uri, expiry
+			id, secret, redirect_uris, trusted_peers, public, name, logo_url, allowed_connectors, mfa_chain, post_logout_redirect_uris, sso_shared_with, backchannel_logout_uri, refresh_token_lifetime, client_credentials_claims, grant_types, initiate_login_uri, default_scopes, expiry
 		)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17);
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18);
 	`,
 		cli.ID, cli.Secret, encoder(cli.RedirectURIs), encoder(cli.TrustedPeers),
-		cli.Public, cli.Name, cli.LogoURL, encoder(cli.AllowedConnectors), encoder(cli.MFAChain), encoder(cli.PostLogoutRedirectURIs), encoder(cli.SSOSharedWith), cli.BackchannelLogoutURI, cli.RefreshTokenLifetime, encoder(cli.ClientCredentialsClaims), encoder(cli.GrantTypes), cli.InitiateLoginURI, encoder(cli.Expiry),
+		cli.Public, cli.Name, cli.LogoURL, encoder(cli.AllowedConnectors), encoder(cli.MFAChain), encoder(cli.PostLogoutRedirectURIs), encoder(cli.SSOSharedWith), cli.BackchannelLogoutURI, cli.RefreshTokenLifetime, encoder(cli.ClientCredentialsClaims), encoder(cli.GrantTypes), cli.InitiateLoginURI, encoder(cli.DefaultScopes), encoder(cli.Expiry),
 	)
 	if err != nil {
 		if c.alreadyExistsCheck(err) {
@@ -610,7 +612,7 @@ func (c *conn) CreateClient(ctx context.Context, cli storage.Client) error {
 func getClient(ctx context.Context, q querier, id string) (storage.Client, error) {
 	return scanClient(q.QueryRow(`
 		select
-			id, secret, redirect_uris, trusted_peers, public, name, logo_url, allowed_connectors, mfa_chain, post_logout_redirect_uris, sso_shared_with, backchannel_logout_uri, refresh_token_lifetime, client_credentials_claims, grant_types, initiate_login_uri, expiry
+			id, secret, redirect_uris, trusted_peers, public, name, logo_url, allowed_connectors, mfa_chain, post_logout_redirect_uris, sso_shared_with, backchannel_logout_uri, refresh_token_lifetime, client_credentials_claims, grant_types, initiate_login_uri, default_scopes, expiry
 	    from client where id = $1;
 	`, id))
 }
@@ -622,7 +624,7 @@ func (c *conn) GetClient(ctx context.Context, id string) (storage.Client, error)
 func (c *conn) ListClients(ctx context.Context) ([]storage.Client, error) {
 	rows, err := c.Query(`
 		select
-			id, secret, redirect_uris, trusted_peers, public, name, logo_url, allowed_connectors, mfa_chain, post_logout_redirect_uris, sso_shared_with, backchannel_logout_uri, refresh_token_lifetime, client_credentials_claims, grant_types, initiate_login_uri, expiry
+			id, secret, redirect_uris, trusted_peers, public, name, logo_url, allowed_connectors, mfa_chain, post_logout_redirect_uris, sso_shared_with, backchannel_logout_uri, refresh_token_lifetime, client_credentials_claims, grant_types, initiate_login_uri, default_scopes, expiry
 		from client;
 	`)
 	if err != nil {
@@ -651,10 +653,11 @@ func scanClient(s scanner) (cli storage.Client, err error) {
 	var ssoSharedWith []byte
 	var clientCredentialsClaims []byte
 	var grantTypes []byte
+	var defaultScopes []byte
 	var expiry []byte
 	err = s.Scan(
 		&cli.ID, &cli.Secret, decoder(&cli.RedirectURIs), decoder(&cli.TrustedPeers),
-		&cli.Public, &cli.Name, &cli.LogoURL, &allowedConnectors, &mfaChain, &postLogoutRedirectURIs, &ssoSharedWith, &cli.BackchannelLogoutURI, &cli.RefreshTokenLifetime, &clientCredentialsClaims, &grantTypes, &cli.InitiateLoginURI, &expiry,
+		&cli.Public, &cli.Name, &cli.LogoURL, &allowedConnectors, &mfaChain, &postLogoutRedirectURIs, &ssoSharedWith, &cli.BackchannelLogoutURI, &cli.RefreshTokenLifetime, &clientCredentialsClaims, &grantTypes, &cli.InitiateLoginURI, &defaultScopes, &expiry,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -670,6 +673,11 @@ func scanClient(s scanner) (cli storage.Client, err error) {
 	if len(grantTypes) > 0 {
 		if err := json.Unmarshal(grantTypes, &cli.GrantTypes); err != nil {
 			return cli, fmt.Errorf("unmarshal client grant types: %v", err)
+		}
+	}
+	if len(defaultScopes) > 0 {
+		if err := json.Unmarshal(defaultScopes, &cli.DefaultScopes); err != nil {
+			return cli, fmt.Errorf("unmarshal client default scopes: %v", err)
 		}
 	}
 	if len(mfaChain) > 0 {

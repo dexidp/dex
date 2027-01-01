@@ -288,6 +288,7 @@ type Client struct {
 
 	AllowedConnectors []string `json:"allowedConnectors,omitempty"`
 	GrantTypes        []string `json:"grantTypes,omitempty"`
+	DefaultScopes     []string `json:"defaultScopes,omitempty"`
 
 	MFAChain []string `json:"mfaChain,omitempty"`
 
@@ -333,6 +334,7 @@ func (cli *client) fromStorageClient(c storage.Client) Client {
 		LogoURL:                 c.LogoURL,
 		AllowedConnectors:       c.AllowedConnectors,
 		GrantTypes:              c.GrantTypes,
+		DefaultScopes:           c.DefaultScopes,
 		MFAChain:                c.MFAChain,
 		PostLogoutRedirectURIs:  c.PostLogoutRedirectURIs,
 		SSOSharedWith:           c.SSOSharedWith,
@@ -355,6 +357,7 @@ func toStorageClient(c Client) storage.Client {
 		LogoURL:                 c.LogoURL,
 		AllowedConnectors:       c.AllowedConnectors,
 		GrantTypes:              c.GrantTypes,
+		DefaultScopes:           c.DefaultScopes,
 		MFAChain:                c.MFAChain,
 		PostLogoutRedirectURIs:  c.PostLogoutRedirectURIs,
 		SSOSharedWith:           c.SSOSharedWith,
@@ -742,6 +745,9 @@ type Keys struct {
 	//
 	// For caching purposes, implementations MUST NOT update keys before this time.
 	NextRotation time.Time `json:"nextRotation"`
+
+	// The longest ID token lifetime configured on the instances that use the signing key, in nanoseconds.
+	IDTokensValidFor time.Duration `json:"idTokensValidFor,omitempty"`
 }
 
 func (cli *client) fromStorageKeys(keys storage.Keys) Keys {
@@ -758,6 +764,7 @@ func (cli *client) fromStorageKeys(keys storage.Keys) Keys {
 		SigningKeyPub:    keys.SigningKeyPub,
 		VerificationKeys: keys.VerificationKeys,
 		NextRotation:     keys.NextRotation,
+		IDTokensValidFor: keys.IDTokensValidFor,
 	}
 }
 
@@ -767,6 +774,7 @@ func toStorageKeys(keys Keys) storage.Keys {
 		SigningKeyPub:    keys.SigningKeyPub,
 		VerificationKeys: keys.VerificationKeys,
 		NextRotation:     keys.NextRotation,
+		IDTokensValidFor: keys.IDTokensValidFor,
 	}
 }
 

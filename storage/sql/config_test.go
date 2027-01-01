@@ -1,11 +1,14 @@
 package sql
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,6 +74,7 @@ func testDB(t *testing.T, o opener, withTransactions, withConcurrentTests bool) 
 	withTimeout(time.Minute*1, func() {
 		conformance.RunTests(t, newStorage)
 	})
+	t.Run("UserKeysAreExact", func(t *testing.T) { testUserKeysAreExact(t, newStorage(t)) })
 
 	if withTransactions {
 		withTimeout(time.Minute*1, func() {
@@ -82,6 +86,49 @@ func testDB(t *testing.T, o opener, withTransactions, withConcurrentTests bool) 
 		withTimeout(time.Minute*1, func() {
 			conformance.RunConcurrencyTests(t, newStorage)
 		})
+	}
+}
+
+// testUserKeysAreExact checks that users whose IDs differ only in case, accents
+// or trailing spaces do not share a row. It is not a conformance test because etcd
+// lowercases these keys.
+func testUserKeysAreExact(t *testing.T, s storage.Storage) {
+	ctx := t.Context()
+	now := time.Now().UTC().Round(time.Millisecond)
+	userIDs := []string{"rene", "Rene", "ren\u00e9", "rene "}
+
+	for _, id := range userIDs {
+		if err := s.CreateOfflineSessions(ctx, storage.OfflineSessions{
+			UserID: id, ConnID: "ldap", Refresh: map[string]*storage.RefreshTokenRef{}, ConnectorData: []byte(id),
+		}); err != nil {
+			t.Fatalf("create offline session %q: %v", id, err)
+		}
+		defer s.DeleteOfflineSessions(ctx, id, "ldap")
+		if err := s.CreateUserIdentity(ctx, storage.UserIdentity{
+			UserID: id, ConnectorID: "ldap", Claims: storage.Claims{UserID: id}, CreatedAt: now, LastLogin: now,
+		}); err != nil {
+			t.Fatalf("create user identity %q: %v", id, err)
+		}
+		defer s.DeleteUserIdentity(ctx, id, "ldap")
+	}
+	for _, id := range userIDs {
+		session, err := s.GetOfflineSessions(ctx, id, "ldap")
+		if err != nil {
+			t.Fatalf("get offline session %q: %v", id, err)
+		}
+		if got := string(session.ConnectorData); got != id {
+			t.Errorf("offline session %q: got data of %q", id, got)
+		}
+		identity, err := s.GetUserIdentity(ctx, id, "ldap")
+		if err != nil {
+			t.Fatalf("get user identity %q: %v", id, err)
+		}
+		if identity.Claims.UserID != id {
+			t.Errorf("user identity %q: got claims of %q", id, identity.Claims.UserID)
+		}
+	}
+	if _, err := s.GetOfflineSessions(ctx, "RENE", "ldap"); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("get offline session %q: expected not found, got %v", "RENE", err)
 	}
 }
 
@@ -281,6 +328,11 @@ func TestMySQL(t *testing.T) {
 		},
 	}
 	testDB(t, s, true, false)
+	t.Run("KeyMigration", func(t *testing.T) { testMySQLKeyMigration(t, *s, "latin1", "") })
+	t.Run("KeyMigrationBinary", func(t *testing.T) { testMySQLKeyMigration(t, *s, "utf8mb4 collate utf8mb4_bin", "") })
+	t.Run("KeyMigrationMixed", func(t *testing.T) {
+		testMySQLKeyMigration(t, *s, "utf8mb4 collate utf8mb4_unicode_ci", "utf8mb4_general_ci")
+	})
 }
 
 const testMySQL8Env = "DEX_MYSQL8_HOST"
@@ -318,4 +370,99 @@ func TestMySQL8(t *testing.T) {
 		},
 	}
 	testDB(t, s, true, false)
+	t.Run("KeyMigration", func(t *testing.T) { testMySQLKeyMigration(t, *s, "latin1", "") })
+	t.Run("KeyMigrationBinary", func(t *testing.T) { testMySQLKeyMigration(t, *s, "utf8mb4 collate utf8mb4_bin", "") })
+	t.Run("KeyMigrationMixed", func(t *testing.T) {
+		testMySQLKeyMigration(t, *s, "utf8mb4 collate utf8mb4_unicode_ci", "utf8mb4_general_ci")
+	})
+}
+
+// testMySQLKeyMigration checks that the migration to binary keys keeps the rows
+// wherever a previous attempt was interrupted. If tableCollation is set, the older
+// tables use it instead of the default of the database.
+func testMySQLKeyMigration(t *testing.T, s MySQL, charset, tableCollation string) {
+	ctx := t.Context()
+	logger := slog.New(slog.DiscardHandler)
+	const database, userID = "dex_key_migration", "ren\u00e9"
+
+	admin, err := s.open(logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	defer admin.Exec("drop database if exists " + database)
+	for _, stmt := range []string{"drop database if exists " + database, "create database " + database + " character set " + charset} {
+		if _, err := admin.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	last := slices.IndexFunc(migrations, func(m migration) bool {
+		return m.flavor == &flavorMySQL && strings.Contains(strings.Join(m.stmts, ""), "varbinary")
+	})
+	all := migrations
+	migrations = all[:last]
+	s.Database = database
+	old, err := s.open(logger)
+	migrations = all
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+
+	// "LDAP" is another spelling of "ldap", or with a binary collation another connector.
+	conns := map[string]string{"LDAP": "ldap"}
+	if tableCollation != "" {
+		for _, table := range []string{"connector", "offline_session", "refresh_token"} {
+			if _, err := old.Exec("alter table " + table + " convert to character set utf8mb4 collate " + tableCollation); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if strings.HasSuffix(charset, "_bin") {
+		conns = map[string]string{"LDAP": "LDAP", "ldap": "ldap"}
+	}
+	now := time.Now().UTC().Round(time.Millisecond)
+	for stored, connID := range conns {
+		if err := old.CreateConnector(ctx, storage.Connector{ID: connID, Type: "ldap", Name: connID}); err != nil {
+			t.Fatal(err)
+		}
+		if err := old.CreateUserIdentity(ctx, storage.UserIdentity{UserID: userID, ConnectorID: stored, CreatedAt: now, LastLogin: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := old.CreateOfflineSessions(ctx, storage.OfflineSessions{UserID: userID, ConnID: stored, ConnectorData: []byte(connID)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	stmts := all[last].stmts
+	for n := range stmts {
+		err := old.ExecTx(func(tx *trans) error {
+			for _, stmt := range stmts[:n] {
+				if _, err := tx.Exec(stmt); err != nil {
+					return fmt.Errorf("%s: %v", stmt, err)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("attempt interrupted after %d statements: %v", n, err)
+		}
+	}
+
+	migrated, err := s.open(logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrated.Close()
+	for _, connID := range conns {
+		if _, err := migrated.GetUserIdentity(ctx, userID, connID); err != nil {
+			t.Errorf("get user identity of %q: %v", connID, err)
+		}
+		if session, err := migrated.GetOfflineSessions(ctx, userID, connID); err != nil {
+			t.Errorf("get offline session of %q: %v", connID, err)
+		} else if got := string(session.ConnectorData); got != connID {
+			t.Errorf("offline session of %q: got data of %q", connID, got)
+		}
+	}
 }

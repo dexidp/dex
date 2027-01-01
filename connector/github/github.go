@@ -9,7 +9,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,6 +56,9 @@ type Config struct {
 	LoadAllGroups        bool   `json:"loadAllGroups"`
 	UseLoginAsID         bool   `json:"useLoginAsID"`
 	PreferredEmailDomain string `json:"preferredEmailDomain"`
+	// InheritedTeams adds the parents of the user's teams, at every level, to the
+	// groups. Members of a child team then also pass a filter that lists its parent.
+	InheritedTeams bool `json:"inheritedTeams"`
 }
 
 // Org holds org-team filters, in which teams are optional.
@@ -89,6 +94,7 @@ func (c *Config) Open(id string, logger *slog.Logger) (connector.Connector, erro
 		logger:               logger.With(slog.Group("connector", "type", "github", "id", id)),
 		useLoginAsID:         c.UseLoginAsID,
 		preferredEmailDomain: c.PreferredEmailDomain,
+		inheritedTeams:       c.InheritedTeams,
 	}
 
 	if c.HostName != "" {
@@ -167,6 +173,8 @@ type githubConnector struct {
 	useLoginAsID bool
 	// the domain to be preferred among the user's emails. e.g. "github.com"
 	preferredEmailDomain string
+	// if set to true, parents of the user's teams are added to the groups
+	inheritedTeams bool
 }
 
 // groupsRequired returns whether dex requires GitHub's 'read:org' scope. Dex
@@ -779,6 +787,9 @@ type team struct {
 	Name string `json:"name"`
 	Org  org    `json:"organization"`
 	Slug string `json:"slug"`
+	// Parent is set for nested teams. GitHub returns only the direct parent, and
+	// without its organization or its own parent.
+	Parent *team `json:"parent"`
 }
 
 type org struct {
@@ -818,7 +829,57 @@ func (c *githubConnector) userTeams(ctx context.Context, client *http.Client) ([
 		}
 	}
 
+	if c.inheritedTeams {
+		return c.addParentTeams(ctx, client, allTeams)
+	}
 	return allTeams, nil
+}
+
+// addParentTeams appends all ancestors of the given teams, each one once.
+func (c *githubConnector) addParentTeams(ctx context.Context, client *http.Client, teams []team) ([]team, error) {
+	key := func(orgName, slug string) string {
+		return strings.ToLower(orgName) + "/" + slug
+	}
+
+	seen := make(map[string]struct{}, len(teams))
+	for _, t := range teams {
+		seen[key(t.Org.Login, t.Slug)] = struct{}{}
+	}
+
+	// Appended parents are visited too, so the loop walks up to the top level.
+	for i := 0; i < len(teams); i++ {
+		child := teams[i]
+		if child.Parent == nil || !c.orgConfigured(child.Org.Login) {
+			continue
+		}
+		k := key(child.Org.Login, child.Parent.Slug)
+		if _, ok := seen[k]; ok {
+			continue
+		}
+		seen[k] = struct{}{}
+
+		// https://docs.github.com/en/rest/teams/teams?apiVersion=2026-03-10#get-a-team-by-name
+		var parent team
+		apiURL := c.apiURL + "/orgs/" + url.PathEscape(child.Org.Login) + "/teams/" + url.PathEscape(child.Parent.Slug)
+		if _, err := get(ctx, client, apiURL, &parent); err != nil {
+			return nil, fmt.Errorf("github: get parent team %q of org %q: %w", child.Parent.Slug, child.Org.Login, err)
+		}
+		parent.Org = child.Org
+		teams = append(teams, parent)
+	}
+
+	return teams, nil
+}
+
+// orgConfigured reports whether teams of the org can end up in the groups. The
+// user's other orgs are skipped, so an error there doesn't break the login.
+func (c *githubConnector) orgConfigured(name string) bool {
+	if len(c.orgs) == 0 && c.org == "" {
+		return true
+	}
+	return strings.EqualFold(c.org, name) || slices.ContainsFunc(c.orgs, func(o Org) bool {
+		return strings.EqualFold(o.Name, name)
+	})
 }
 
 // filterTeamsByOrg returns group claims for the teams that belong to the organization.

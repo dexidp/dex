@@ -40,9 +40,17 @@ func (h *Handler) handleContinue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A step returns with the "continue" verifier (login, MFA) or the "approved"
-	// verifier (consent). The latter proves the user just approved, so consent is
-	// resolved for this request even under prompt=consent / ForceApprovalPrompt.
+	// The "rejected" verifier (consent) proves the user just declined, which ends
+	// the request.
+	if internal.VerifyStep(authReq, mac, internal.StepRejected) {
+		h.writeRejection(w, r, authReq)
+		return
+	}
+
+	// Otherwise a step returns with the "continue" verifier (login, MFA) or the
+	// "approved" verifier (consent). The latter proves the user just approved, so
+	// consent is resolved for this request even under prompt=consent /
+	// ForceApprovalPrompt.
 	consentApproved := internal.VerifyStep(authReq, mac, internal.StepApproved)
 	if !consentApproved && !internal.VerifyStep(authReq, mac, internal.StepContinue) {
 		h.renderError(r, w, http.StatusUnauthorized, "Unauthorized request")

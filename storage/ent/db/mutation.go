@@ -6246,6 +6246,8 @@ type KeysMutation struct {
 	signing_key             *jose.JSONWebKey
 	signing_key_pub         *jose.JSONWebKey
 	next_rotation           *time.Time
+	id_tokens_valid_for     *time.Duration
+	addid_tokens_valid_for  *time.Duration
 	clearedFields           map[string]struct{}
 	done                    bool
 	oldValue                func(context.Context) (*Keys, error)
@@ -6515,6 +6517,62 @@ func (m *KeysMutation) ResetNextRotation() {
 	m.next_rotation = nil
 }
 
+// SetIDTokensValidFor sets the "id_tokens_valid_for" field.
+func (m *KeysMutation) SetIDTokensValidFor(t time.Duration) {
+	m.id_tokens_valid_for = &t
+	m.addid_tokens_valid_for = nil
+}
+
+// IDTokensValidFor returns the value of the "id_tokens_valid_for" field in the mutation.
+func (m *KeysMutation) IDTokensValidFor() (r time.Duration, exists bool) {
+	v := m.id_tokens_valid_for
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIDTokensValidFor returns the old "id_tokens_valid_for" field's value of the Keys entity.
+// If the Keys object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *KeysMutation) OldIDTokensValidFor(ctx context.Context) (v time.Duration, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIDTokensValidFor is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIDTokensValidFor requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIDTokensValidFor: %w", err)
+	}
+	return oldValue.IDTokensValidFor, nil
+}
+
+// AddIDTokensValidFor adds t to the "id_tokens_valid_for" field.
+func (m *KeysMutation) AddIDTokensValidFor(t time.Duration) {
+	if m.addid_tokens_valid_for != nil {
+		*m.addid_tokens_valid_for += t
+	} else {
+		m.addid_tokens_valid_for = &t
+	}
+}
+
+// AddedIDTokensValidFor returns the value that was added to the "id_tokens_valid_for" field in this mutation.
+func (m *KeysMutation) AddedIDTokensValidFor() (r time.Duration, exists bool) {
+	v := m.addid_tokens_valid_for
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetIDTokensValidFor resets all changes to the "id_tokens_valid_for" field.
+func (m *KeysMutation) ResetIDTokensValidFor() {
+	m.id_tokens_valid_for = nil
+	m.addid_tokens_valid_for = nil
+}
+
 // Where appends a list predicates to the KeysMutation builder.
 func (m *KeysMutation) Where(ps ...predicate.Keys) {
 	m.predicates = append(m.predicates, ps...)
@@ -6549,7 +6607,7 @@ func (m *KeysMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *KeysMutation) Fields() []string {
-	fields := make([]string, 0, 4)
+	fields := make([]string, 0, 5)
 	if m.verification_keys != nil {
 		fields = append(fields, keys.FieldVerificationKeys)
 	}
@@ -6561,6 +6619,9 @@ func (m *KeysMutation) Fields() []string {
 	}
 	if m.next_rotation != nil {
 		fields = append(fields, keys.FieldNextRotation)
+	}
+	if m.id_tokens_valid_for != nil {
+		fields = append(fields, keys.FieldIDTokensValidFor)
 	}
 	return fields
 }
@@ -6578,6 +6639,8 @@ func (m *KeysMutation) Field(name string) (ent.Value, bool) {
 		return m.SigningKeyPub()
 	case keys.FieldNextRotation:
 		return m.NextRotation()
+	case keys.FieldIDTokensValidFor:
+		return m.IDTokensValidFor()
 	}
 	return nil, false
 }
@@ -6595,6 +6658,8 @@ func (m *KeysMutation) OldField(ctx context.Context, name string) (ent.Value, er
 		return m.OldSigningKeyPub(ctx)
 	case keys.FieldNextRotation:
 		return m.OldNextRotation(ctx)
+	case keys.FieldIDTokensValidFor:
+		return m.OldIDTokensValidFor(ctx)
 	}
 	return nil, fmt.Errorf("unknown Keys field %s", name)
 }
@@ -6632,6 +6697,13 @@ func (m *KeysMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetNextRotation(v)
 		return nil
+	case keys.FieldIDTokensValidFor:
+		v, ok := value.(time.Duration)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIDTokensValidFor(v)
+		return nil
 	}
 	return fmt.Errorf("unknown Keys field %s", name)
 }
@@ -6639,13 +6711,21 @@ func (m *KeysMutation) SetField(name string, value ent.Value) error {
 // AddedFields returns all numeric fields that were incremented/decremented during
 // this mutation.
 func (m *KeysMutation) AddedFields() []string {
-	return nil
+	var fields []string
+	if m.addid_tokens_valid_for != nil {
+		fields = append(fields, keys.FieldIDTokensValidFor)
+	}
+	return fields
 }
 
 // AddedField returns the numeric value that was incremented/decremented on a field
 // with the given name. The second boolean return value indicates that this field
 // was not set, or was not defined in the schema.
 func (m *KeysMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case keys.FieldIDTokensValidFor:
+		return m.AddedIDTokensValidFor()
+	}
 	return nil, false
 }
 
@@ -6654,6 +6734,13 @@ func (m *KeysMutation) AddedField(name string) (ent.Value, bool) {
 // type.
 func (m *KeysMutation) AddField(name string, value ent.Value) error {
 	switch name {
+	case keys.FieldIDTokensValidFor:
+		v, ok := value.(time.Duration)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddIDTokensValidFor(v)
+		return nil
 	}
 	return fmt.Errorf("unknown Keys numeric field %s", name)
 }
@@ -6692,6 +6779,9 @@ func (m *KeysMutation) ResetField(name string) error {
 		return nil
 	case keys.FieldNextRotation:
 		m.ResetNextRotation()
+		return nil
+	case keys.FieldIDTokensValidFor:
+		m.ResetIDTokensValidFor()
 		return nil
 	}
 	return fmt.Errorf("unknown Keys field %s", name)
@@ -6773,6 +6863,8 @@ type OAuth2ClientMutation struct {
 	refresh_token_lifetime          *string
 	initiate_login_uri              *string
 	client_credentials_claims       **storage.ClientCredentialsClaims
+	default_scopes                  *[]string
+	appenddefault_scopes            []string
 	expiry                          **storage.ConnectorExpiry
 	clearedFields                   map[string]struct{}
 	done                            bool
@@ -7679,6 +7771,71 @@ func (m *OAuth2ClientMutation) ResetClientCredentialsClaims() {
 	delete(m.clearedFields, oauth2client.FieldClientCredentialsClaims)
 }
 
+// SetDefaultScopes sets the "default_scopes" field.
+func (m *OAuth2ClientMutation) SetDefaultScopes(s []string) {
+	m.default_scopes = &s
+	m.appenddefault_scopes = nil
+}
+
+// DefaultScopes returns the value of the "default_scopes" field in the mutation.
+func (m *OAuth2ClientMutation) DefaultScopes() (r []string, exists bool) {
+	v := m.default_scopes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDefaultScopes returns the old "default_scopes" field's value of the OAuth2Client entity.
+// If the OAuth2Client object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *OAuth2ClientMutation) OldDefaultScopes(ctx context.Context) (v []string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDefaultScopes is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDefaultScopes requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDefaultScopes: %w", err)
+	}
+	return oldValue.DefaultScopes, nil
+}
+
+// AppendDefaultScopes adds s to the "default_scopes" field.
+func (m *OAuth2ClientMutation) AppendDefaultScopes(s []string) {
+	m.appenddefault_scopes = append(m.appenddefault_scopes, s...)
+}
+
+// AppendedDefaultScopes returns the list of values that were appended to the "default_scopes" field in this mutation.
+func (m *OAuth2ClientMutation) AppendedDefaultScopes() ([]string, bool) {
+	if len(m.appenddefault_scopes) == 0 {
+		return nil, false
+	}
+	return m.appenddefault_scopes, true
+}
+
+// ClearDefaultScopes clears the value of the "default_scopes" field.
+func (m *OAuth2ClientMutation) ClearDefaultScopes() {
+	m.default_scopes = nil
+	m.appenddefault_scopes = nil
+	m.clearedFields[oauth2client.FieldDefaultScopes] = struct{}{}
+}
+
+// DefaultScopesCleared returns if the "default_scopes" field was cleared in this mutation.
+func (m *OAuth2ClientMutation) DefaultScopesCleared() bool {
+	_, ok := m.clearedFields[oauth2client.FieldDefaultScopes]
+	return ok
+}
+
+// ResetDefaultScopes resets all changes to the "default_scopes" field.
+func (m *OAuth2ClientMutation) ResetDefaultScopes() {
+	m.default_scopes = nil
+	m.appenddefault_scopes = nil
+	delete(m.clearedFields, oauth2client.FieldDefaultScopes)
+}
+
 // SetExpiry sets the "expiry" field.
 func (m *OAuth2ClientMutation) SetExpiry(se *storage.ConnectorExpiry) {
 	m.expiry = &se
@@ -7762,7 +7919,7 @@ func (m *OAuth2ClientMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *OAuth2ClientMutation) Fields() []string {
-	fields := make([]string, 0, 16)
+	fields := make([]string, 0, 17)
 	if m.secret != nil {
 		fields = append(fields, oauth2client.FieldSecret)
 	}
@@ -7808,6 +7965,9 @@ func (m *OAuth2ClientMutation) Fields() []string {
 	if m.client_credentials_claims != nil {
 		fields = append(fields, oauth2client.FieldClientCredentialsClaims)
 	}
+	if m.default_scopes != nil {
+		fields = append(fields, oauth2client.FieldDefaultScopes)
+	}
 	if m.expiry != nil {
 		fields = append(fields, oauth2client.FieldExpiry)
 	}
@@ -7849,6 +8009,8 @@ func (m *OAuth2ClientMutation) Field(name string) (ent.Value, bool) {
 		return m.InitiateLoginURI()
 	case oauth2client.FieldClientCredentialsClaims:
 		return m.ClientCredentialsClaims()
+	case oauth2client.FieldDefaultScopes:
+		return m.DefaultScopes()
 	case oauth2client.FieldExpiry:
 		return m.Expiry()
 	}
@@ -7890,6 +8052,8 @@ func (m *OAuth2ClientMutation) OldField(ctx context.Context, name string) (ent.V
 		return m.OldInitiateLoginURI(ctx)
 	case oauth2client.FieldClientCredentialsClaims:
 		return m.OldClientCredentialsClaims(ctx)
+	case oauth2client.FieldDefaultScopes:
+		return m.OldDefaultScopes(ctx)
 	case oauth2client.FieldExpiry:
 		return m.OldExpiry(ctx)
 	}
@@ -8006,6 +8170,13 @@ func (m *OAuth2ClientMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetClientCredentialsClaims(v)
 		return nil
+	case oauth2client.FieldDefaultScopes:
+		v, ok := value.([]string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDefaultScopes(v)
+		return nil
 	case oauth2client.FieldExpiry:
 		v, ok := value.(*storage.ConnectorExpiry)
 		if !ok {
@@ -8076,6 +8247,9 @@ func (m *OAuth2ClientMutation) ClearedFields() []string {
 	if m.FieldCleared(oauth2client.FieldClientCredentialsClaims) {
 		fields = append(fields, oauth2client.FieldClientCredentialsClaims)
 	}
+	if m.FieldCleared(oauth2client.FieldDefaultScopes) {
+		fields = append(fields, oauth2client.FieldDefaultScopes)
+	}
 	if m.FieldCleared(oauth2client.FieldExpiry) {
 		fields = append(fields, oauth2client.FieldExpiry)
 	}
@@ -8125,6 +8299,9 @@ func (m *OAuth2ClientMutation) ClearField(name string) error {
 		return nil
 	case oauth2client.FieldClientCredentialsClaims:
 		m.ClearClientCredentialsClaims()
+		return nil
+	case oauth2client.FieldDefaultScopes:
+		m.ClearDefaultScopes()
 		return nil
 	case oauth2client.FieldExpiry:
 		m.ClearExpiry()
@@ -8181,6 +8358,9 @@ func (m *OAuth2ClientMutation) ResetField(name string) error {
 		return nil
 	case oauth2client.FieldClientCredentialsClaims:
 		m.ResetClientCredentialsClaims()
+		return nil
+	case oauth2client.FieldDefaultScopes:
+		m.ResetDefaultScopes()
 		return nil
 	case oauth2client.FieldExpiry:
 		m.ResetExpiry()

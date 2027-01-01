@@ -4,7 +4,8 @@ package authflow
 // the request is fully authorized: it mints the auth code and, for
 // implicit/hybrid flows, the access and ID tokens, then redirects the browser
 // back to the client (or renders the out-of-band page). This is the issuance
-// half of the authorize endpoint — fosite's WriteAuthorizeResponse.
+// half of the authorize endpoint — fosite's WriteAuthorizeResponse. It also writes
+// the error response when the user declines.
 
 import (
 	"context"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/dexidp/dex/server/oauth2"
@@ -40,22 +42,11 @@ func (h *Handler) writeResponse(w http.ResponseWriter, r *http.Request, authReq 
 	}
 	h.Sessions.UpdateTokenIssuedAt(r, authReq.ClientID)
 
-	ctx := r.Context()
-	if h.Now().After(authReq.Expiry) {
-		h.renderLoginExpired(r, w)
+	if !h.consumeAuthRequest(w, r, authReq) {
 		return
 	}
 
-	if err := h.Storage.DeleteAuthRequest(ctx, authReq.ID); err != nil {
-		if err != storage.ErrNotFound {
-			h.Logger.ErrorContext(r.Context(), "Failed to delete authorization request", "err", err)
-			h.renderError(r, w, http.StatusInternalServerError, "Internal server error.")
-		} else {
-			// Another request completed this auth request, or garbage collection removed it.
-			h.renderLoginExpired(r, w)
-		}
-		return
-	}
+	ctx := r.Context()
 	u, err := url.Parse(authReq.RedirectURI)
 	if err != nil {
 		h.renderError(r, w, http.StatusInternalServerError, "Invalid redirect URI.")
@@ -84,6 +75,7 @@ func (h *Handler) writeResponse(w http.ResponseWriter, r *http.Request, authReq 
 		if resp.accessToken != "" {
 			v.Set("access_token", resp.accessToken)
 			v.Set("token_type", "bearer")
+			v.Set("scope", strings.Join(authReq.Scopes, " "))
 			// The hybrid flow with "code token" or "code id_token token" doesn't return an
 			// "expires_in" value. If "code" wasn't provided, indicating the implicit flow,
 			// don't add it.
@@ -109,6 +101,7 @@ func (h *Handler) writeResponse(w http.ResponseWriter, r *http.Request, authReq 
 		//   Location: https://client.example.org/cb#
 		//     access_token=SlAV32hkKG
 		//     &token_type=bearer
+		//     &scope=openid+profile
 		//     &id_token=eyJ0 ... NiJ9.eyJ1c ... I6IjIifX0.DeWt4Qu ... ZXso
 		//     &expires_in=3600
 		//     &state=af0ifjsldkj
@@ -134,6 +127,42 @@ func (h *Handler) writeResponse(w http.ResponseWriter, r *http.Request, authReq 
 	}
 
 	http.Redirect(w, r, u.String(), http.StatusSeeOther)
+}
+
+// writeRejection ends an auth request the user declined on the consent screen. The
+// client learns about it through an "access_denied" error (RFC 6749 sections
+// 4.1.2.1 and 4.2.2.1); an out-of-band client has nowhere to be redirected to, so
+// the user gets a page instead.
+func (h *Handler) writeRejection(w http.ResponseWriter, r *http.Request, authReq storage.AuthRequest) {
+	if !h.consumeAuthRequest(w, r, authReq) {
+		return
+	}
+	if authReq.RedirectURI == oauth2.RedirectURIOOB {
+		h.renderError(r, w, http.StatusForbidden, "Approval rejected.")
+		return
+	}
+	h.redirectWithError(w, r, &authReq, oauth2.AccessDenied, "User denied the request")
+}
+
+// consumeAuthRequest deletes the auth request before it is answered, so that it is
+// answered only once. It returns false, after rendering the error page itself, if
+// the request expired or is already gone.
+func (h *Handler) consumeAuthRequest(w http.ResponseWriter, r *http.Request, authReq storage.AuthRequest) bool {
+	if h.Now().After(authReq.Expiry) {
+		h.renderLoginExpired(r, w)
+		return false
+	}
+	if err := h.Storage.DeleteAuthRequest(r.Context(), authReq.ID); err != nil {
+		if err != storage.ErrNotFound {
+			h.Logger.ErrorContext(r.Context(), "Failed to delete authorization request", "err", err)
+			h.renderError(r, w, http.StatusInternalServerError, "Internal server error.")
+		} else {
+			// Another request completed this auth request, or garbage collection removed it.
+			h.renderLoginExpired(r, w)
+		}
+		return false
+	}
+	return true
 }
 
 // authResponse accumulates the artifacts each response-type handler produces

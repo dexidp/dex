@@ -41,6 +41,8 @@ const (
 	FieldInitiateLoginURI = "initiate_login_uri"
 	// FieldClientCredentialsClaims holds the string denoting the client_credentials_claims field in the database.
 	FieldClientCredentialsClaims = "client_credentials_claims"
+	// FieldDefaultScopes holds the string denoting the default_scopes field in the database.
+	FieldDefaultScopes = "default_scopes"
 	// FieldExpiry holds the string denoting the expiry field in the database.
 	FieldExpiry = "expiry"
 	// Table holds the table name of the oauth2client in the database.
@@ -65,6 +67,7 @@ var Columns = []string{
 	FieldRefreshTokenLifetime,
 	FieldInitiateLoginURI,
 	FieldClientCredentialsClaims,
+	FieldDefaultScopes,
 	FieldExpiry,
 }
 

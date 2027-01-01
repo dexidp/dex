@@ -16,6 +16,7 @@ func toStorageKeys(keys *db.Keys) storage.Keys {
 		SigningKeyPub:    &keys.SigningKeyPub,
 		VerificationKeys: keys.VerificationKeys,
 		NextRotation:     keys.NextRotation,
+		IDTokensValidFor: keys.IDTokensValidFor,
 	}
 }
 
@@ -103,6 +104,7 @@ func toStorageClient(c *db.OAuth2Client) storage.Client {
 		BackchannelLogoutURI:    c.BackchannelLogoutURI,
 		RefreshTokenLifetime:    c.RefreshTokenLifetime,
 		InitiateLoginURI:        c.InitiateLoginURI,
+		DefaultScopes:           c.DefaultScopes,
 		ClientCredentialsClaims: c.ClientCredentialsClaims,
 		Expiry:                  c.Expiry,
 	}

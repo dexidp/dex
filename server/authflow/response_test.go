@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +33,10 @@ func TestAuthResponseState(t *testing.T) {
 		{"implicit flow without state", []string{oauth2.ResponseTypeIDToken, oauth2.ResponseTypeToken}, ""},
 		{"hybrid flow with state", []string{oauth2.ResponseTypeCode, oauth2.ResponseTypeIDToken}, "abc"},
 		{"hybrid flow without state", []string{oauth2.ResponseTypeCode, oauth2.ResponseTypeIDToken}, ""},
+		{"id_token only", []string{oauth2.ResponseTypeIDToken}, ""},
+		{"token only", []string{oauth2.ResponseTypeToken}, ""},
+		{"code token", []string{oauth2.ResponseTypeCode, oauth2.ResponseTypeToken}, ""},
+		{"code id_token token", []string{oauth2.ResponseTypeCode, oauth2.ResponseTypeIDToken, oauth2.ResponseTypeToken}, ""},
 	}
 
 	for _, tc := range tests {
@@ -39,7 +45,7 @@ func TestAuthResponseState(t *testing.T) {
 				ID:            storage.NewID(),
 				ClientID:      "example-app",
 				ResponseTypes: tc.responseTypes,
-				Scopes:        []string{"openid"},
+				Scopes:        []string{"openid", "groups", "email"},
 				RedirectURI:   "https://example.com/callback",
 				State:         tc.state,
 				Nonce:         "nonce",
@@ -58,9 +64,19 @@ func TestAuthResponseState(t *testing.T) {
 			require.NoError(t, err)
 
 			params := u.Query()
-			if len(tc.responseTypes) > 1 {
+			require.NotContains(t, params, "scope")
+			if !slices.Equal(tc.responseTypes, []string{oauth2.ResponseTypeCode}) {
 				params, err = url.ParseQuery(u.EscapedFragment())
 				require.NoError(t, err)
+				require.NotEmpty(t, params)
+			} else {
+				require.Empty(t, u.Fragment)
+			}
+			if slices.Contains(tc.responseTypes, oauth2.ResponseTypeToken) {
+				require.NotEmpty(t, params.Get("access_token"))
+				require.Equal(t, []string{strings.Join(authReq.Scopes, " ")}, params["scope"])
+			} else {
+				require.NotContains(t, params, "scope")
 			}
 			requireState(t, params, tc.state)
 		})

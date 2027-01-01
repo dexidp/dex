@@ -157,6 +157,9 @@ func (c Config) Validate() error {
 		if err := client.ValidateURIs(); err != nil {
 			return fmt.Errorf("staticClients: client %q: %w", client.ID, err)
 		}
+		if err := storage.ValidateDefaultScopes(client.DefaultScopes); err != nil {
+			return fmt.Errorf("staticClients: client %q: %w", client.ID, err)
+		}
 		if err := expirySyntax.Validate(client.Expiry); err != nil {
 			return fmt.Errorf("staticClients: client %q: invalid expiry: %w", client.ID, err)
 		}

@@ -432,7 +432,7 @@ func makeOAuth2Tests(clientID string, clientSecret string, now func() time.Time)
 					}
 
 					ident := connector.Identity{
-						UserID:        "fooid",
+						UserID:        conn.Identity.UserID,
 						Username:      "foo",
 						Email:         "foo@bar.com",
 						EmailVerified: true,

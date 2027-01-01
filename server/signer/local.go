@@ -54,7 +54,7 @@ func (c *LocalConfig) Open(_ context.Context, s storage.Storage, idTokenValidFor
 	}
 	r := &keyRotator{s, strategy, now, logger}
 	return &localSigner{
-		keys:    newKeyCache(s, now),
+		keys:    newKeyCache(s, idTokenValidFor, now),
 		rotator: r,
 		logger:  logger,
 	}, nil

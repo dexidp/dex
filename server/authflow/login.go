@@ -126,7 +126,7 @@ func (h *Handler) handleConnectorLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	scopes := tokens.ParseScopes(authReq.Scopes)
+	scopes := tokens.ConnectorScopes(authReq.Scopes, h.Sessions.Enabled())
 
 	switch r.Method {
 	case http.MethodGet:

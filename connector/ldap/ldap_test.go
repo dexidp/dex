@@ -230,6 +230,60 @@ func TestUsernameWithMultipleAttributes(t *testing.T) {
 	runTests(t, connectLDAP, c, tests)
 }
 
+func TestUsernameWithSpecialCharacters(t *testing.T) {
+	c := &Config{}
+	c.UserSearch.BaseDN = "ou=TestUsernameWithSpecialCharacters,dc=example,dc=org"
+	c.UserSearch.NameAttr = "cn"
+	c.UserSearch.EmailAttr = "mail"
+	c.UserSearch.IDAttr = "DN"
+	c.UserSearch.Username = UsernameAttributes{"uid"}
+
+	tests := []subtest{
+		{
+			name:     "non-ascii",
+			username: "jürgen",
+			password: "foo",
+			want: connector.Identity{
+				UserID:        "cn=juergen,ou=TestUsernameWithSpecialCharacters,dc=example,dc=org",
+				Username:      "juergen",
+				Email:         "juergen@example.com",
+				EmailVerified: true,
+			},
+		},
+		{
+			name:     "filter characters",
+			username: `EXAMPLE\jane (ops)*`,
+			password: "foo",
+			want: connector.Identity{
+				UserID:        "cn=jane,ou=TestUsernameWithSpecialCharacters,dc=example,dc=org",
+				Username:      "jane",
+				Email:         "janedoe@example.com",
+				EmailVerified: true,
+			},
+		},
+		{
+			name:      "wildcard",
+			username:  "j*rgen",
+			password:  "foo",
+			wantBadPW: true,
+		},
+		{
+			name:      "escaped non-ascii",
+			username:  `j\c3\bcrgen`,
+			password:  "foo",
+			wantBadPW: true,
+		},
+		{
+			name:      "filter injection",
+			username:  "x)(uid=*",
+			password:  "foo",
+			wantBadPW: true,
+		},
+	}
+
+	runTests(t, connectLDAP, c, tests)
+}
+
 func TestGroupQuery(t *testing.T) {
 	c := &Config{}
 	c.UserSearch.BaseDN = "ou=People,ou=TestGroupQuery,dc=example,dc=org"

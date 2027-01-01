@@ -7,7 +7,8 @@
 // return decides the next step from persisted state — hand off to MFA, to the
 // consent screen, or issue the response (response.go). Steps never route to one
 // another; each returns to /auth carrying an HMAC verifier that proves the
-// transition ("continue" after login or a factor, "approved" after consent).
+// transition ("continue" after login or a factor, "approved" or "rejected" after
+// consent).
 //
 //	/auth                parse the request; pick a connector, reuse a session, or dispatch the next step
 //	/auth/{c}, .../login connector or password login -> finalizeLogin -> /auth

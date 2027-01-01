@@ -48,6 +48,8 @@ type OAuth2Client struct {
 	InitiateLoginURI string `json:"initiate_login_uri,omitempty"`
 	// ClientCredentialsClaims holds the value of the "client_credentials_claims" field.
 	ClientCredentialsClaims *storage.ClientCredentialsClaims `json:"client_credentials_claims,omitempty"`
+	// DefaultScopes holds the value of the "default_scopes" field.
+	DefaultScopes []string `json:"default_scopes,omitempty"`
 	// Expiry holds the value of the "expiry" field.
 	Expiry       *storage.ConnectorExpiry `json:"expiry,omitempty"`
 	selectValues sql.SelectValues
@@ -58,7 +60,7 @@ func (*OAuth2Client) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case oauth2client.FieldRedirectUris, oauth2client.FieldTrustedPeers, oauth2client.FieldAllowedConnectors, oauth2client.FieldGrantTypes, oauth2client.FieldMfaChain, oauth2client.FieldPostLogoutRedirectUris, oauth2client.FieldSSOSharedWith, oauth2client.FieldClientCredentialsClaims, oauth2client.FieldExpiry:
+		case oauth2client.FieldRedirectUris, oauth2client.FieldTrustedPeers, oauth2client.FieldAllowedConnectors, oauth2client.FieldGrantTypes, oauth2client.FieldMfaChain, oauth2client.FieldPostLogoutRedirectUris, oauth2client.FieldSSOSharedWith, oauth2client.FieldClientCredentialsClaims, oauth2client.FieldDefaultScopes, oauth2client.FieldExpiry:
 			values[i] = new([]byte)
 		case oauth2client.FieldPublic:
 			values[i] = new(sql.NullBool)
@@ -191,6 +193,14 @@ func (_m *OAuth2Client) assignValues(columns []string, values []any) error {
 					return fmt.Errorf("unmarshal field client_credentials_claims: %w", err)
 				}
 			}
+		case oauth2client.FieldDefaultScopes:
+			if value, ok := values[i].(*[]byte); !ok {
+				return fmt.Errorf("unexpected type %T for field default_scopes", values[i])
+			} else if value != nil && len(*value) > 0 {
+				if err := json.Unmarshal(*value, &_m.DefaultScopes); err != nil {
+					return fmt.Errorf("unmarshal field default_scopes: %w", err)
+				}
+			}
 		case oauth2client.FieldExpiry:
 			if value, ok := values[i].(*[]byte); !ok {
 				return fmt.Errorf("unexpected type %T for field expiry", values[i])
@@ -279,6 +289,9 @@ func (_m *OAuth2Client) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("client_credentials_claims=")
 	builder.WriteString(fmt.Sprintf("%v", _m.ClientCredentialsClaims))
+	builder.WriteString(", ")
+	builder.WriteString("default_scopes=")
+	builder.WriteString(fmt.Sprintf("%v", _m.DefaultScopes))
 	builder.WriteString(", ")
 	builder.WriteString("expiry=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Expiry))

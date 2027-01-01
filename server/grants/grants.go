@@ -387,14 +387,14 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 	oauth2.WriteErrorResponse(h.Logger, w, oerr.Type, oerr.Description, oerr.Status)
 }
 
-// issue mints the standard token response — the single mint every standard grant
+// issueTokens mints the standard token response — the single mint every standard grant
 // shares — logging and mapping a signing failure to a server error. code is the
 // authorization code bound into the ID token's c_hash, empty when there is none.
-func issueTokens(ctx context.Context, logger *slog.Logger, issuer *tokens.Issuer, auth tokens.Authorization, code string, withRefresh bool) (Responder, error) {
+func issueTokens(ctx context.Context, logger *slog.Logger, issuer *tokens.Issuer, auth tokens.Authorization, code string, withRefresh bool) (tokens.Response, error) {
 	resp, err := issuer.IssueResponse(ctx, auth, code, withRefresh)
 	if err != nil {
 		logger.ErrorContext(ctx, "failed to issue tokens", "err", err)
-		return nil, &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
+		return tokens.Response{}, &oauth2.Error{Type: oauth2.ServerError, Status: http.StatusInternalServerError}
 	}
 	return resp, nil
 }
@@ -413,5 +413,5 @@ func shouldIssueRefreshToken(conn connectors.Connector, client storage.Client, s
 	if !client.AllowsGrantType(oauth2.GrantTypeRefreshToken) {
 		return false
 	}
-	return slices.Contains(scopes, tokens.ScopeOfflineAccess)
+	return slices.Contains(scopes, oauth2.ScopeOfflineAccess)
 }

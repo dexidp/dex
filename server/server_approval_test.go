@@ -323,3 +323,142 @@ func TestHandleApprovalDoubleSubmitPOST(t *testing.T) {
 	require.Contains(t, secondRR.Body.String(), "Your login request has expired.")
 	require.NotContains(t, secondRR.Body.String(), "Database error.")
 }
+
+// submitApproval posts the consent screen's form with the given decision and
+// follows the flow until it leaves dex or renders a page.
+func submitApproval(t *testing.T, s *Server, authReq storage.AuthRequest, decision string) (*httptest.ResponseRecorder, string) {
+	t.Helper()
+	form := url.Values{
+		"approval": {decision},
+		"req":      {authReq.ID},
+		"hmac":     {internal.SignStep(authReq, internal.StepApproval)},
+	}
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/approval", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	s.ServeHTTP(rr, req)
+	return followFlow(t, s, rr)
+}
+
+// Cancel on the consent screen ends the auth request and sends "access_denied"
+// (RFC 6749 sections 4.1.2.1 and 4.2.2.1) to the client, in the query or the
+// fragment as a successful response would be.
+func TestApprovalRejected(t *testing.T) {
+	tests := []struct {
+		name          string
+		responseTypes []string
+		redirectURI   string
+		state         string
+		wantLocation  string
+	}{
+		{
+			name:          "code flow",
+			responseTypes: []string{oauth2.ResponseTypeCode},
+			redirectURI:   "https://client.example/callback?tenant=a",
+			state:         "xyz",
+			wantLocation:  "https://client.example/callback?error=access_denied&error_description=User+denied+the+request&state=xyz&tenant=a",
+		},
+		{
+			name:          "code flow without state",
+			responseTypes: []string{oauth2.ResponseTypeCode},
+			redirectURI:   "https://client.example/callback",
+			wantLocation:  "https://client.example/callback?error=access_denied&error_description=User+denied+the+request",
+		},
+		{
+			name:          "implicit flow",
+			responseTypes: []string{oauth2.ResponseTypeIDToken, oauth2.ResponseTypeToken},
+			redirectURI:   "https://client.example/callback",
+			state:         "xyz",
+			wantLocation:  "https://client.example/callback#error=access_denied&error_description=User+denied+the+request&state=xyz",
+		},
+		{
+			name:          "hybrid flow",
+			responseTypes: []string{oauth2.ResponseTypeCode, oauth2.ResponseTypeIDToken},
+			redirectURI:   "https://client.example/callback",
+			state:         "xyz",
+			wantLocation:  "https://client.example/callback#error=access_denied&error_description=User+denied+the+request&state=xyz",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			httpServer, s := newTestServer(t, nil)
+			defer httpServer.Close()
+
+			authReq := storage.AuthRequest{
+				ID:            "approval-rejected",
+				ClientID:      "test",
+				ResponseTypes: tc.responseTypes,
+				RedirectURI:   tc.redirectURI,
+				State:         tc.state,
+				Expiry:        time.Now().Add(time.Minute),
+				LoggedIn:      true,
+				MFAValidated:  true,
+				HMACKey:       []byte("approval-rejected-key"),
+			}
+			require.NoError(t, s.storage.CreateAuthRequest(ctx, authReq))
+
+			rr, _ := submitApproval(t, s, authReq, "rejected")
+			require.Equal(t, http.StatusSeeOther, rr.Code)
+			require.Equal(t, tc.wantLocation, rr.Header().Get("Location"))
+
+			_, err := s.storage.GetAuthRequest(ctx, authReq.ID)
+			require.ErrorIs(t, err, storage.ErrNotFound, "a rejected auth request should be gone")
+
+			// Going back and approving must not revive the request.
+			rr, _ = submitApproval(t, s, authReq, "approve")
+			require.Equal(t, http.StatusBadRequest, rr.Code)
+			require.Contains(t, rr.Body.String(), "Your login request has expired.")
+		})
+	}
+}
+
+// An out-of-band client has no redirect URI to report to, so the user sees the
+// outcome instead.
+func TestApprovalRejectedOOB(t *testing.T) {
+	ctx := t.Context()
+	httpServer, s := newTestServer(t, nil)
+	defer httpServer.Close()
+
+	authReq := storage.AuthRequest{
+		ID:            "approval-rejected-oob",
+		ClientID:      "test",
+		ResponseTypes: []string{oauth2.ResponseTypeCode},
+		RedirectURI:   oauth2.RedirectURIOOB,
+		Expiry:        time.Now().Add(time.Minute),
+		LoggedIn:      true,
+		MFAValidated:  true,
+		HMACKey:       []byte("approval-rejected-oob-key"),
+	}
+	require.NoError(t, s.storage.CreateAuthRequest(ctx, authReq))
+
+	rr, _ := submitApproval(t, s, authReq, "rejected")
+	require.Equal(t, http.StatusForbidden, rr.Code)
+	require.Empty(t, rr.Header().Get("Location"))
+	require.Contains(t, rr.Body.String(), "Approval rejected.")
+
+	_, err := s.storage.GetAuthRequest(ctx, authReq.ID)
+	require.ErrorIs(t, err, storage.ErrNotFound, "a rejected auth request should be gone")
+}
+
+func TestApprovalRejectedExpired(t *testing.T) {
+	httpServer, s := newTestServer(t, nil)
+	defer httpServer.Close()
+
+	authReq := storage.AuthRequest{
+		ID:            "approval-rejected-expired",
+		ClientID:      "test",
+		ResponseTypes: []string{oauth2.ResponseTypeCode},
+		RedirectURI:   "https://client.example/callback",
+		Expiry:        time.Now().Add(-time.Minute),
+		LoggedIn:      true,
+		MFAValidated:  true,
+		HMACKey:       []byte("approval-rejected-expired-key"),
+	}
+	require.NoError(t, s.storage.CreateAuthRequest(t.Context(), authReq))
+
+	rr, _ := submitApproval(t, s, authReq, "rejected")
+	require.Equal(t, http.StatusBadRequest, rr.Code)
+	require.Contains(t, rr.Body.String(), "Your login request has expired.")
+}

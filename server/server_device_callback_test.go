@@ -11,8 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/dexidp/dex/server/device"
 	"github.com/dexidp/dex/server/oauth2"
+	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
 )
 
@@ -48,7 +51,7 @@ func TestDeviceCallback(t *testing.T) {
 		DeviceCode:   "devicecode",
 		ClientID:     "testclient",
 		ClientSecret: "",
-		Scopes:       []string{"openid", "profile", "email"},
+		Scopes:       []string{"openid", "profile"},
 		Expiry:       now().Add(5 * time.Minute),
 	}
 	baseDeviceToken := storage.DeviceToken{
@@ -318,6 +321,21 @@ func TestDeviceCallback(t *testing.T) {
 			s.ServeHTTP(rr, req)
 			if rr.Code != tc.expectedResponseCode {
 				t.Errorf("%s: Unexpected Response Type.  Expected %v got %v", tc.testName, tc.expectedResponseCode, rr.Code)
+			}
+
+			if tc.expectedResponseCode == http.StatusOK {
+				form := url.Values{
+					"grant_type":  {oauth2.GrantTypeDeviceCode},
+					"device_code": {tc.testDeviceRequest.DeviceCode},
+				}
+				poll := httptest.NewRequest(http.MethodPost, s.issuerURL.AbsURL("/token"), strings.NewReader(form.Encode()))
+				poll.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				w := httptest.NewRecorder()
+				s.ServeHTTP(w, poll)
+				require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+				var response tokens.Response
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+				require.Equal(t, strings.Join(tc.testAuthCode.Scopes, " "), response.Scope)
 			}
 
 			if len(tc.expectedServerResponse) > 0 {
