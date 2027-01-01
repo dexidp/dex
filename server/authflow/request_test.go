@@ -1128,3 +1128,14 @@ func TestParseAuthorizationRequestDeviceCallbackPKCEEnforced(t *testing.T) {
 	_, _, err := server.parseAuthorizationRequest(req)
 	require.NoError(t, err)
 }
+
+func TestIsHostLocalCaseInsensitive(t *testing.T) {
+	for _, host := range []string{"localhost", "LOCALHOST", "LocalHost", "127.0.0.1", "::1"} {
+		if !isHostLocal(host) {
+			t.Fatalf("isHostLocal(%q) = false, want true", host)
+		}
+	}
+	if isHostLocal("EXAMPLE.COM") {
+		t.Fatal("isHostLocal(EXAMPLE.COM) = true, want false")
+	}
+}
