@@ -1,11 +1,5 @@
 {{define "content"}}
 <div class="head"><h1>Tools</h1></div>
-<p class="hint">
-    Two of these answer questions that sound alike and are not:
-    introspection asks dex whether it still honours a token, verification checks
-    the signature and lifetime for yourself. A revoked token passes verification
-    and fails introspection.
-</p>
 <ul class="list list--grid">
     {{range .Tools}}
     <li>
@@ -24,4 +18,10 @@
         <a href="/grant/refresh" class="button">Open</a>
     </li>
 </ul>
+<p class="hint">
+    Two of these answer questions that sound alike and are not:
+    introspection asks dex whether it still honours a token, verification checks
+    the signature and lifetime for yourself. A revoked token passes verification
+    and fails introspection.
+</p>
 {{end}}

@@ -1,0 +1,16 @@
+{{define "content"}}
+<div class="head"><h1>Device code</h1></div>
+<form id="device-form" class="request narrow">
+    <p class="hint">For input-constrained devices: shows a code to type in elsewhere while this app polls.</p>
+    <div class="form-row">
+        <span class="label">Scopes</span>
+        <div class="form-control">
+            {{template "scope-picker" .Scopes}}
+        </div>
+    </div>
+    {{template "audience" .Audiences}}
+    <div class="form-actions">
+        <button type="submit" id="device-grant-btn" class="button button-primary">Run device code</button>
+    </div>
+</form>
+{{end}}

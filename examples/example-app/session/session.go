@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -57,6 +58,8 @@ type PendingAuth struct {
 	ResponseType    string
 	ChallengeMethod string // PKCE; empty when no challenge was sent
 	URL             string // the authorization URL
+
+	Form url.Values // what the front page posted, to fill it in again on failure
 }
 
 // TokenResult is the token set one flow produced. A stored result is never
@@ -71,6 +74,9 @@ type TokenResult struct {
 	Expiry          time.Time
 	Scope           string
 	Raw             []byte // the token endpoint's JSON body, when the app saw it
+
+	State string    // of the authorization request that produced it, if any
+	At    time.Time // when the app was given it
 
 	// What was sent and received on the way, for showing.
 	AuthURL        string  // the authorization request
@@ -127,6 +133,12 @@ type Session struct {
 	// last is what the last flow produced, sign-in or not, for the tools.
 	last *TokenResult
 
+	// ended says why the last sign-in ended, until the next one.
+	ended string
+
+	// retry is the form of the last request that failed.
+	retry *Retry
+
 	// lastProviderCheck is when the app last confirmed with the provider that
 	// the session there still exists. Without it the app would keep showing a
 	// user who signed out of the provider in another tab.
@@ -140,6 +152,13 @@ type Session struct {
 	// token arrives for it.
 	watchers []chan Notice
 	expires  time.Time
+}
+
+// Retry is a form as it was submitted, without its secrets. A stored one is
+// never modified.
+type Retry struct {
+	Path string // of the page that holds the form
+	Form url.Values
 }
 
 // State is a copy of a session's data at one moment. Safe to read freely.
@@ -156,6 +175,9 @@ type State struct {
 	Generation uint64
 
 	LastProviderCheck time.Time
+
+	Ended string // why the last sign-in ended
+	Retry *Retry
 }
 
 // SignedIn reports whether the browser had completed a sign-in.
@@ -181,6 +203,8 @@ func (s *Session) State() State {
 		Last:              s.last,
 		LastProviderCheck: s.lastProviderCheck,
 		Generation:        s.generation,
+		Ended:             s.ended,
+		Retry:             s.retry,
 	}
 	if s.device != nil {
 		d := *s.device
@@ -196,6 +220,7 @@ func (s *Session) SignIn(claims *UserClaims, token *oauth2.Token, rawIDToken str
 	defer s.mu.Unlock()
 
 	s.generation++
+	s.ended = ""
 	s.setTokensLocked(claims, token, rawIDToken)
 }
 
@@ -230,12 +255,12 @@ func (s *Session) ApplyRefresh(generation uint64, claims *UserClaims, token *oau
 
 // SignOutGeneration signs out, unless the session has signed in or out since the
 // given generation.
-func (s *Session) SignOutGeneration(generation uint64) {
+func (s *Session) SignOutGeneration(generation uint64, reason string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if s.generation == generation {
-		s.signOutLocked()
+		s.signOutLocked(reason)
 	}
 }
 
@@ -258,15 +283,18 @@ func (s *Session) Confirm(claims *UserClaims) {
 
 // SignOut drops what the app knows about the user and returns the last ID
 // token, which RP-initiated logout sends back to the provider as a hint.
-func (s *Session) SignOut() string {
+func (s *Session) SignOut(reason string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.signOutLocked()
+	return s.signOutLocked(reason)
 }
 
 // signOutLocked clears the user from a session. Callers hold s.mu.
-func (s *Session) signOutLocked() string {
+func (s *Session) signOutLocked(reason string) string {
+	if s.claims != nil {
+		s.ended = reason
+	}
 	idToken := s.idToken
 	s.generation++
 	s.claims = nil
@@ -275,6 +303,7 @@ func (s *Session) signOutLocked() string {
 	// The tools prefill from the last result, which would put a signed-out
 	// user's tokens back on screen.
 	s.last = nil
+	s.retry = nil // it may hold their tokens
 	s.dropDeviceLocked()
 	// lastProviderCheck deliberately survives: it records when the provider was
 	// last asked, and signing out here does not make that answer any older.
@@ -331,7 +360,16 @@ func (s *Session) RememberTokens(result *TokenResult) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	result.At = time.Now()
 	s.last = result
+}
+
+// SetRetry keeps a failed request's form so the page can be filled in again.
+func (s *Session) SetRetry(r *Retry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.retry = r
 }
 
 // ReplaceRefreshToken swaps the signed-in session's refresh token for its
@@ -578,7 +616,11 @@ func (s *Session) signOutMatching(sid, subject string) (string, bool) {
 
 	// Read the sid before signing out, which drops the claims it lives on.
 	ended := s.claims.SessionID
-	s.signOutLocked()
+	reason := "dex sent a back-channel logout at " + time.Now().Format("15:04:05 MST")
+	if ended != "" {
+		reason += " for session " + ended
+	}
+	s.signOutLocked(reason)
 	return ended, true
 }
 

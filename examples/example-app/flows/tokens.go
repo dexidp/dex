@@ -91,10 +91,19 @@ func heldTokens(st session.State) TokenResult {
 	}
 }
 
+// heldIDToken is the ID token to offer the user: the sign-in's, else the last
+// flow's.
+func heldIDToken(st session.State) string {
+	if st.IDToken != "" {
+		return st.IDToken
+	}
+	return heldTokens(st).IDToken
+}
+
 // renderTokens shows the result of a flow.
 func (s *Tester) renderTokens(w http.ResponseWriter, result *TokenResult) {
 	data := TokenPageData{
-		Page:        page(navTokens, "Tokens"),
+		Page:        s.page(navTokens, "Tokens"),
 		TokenResult: result,
 	}
 	if u, err := url.Parse(result.AuthURL); err == nil {
@@ -130,7 +139,7 @@ func (s *Tester) renderTokens(w http.ResponseWriter, result *TokenResult) {
 func (s *Tester) handleTokens(w http.ResponseWriter, r *http.Request) {
 	st := s.sessionState(r)
 	if st.Last == nil {
-		http.Redirect(w, r, "/", http.StatusFound)
+		s.web.Render(w, "token", TokenPageData{Page: s.page(navTokens, "Tokens")})
 		return
 	}
 	s.renderTokens(w, st.Last)

@@ -16,6 +16,23 @@ import (
 	"github.com/dexidp/dex/examples/example-app/session"
 )
 
+// deviceSupported reports whether the provider offers the device flow.
+func (s *Tester) deviceSupported() bool {
+	return s.provider.Endpoint().DeviceAuthURL != "" && s.supportsGrant(grantDeviceCode)
+}
+
+// handleDeviceForm serves the parameters of the device flow.
+func (s *Tester) handleDeviceForm(w http.ResponseWriter, r *http.Request) {
+	if !s.deviceSupported() {
+		s.fail(w, r, failure{status: http.StatusBadRequest, what: "Device code", back: navCode, err: errors.New("the provider does not advertise the device authorization grant")})
+		return
+	}
+	s.web.Render(w, "devicenew", DeviceFormPageData{
+		Page:   s.page(navDevice, "Device code"),
+		Scopes: scopeOptions(s.scopesSupported, nil),
+	})
+}
+
 // handleDeviceStart requests a device code and starts polling for its token.
 func (s *Tester) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 	var reqBody struct {
@@ -50,7 +67,7 @@ func (s *Tester) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// RFC 8628 §3.2: the interval defaults to 5 seconds.
+	// RFC 8628 section 3.2: the interval defaults to 5 seconds.
 	if auth.Interval <= 0 {
 		auth.Interval = 5
 	}
@@ -115,12 +132,12 @@ func deviceError(ctx context.Context, err error) *session.DeviceError {
 func (s *Tester) handleDeviceStatus(w http.ResponseWriter, r *http.Request) {
 	device := s.sessionState(r).Device
 	if device == nil {
-		http.Error(w, "No device flow in progress", http.StatusBadRequest)
+		http.Redirect(w, r, navDevice, http.StatusSeeOther)
 		return
 	}
 
 	s.web.Render(w, "device", DevicePageData{
-		Page:            page(navFlows, "Device code"),
+		Page:            s.page(navDevice, "Device code"),
 		UserCode:        device.UserCode,
 		VerificationURI: device.VerificationURI,
 		PollInterval:    device.PollInterval,
@@ -154,7 +171,7 @@ func (s *Tester) handleDeviceComplete(w http.ResponseWriter, r *http.Request) {
 	sess := s.existingSession(r)
 	device := s.sessionState(r).Device
 	if device == nil || device.Token == nil {
-		http.Error(w, "No token available", http.StatusBadRequest)
+		s.fail(w, r, failure{status: http.StatusBadRequest, what: "Device code", back: navDevice, err: errors.New("no token available: the device flow has not completed")})
 		return
 	}
 

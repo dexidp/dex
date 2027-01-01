@@ -6,18 +6,6 @@
     const customScopeInput = document.getElementById("custom_scope_input");
     const addCustomScopeBtn = document.getElementById("add-custom-scope");
 
-    // Default scopes that should be checked by default
-    const defaultScopes = ["openid", "profile", "email", "offline_access"];
-
-    // The script is loaded on every page; only the index has these controls.
-    if (scopesList) {
-        scopesList.querySelectorAll('input[type="checkbox"]').forEach(cb => {
-            if (defaultScopes.includes(cb.value)) {
-                cb.checked = true;
-            }
-        });
-    }
-
     function addCrossClient(value) {
         const trimmed = value.trim();
         if (!trimmed) return;
@@ -37,7 +25,7 @@
         remove.type = "button";
         remove.setAttribute("aria-label", "Remove");
         remove.textContent = "×";
-        remove.onclick = () => crossClientList.removeChild(chip);
+        remove.onclick = () => chip.remove();
 
         chip.append(text, hidden, remove);
         crossClientList.appendChild(chip);
@@ -149,15 +137,15 @@
     });
 
     // Device Grant Login Handler
+    const deviceForm = document.getElementById("device-form");
     const deviceGrantBtn = document.getElementById("device-grant-btn");
-    deviceGrantBtn?.addEventListener("click", async () => {
+    deviceForm?.addEventListener("submit", async (event) => {
+        event.preventDefault();
         deviceGrantBtn.disabled = true;
         deviceGrantBtn.textContent = "Loading...";
 
         try {
-            // Collect form data similar to regular login
-            const form = document.getElementById("login-form");
-            const formData = new FormData(form);
+            const formData = new FormData(deviceForm);
 
             // Get selected scopes
             const scopes = formData.getAll("extra_scopes");
@@ -188,7 +176,7 @@
             alert('Error starting device flow: ' + error.message);
         } finally {
             deviceGrantBtn.disabled = false;
-            deviceGrantBtn.textContent = "Run";
+            deviceGrantBtn.textContent = "Run device code";
         }
     });
 })();
@@ -373,4 +361,42 @@ document.querySelectorAll(".chip-remove").forEach(function (btn) {
         card.append(body, dismiss);
         signedOut.before(card);
     });
+})();
+
+// On a narrow screen the navigation is one scrolling row: bring the current
+// item into view.
+(function () {
+    var nav = document.querySelector(".nav");
+    var current = nav && nav.querySelector('[aria-current="page"]');
+    if (current && nav.scrollWidth > nav.clientWidth) nav.scrollLeft = current.offsetLeft - 40;
+})();
+
+// Forms that destroy something say what before they are sent. {name} in the
+// question stands for the value of that field.
+document.addEventListener("submit", function (event) {
+    var question = event.target.dataset.confirm;
+    if (!question) return;
+    question = question.replace(/\{(\w+)\}/g, function (_, name) {
+        var field = event.target.elements[name];
+        return field ? field.value : name;
+    });
+    if (!window.confirm(question)) event.preventDefault();
+});
+
+// A field that does not apply while a box is ticked is disabled, so it is not sent.
+document.querySelectorAll("[data-off-when]").forEach(function (field) {
+    var box = document.getElementById(field.dataset.offWhen);
+    var sync = function () { field.disabled = box.checked; };
+    box.addEventListener("change", sync);
+    sync();
+});
+
+// An outcome carried in the address is shown once: a reload must not repeat it.
+(function () {
+    var url = new URL(window.location.href);
+    if (!url.pathname.startsWith("/admin")) return;
+    if (!url.searchParams.has("notice") && !url.searchParams.has("error")) return;
+    url.searchParams.delete("notice");
+    url.searchParams.delete("error");
+    window.history.replaceState(null, "", url);
 })();

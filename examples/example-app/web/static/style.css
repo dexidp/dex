@@ -7,6 +7,16 @@
     --blue: #1f6fa8;
     --red: #c42f3f;
     --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+    /* One spacing scale and two control heights; use nothing in between. */
+    --s1: 4px;
+    --s2: 8px;
+    --s3: 12px;
+    --s4: 16px;
+    --s5: 24px;
+    --s6: 32px;
+    --control: 34px;
+    --control-small: 28px;
 }
 
 * {
@@ -128,12 +138,15 @@ form {
     gap: 2px;
 }
 
-.nav a {
+.nav a,
+.nav-off {
     border-radius: 4px;
     color: var(--muted);
-    padding: 5px 8px;
+    padding: var(--s1) var(--s2);
+}
+
+.nav a {
     text-decoration: none;
-    white-space: nowrap;
 }
 
 .nav a:hover {
@@ -146,18 +159,34 @@ form {
     font-weight: 600;
 }
 
+.nav-group {
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    padding: var(--s3) var(--s2) var(--s1);
+}
+
+.nav-group:first-child {
+    padding-top: 0;
+}
+
+.nav-off small {
+    display: block;
+    font-size: 12px;
+    line-height: 1.4;
+}
+
 .container {
     display: flex;
     flex-direction: column;
-    gap: 16px;
-    max-width: 1504px;
+    gap: var(--s4);
     min-width: 0;
-    padding: 28px 32px 64px;
+    padding: 28px var(--s6) 64px;
 }
 
 /* Page head: the h1 and what can be done from here. */
 .head {
-    align-items: flex-start;
+    align-items: baseline;
     display: flex;
     flex-wrap: wrap;
     gap: 12px;
@@ -184,22 +213,42 @@ form {
 .narrow,
 .pane,
 .pane section,
+.request,
+.request section,
 .container > section:not(.strip) {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: var(--s3);
     min-width: 0;
+}
+
+/* A request is read in groups. */
+.request {
+    gap: var(--s5);
+}
+
+.request > section {
+    border-top: 1px solid var(--line);
+    padding-top: var(--s4);
+}
+
+.pane--aside h2 {
+    color: var(--muted);
+    font-size: 13px;
+}
+
+/* What does not belong with the actions above it. */
+.container .apart {
+    border-top: 1px solid var(--line);
+    margin-top: var(--s4);
+    padding-top: var(--s4);
 }
 
 /* Two columns, one when narrow. */
 .split {
     display: grid;
-    gap: 40px;
+    gap: var(--s6);
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-}
-
-.split--main {
-    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
 }
 
 .split--one {
@@ -207,43 +256,62 @@ form {
 }
 
 .split > .pane {
-    gap: 28px;
+    gap: var(--s6);
 }
 
-.split > form.pane {
-    gap: 14px;
-}
-
-/* The sign-in state, running across. */
+/* The sign-in state, quiet and on one line where there is room. */
 .strip {
-    align-items: flex-start;
+    align-items: center;
     border-bottom: 1px solid var(--line);
     display: flex;
     flex-wrap: wrap;
-    gap: 12px 24px;
-    justify-content: space-between;
-    padding-bottom: 16px;
+    gap: var(--s2) var(--s4);
+    padding-bottom: var(--s3);
 }
 
 .strip-body {
-    display: flex;
-    flex: 1 1 400px;
-    flex-direction: column;
-    gap: 8px;
+    flex: 1 1 320px;
     min-width: 0;
+}
+
+.strip details {
+    flex-basis: 100%;
+}
+
+.strip summary {
+    color: var(--blue);
+    cursor: pointer;
+    font-size: 13px;
+    width: fit-content;
+}
+
+.badge {
+    background: var(--tint);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    font-weight: 600;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    padding: 2px 10px;
+}
+
+.badge--on {
+    background: #e0eaf2;
+    border-color: #c5d8e6;
 }
 
 .banner {
     background: var(--tint);
     border: 1px solid var(--blue);
     border-radius: 6px;
-    padding: 12px 16px;
+    padding: var(--s3) var(--s4);
 }
 
 .facts {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px 28px;
+    gap: var(--s2) var(--s5);
+    padding-top: var(--s2);
 }
 
 .facts > div {
@@ -259,6 +327,7 @@ form {
 .hint {
     color: var(--muted);
     font-size: 13px;
+    max-width: 90ch;
 }
 
 .verdict,
@@ -270,7 +339,13 @@ form {
     padding: 8px 12px;
 }
 
+.verdict-good {
+    border-left-color: #227a4b;
+    background: #eef7f1;
+}
+
 .verdict-bad {
+    background: #fbefef;
     border-left-color: var(--red);
     color: var(--red);
 }
@@ -287,7 +362,7 @@ form {
     grid-template-columns: minmax(0, 180px) minmax(0, 1fr);
 }
 
-.kv:empty {
+.kv:not(:has(*)) {
     display: none;
 }
 
@@ -348,22 +423,25 @@ pre {
 .form-actions {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: var(--s2);
 }
 
 .button {
+    align-items: center;
     background: var(--page);
     border: 1px solid #c3ced7;
     border-radius: 5px;
     color: var(--ink);
     cursor: pointer;
-    display: inline-block;
+    display: inline-flex;
     font: inherit;
     font-weight: 500;
+    justify-content: center;
     line-height: 20px;
-    padding: 6px 14px;
+    min-height: var(--control);
+    padding: 0 14px;
+    text-align: center;
     text-decoration: none;
-    white-space: nowrap;
 }
 
 .button:hover {
@@ -393,7 +471,12 @@ pre {
 
 .button-small {
     font-size: 13px;
-    padding: 2px 10px;
+    min-height: var(--control-small);
+    padding: 0 10px;
+}
+
+.inline-input > .button {
+    flex: none;
 }
 
 /* Forms: label above control. */
@@ -406,13 +489,20 @@ pre {
 }
 
 .form {
-    gap: 16px;
+    gap: var(--s4);
 }
 
+/* Fixed column counts, so that a group fills its last row. */
 .form-grid {
     display: grid;
-    gap: 16px 24px;
-    grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+    gap: var(--s4) var(--s5);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    max-width: 1120px;
+}
+
+.form-grid--4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    max-width: 1600px;
 }
 
 .form-grid > input[type="hidden"] {
@@ -420,7 +510,7 @@ pre {
 }
 
 .form-row {
-    gap: 4px;
+    gap: var(--s1);
 }
 
 .form-row > label,
@@ -430,7 +520,7 @@ pre {
 }
 
 .form-control {
-    gap: 6px;
+    gap: var(--s2);
 }
 
 .form-row--wide,
@@ -468,12 +558,21 @@ input:not([type="checkbox"]):not([type="hidden"]) {
 
 select,
 input:not([type="checkbox"]):not([type="hidden"]) {
-    height: 34px;
+    height: var(--control);
+}
+
+/* The native arrow ignores the padding and sits on the border. */
+select {
+    appearance: none;
+    background: var(--page) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath fill='none' stroke='%235b6b78' stroke-width='1.5' d='M1 1l4 4 4-4'/%3E%3C/svg%3E") no-repeat right 10px center;
+    padding-right: 30px !important;
 }
 
 textarea {
+    display: block;
     font-family: var(--mono);
     font-size: 12px;
+    max-width: 1120px;
     resize: vertical;
 }
 
@@ -491,7 +590,6 @@ input[type="checkbox"] {
 }
 
 .scope-item {
-    font-size: 13px;
     min-width: 0;
     overflow-wrap: anywhere;
 }
@@ -499,7 +597,7 @@ input[type="checkbox"] {
 .scopes-list {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px 18px;
+    gap: var(--s2) var(--s4);
 }
 
 .scopes-list--grid {
@@ -572,9 +670,12 @@ input[type="checkbox"] {
     grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr));
 }
 
-/* Tables scroll inside their own wrapper, never the page. */
+/* Tables scroll inside their own wrapper, never the page. The padding keeps
+   focus outlines at the edges from being clipped. */
 .table-wrap {
+    margin: -4px;
     overflow-x: auto;
+    padding: 4px;
 }
 
 .table {
@@ -628,6 +729,7 @@ input[type="checkbox"] {
 /* The action column stays in view when a narrow table scrolls. */
 .table .actions-col {
     background: var(--page);
+    padding-left: var(--s3);
     padding-right: 0;
     position: sticky;
     right: 0;
@@ -637,7 +739,7 @@ input[type="checkbox"] {
 
 .row-actions {
     display: flex;
-    gap: 6px;
+    gap: var(--s3);
     justify-content: flex-end;
 }
 
@@ -688,9 +790,21 @@ input[type="checkbox"] {
     }
 }
 
+@media (max-width: 1360px) {
+    .form-grid--4 {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 640px) {
+    .form-grid,
+    .form-grid--4 {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
 @media (max-width: 1100px) {
-    .split,
-    .split--main {
+    .split {
         grid-template-columns: minmax(0, 1fr);
     }
 }
@@ -714,10 +828,42 @@ input[type="checkbox"] {
         position: static;
     }
 
+    /* One scrolling row, so the page still starts on the first screen. The
+       padding keeps focus outlines from being clipped. */
     .nav {
+        align-items: center;
         flex-basis: 100%;
         flex-direction: row;
-        flex-wrap: wrap;
+        min-width: 0;
+        overflow-x: auto;
+        padding: 4px;
+        position: relative;
+    }
+
+    .server {
+        flex-basis: 100%;
+        margin: 0;
+        padding: 0;
+    }
+
+    .nav > * {
+        flex: none;
+    }
+
+    .nav a {
+        white-space: nowrap;
+    }
+
+    .nav-group {
+        padding: 0 0 0 var(--s3);
+    }
+
+    .nav-group:first-child {
+        padding-left: 0;
+    }
+
+    .nav-off {
+        width: 260px;
     }
 
     .container {
@@ -726,6 +872,7 @@ input[type="checkbox"] {
 }
 
 @media (max-width: 560px) {
+
     .kv {
         gap: 2px;
         grid-template-columns: minmax(0, 1fr);
@@ -739,4 +886,57 @@ input[type="checkbox"] {
         white-space: normal;
         overflow-wrap: anywhere;
     }
+}
+
+/* The RPC behind a form, beside its human name. */
+.rpc {
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 400;
+    margin-left: var(--s2);
+}
+
+.form-group {
+    border: 0;
+    border-top: 1px solid var(--line);
+    min-width: 0;
+    padding: var(--s3) 0 0;
+}
+
+.form-group legend {
+    font-weight: 600;
+    padding: 0 var(--s2) 0 0;
+}
+
+.form-group > .form-grid {
+    padding-top: var(--s2);
+}
+
+.server {
+    color: var(--muted);
+    font-size: 12px;
+    margin-top: auto;
+    overflow-wrap: anywhere;
+    padding: var(--s3) var(--s2) 0;
+}
+
+/* Discovery's values are long URLs: they wrap before the table scrolls. */
+.meta-name + td {
+    overflow-wrap: anywhere;
+}
+
+/* The front page's form is long: its button stays in view. The scroll padding
+   keeps a field reached by keyboard from ending up underneath. */
+.form-actions--stuck {
+    background: var(--page);
+    border-top: 1px solid var(--line);
+    bottom: 0;
+    padding: var(--s3) 0;
+    position: sticky;
+    z-index: 1;
+}
+
+html:has(.form-actions--stuck) {
+    scroll-padding-bottom: 72px;
 }

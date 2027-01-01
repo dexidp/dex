@@ -451,7 +451,7 @@ func TestAuthorizationRequestOptions(t *testing.T) {
 		"prompt":        {"login"},
 		"max_age":       {"60"},
 		"login_hint":    {"bob@example.com"},
-		"id_token_hint": {"1"},
+		"id_token_hint": {"  pasted.id.token  "},
 		"connector_id":  {"mock"},
 		"extra_scopes":  {"email"},
 		"cross_client":  {"peer"},
@@ -467,8 +467,16 @@ func TestAuthorizationRequestOptions(t *testing.T) {
 			t.Errorf("%s = %q, want %q", param, got, want)
 		}
 	}
-	if set.Get("id_token_hint") == "" {
-		t.Error("no id_token_hint")
+	if got := set.Get("id_token_hint"); got != "pasted.id.token" {
+		t.Errorf("id_token_hint = %q, want the pasted value", got)
+	}
+	if query(t, b.loginURL(url.Values{"id_token_hint": {""}})).Has("id_token_hint") {
+		t.Error("an empty id_token_hint was sent")
+	}
+
+	// The front page offers the token the app holds.
+	if !regexp.MustCompile(`name="id_token_hint"[^>]*>[^<]+</textarea>`).MatchString(b.get("/").raw) {
+		t.Error("id_token_hint is not prefilled")
 	}
 
 	bare := query(t, b.loginURL(url.Values{"no_scope": {"1"}, "extra_scopes": {"email", "offline_access"}}))
@@ -703,6 +711,141 @@ func TestProviderTools(t *testing.T) {
 	expectContains(t, resp, "signed with key test-key", `"kty": "RSA"`)
 
 	expectContains(t, b.post("/tools/keys", nil), "Keys in the set: 1.")
+}
+
+// recheck waits until a signed-in browser is sent to the provider again.
+func recheck(t *testing.T, b *browser) string {
+	t.Helper()
+	// The app trusts a fresh answer for a moment.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		if resp := b.get("/"); resp.status == http.StatusSeeOther {
+			return resp.location
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the app never re-checked the session")
+		}
+	}
+}
+
+func TestSilentCheckAnswers(t *testing.T) {
+	checking := func(o *server.Options) { o.SessionCheckInterval = time.Hour }
+
+	t.Run("an error other than login_required keeps the sign-in", func(t *testing.T) {
+		app := newApp(t, checking)
+		b := app.browser()
+		b.signIn(alice)
+
+		callback := app.idp.Refuse(recheck(t, b), "interaction_required")
+		expectRedirect(t, b.get(callback), http.StatusFound, "/")
+		expectContains(t, b.get("/"), signedInMarker)
+	})
+
+	t.Run("login_required ends it and says why", func(t *testing.T) {
+		app := newApp(t, checking)
+		b := app.browser()
+		b.signIn(alice)
+
+		callback := app.idp.LoginRequired(recheck(t, b))
+		expectRedirect(t, b.get(callback), http.StatusFound, "/")
+		expectContains(t, b.get("/"), "dex no longer has the session")
+		expectContains(t, b.get("/tokens"), "No result yet")
+	})
+
+	t.Run("another user signed in at the provider", func(t *testing.T) {
+		app := newApp(t, checking)
+		b := app.browser()
+		b.signIn(alice)
+
+		bob := fakeidp.User{Subject: "bob-sub", Name: "Bob", Email: "bob@example.com", SessionID: "sid-bob"}
+		expectRedirect(t, b.get(app.idp.Authorize(recheck(t, b), bob)), http.StatusFound, "/")
+		expectContains(t, b.get("/"), "Signed in as Bob")
+		// alice's tokens are not shown beside bob's claims.
+		expectContains(t, b.get("/tokens"), "No result yet")
+	})
+
+	t.Run("a browser that is not signed in keeps its last result", func(t *testing.T) {
+		app := newApp(t, checking)
+		b := app.browser()
+		expectStatus(t, b.post("/grant/client-credentials", url.Values{"scopes": {"openid"}}), http.StatusOK)
+
+		callback := app.idp.LoginRequired(silentCheck(t, b))
+		expectRedirect(t, b.get(callback), http.StatusFound, "/")
+		expectContains(t, b.get("/tokens"), "Last result: Client credentials")
+	})
+}
+
+func TestSignOutReason(t *testing.T) {
+	app := newApp(t)
+	b := app.browser()
+	b.signIn(alice)
+	b.post("/logout", nil)
+	expectContains(t, b.get("/"), "App session ended: you pressed Log out")
+
+	b.signIn(alice)
+	if strings.Contains(b.get("/").body, "App session ended") {
+		t.Error("a reason is shown beside a sign-in")
+	}
+	expectStatus(t, app.backchannel(app.idp.LogoutToken(alice)), http.StatusOK)
+	expectContains(t, b.get("/"), "back-channel logout", alice.SessionID)
+}
+
+func TestErrorPage(t *testing.T) {
+	app := newApp(t)
+	b := app.browser()
+
+	t.Run("refused grant returns to the form as submitted", func(t *testing.T) {
+		resp := b.post("/grant/password", url.Values{
+			"username": {"typed@example.com"}, "password": {"not-the-password"}, "scopes": {"openid", "added:scope"},
+		})
+		expectStatus(t, resp, http.StatusBadRequest)
+		expectContains(t, resp, "invalid_grant", "</html>", `href="/grant/password?retry=1"`, "Change and retry")
+		if strings.Contains(resp.body, "not-the-password") {
+			t.Error("the error page shows the password")
+		}
+		form := b.get("/grant/password?retry=1")
+		expectContains(t, form, `value="typed@example.com"`, `value="added:scope"`)
+		if strings.Contains(form.body, "not-the-password") {
+			t.Error("the password is put back")
+		}
+	})
+
+	t.Run("refused authorization returns to the front page as submitted", func(t *testing.T) {
+		authURL := b.loginURL(url.Values{
+			"extra_scopes": {"added:scope"}, "cross_client": {"other-app"}, "connector_id": {"typed-connector"},
+			"pkce": {"plain"},
+		})
+		q := query(t, authURL)
+		resp := b.get("/callback?error=access_denied&error_description=nope&state=" + q.Get("state"))
+		expectStatus(t, resp, http.StatusBadRequest)
+		expectContains(t, resp, "access_denied", "nope", "typed-connector", `href="/?retry=1"`)
+		if strings.Contains(resp.body, q.Get("code_challenge")) {
+			t.Error("the error page shows the code verifier")
+		}
+		expectContains(t, b.get("/?retry=1"), `value="added:scope"`, `value="other-app"`, `value="typed-connector"`)
+	})
+
+	t.Run("not found", func(t *testing.T) {
+		for _, path := range []string{"/grant/nope", "/tools/nope", "/no-such-page"} {
+			resp := b.get(path)
+			expectStatus(t, resp, http.StatusNotFound)
+			expectContains(t, resp, "</html>")
+			if strings.Contains(resp.raw, `href="/" aria-current="page">Authorization code`) {
+				t.Errorf("GET %s marks a navigation item", path)
+			}
+		}
+	})
+
+	t.Run("device page without a flow", func(t *testing.T) {
+		expectRedirect(t, b.get("/device"), http.StatusSeeOther, "/device/new")
+	})
+
+	t.Run("reloading a failed callback does not show an earlier success", func(t *testing.T) {
+		b := app.browser()
+		b.signIn(alice)
+		callback := "/callback?error=access_denied&state=" + query(t, b.startLogin()).Get("state")
+		expectStatus(t, b.get(callback), http.StatusBadRequest)
+		expectStatus(t, b.get(callback), http.StatusBadRequest)
+	})
 }
 
 // silentCheck loads the home page and expects to be sent to the provider.
@@ -1058,6 +1201,23 @@ func (b *browser) pollDevice() {
 	}
 }
 
+func TestNavigation(t *testing.T) {
+	app := newApp(t)
+	b := app.browser()
+
+	home := b.get("/")
+	expectContains(t, home, `href="/device/new"`, `href="/grant/password"`, `href="/grant/id-jag"`)
+	page := b.get("/device/new")
+	expectStatus(t, page, http.StatusOK)
+	expectContains(t, page, "Run device code", `name="extra_scopes"`, `href="/device/new" aria-current="page"`)
+
+	idp := fakeidp.New(t)
+	idp.DisableIDJAG()
+	if strings.Contains(newAppFor(t, idp).browser().get("/tools").raw, `href="/grant/id-jag"`) {
+		t.Error("a grant the provider does not offer is listed")
+	}
+}
+
 func TestDeviceFlow(t *testing.T) {
 	app := newApp(t)
 	b := app.browser()
@@ -1174,7 +1334,7 @@ func TestReadingPagesCreatesNoSession(t *testing.T) {
 
 	for _, path := range []string{
 		"/tools", "/tools/introspect", "/tools/verify", "/tools/userinfo",
-		"/grant/refresh", "/tokens", "/device", "/device/result", "/events",
+		"/grant/refresh", "/tokens", "/device", "/device/new", "/device/result", "/events",
 		"/callback?state=unknown",
 	} {
 		resp := app.browser().get(path)

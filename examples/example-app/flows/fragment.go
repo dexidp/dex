@@ -27,8 +27,10 @@ func (s *Tester) fragmentPath() string { return path.Join(s.callbackPath(), "fra
 // handleFragment finishes an implicit or hybrid authorization. The parameters
 // arrive from the URL fragment, posted by the callback page.
 func (s *Tester) handleFragment(w http.ResponseWriter, r *http.Request) {
+	failed := failure{status: http.StatusBadRequest, what: "Authorization response", back: navCode}
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, fmt.Sprintf("failed to parse form: %v", err), http.StatusBadRequest)
+		failed.err = fmt.Errorf("failed to parse form: %v", err)
+		s.fail(w, r, failed)
 		return
 	}
 
@@ -36,24 +38,30 @@ func (s *Tester) handleFragment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	failed.authURL, failed.form = pending.URL, pending.Form
 	if pending.Silent || !inFragment(pending.ResponseType) {
-		http.Error(w, "this authorization request is not answered in the fragment", http.StatusBadRequest)
+		failed.form = nil
+		failed.err = errors.New("this authorization request is not answered in the fragment")
+		s.fail(w, r, failed)
 		return
 	}
 	if errMsg := r.PostForm.Get("error"); errMsg != "" {
-		http.Error(w, errMsg+": "+r.PostForm.Get("error_description"), http.StatusBadRequest)
+		failed.err = &tokenError{code: errMsg, description: r.PostForm.Get("error_description")}
+		s.fail(w, r, failed)
 		return
 	}
 
 	result, claims, err := s.readFragment(r.Context(), r.PostForm, pending)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		failed.err = err
+		s.fail(w, r, failed)
 		return
 	}
 	// Without a verified ID token nobody is known to have signed in.
 	if claims != nil {
 		s.signIn(w, sess, claims, result)
 	}
+	result.State = pending.State
 	sess.RememberTokens(result)
 	http.Redirect(w, r, "/tokens", http.StatusSeeOther)
 }

@@ -1,0 +1,34 @@
+{{/* Pieces of a request that more than one flow builds. Their inputs sit inside
+     the page's own form: app.js adds boxes and chips that name no form. */}}
+{{define "scope-picker"}}
+<div class="scopes-list" id="scopes-list">
+    {{range .}}
+    <div class="scope-item">
+        <input type="checkbox" name="extra_scopes" value="{{.Value}}" id="scope_{{.Value}}"{{if .Selected}} checked{{end}}>
+        <label for="scope_{{.Value}}">{{.Value}}</label>
+    </div>
+    {{end}}
+</div>
+{{if not .}}
+<small class="hint">The provider advertises no scopes, add them by hand.</small>
+{{end}}
+<div class="inline-input short">
+    <input type="text" id="custom_scope_input" placeholder="custom-scope" aria-label="Custom scope">
+    <button type="button" id="add-custom-scope" class="button">Add</button>
+</div>
+<small class="hint">openid is always requested. offline_access is what gets you a refresh token.</small>
+{{end}}
+
+{{define "audience"}}
+<div class="form-row">
+    <label for="cross_client_input">Cross-client audience</label>
+    <div class="form-control short">
+        <div id="cross-client-list" class="chips">{{range .}}<div class="chip"><span>{{.}}</span><input type="hidden" name="cross_client" value="{{.}}"><button type="button" class="chip-remove" aria-label="Remove">&times;</button></div>{{end}}</div>
+        <div class="inline-input">
+            <input type="text" id="cross_client_input" placeholder="other-client-id">
+            <button type="button" id="add-cross-client" class="button">Add</button>
+        </div>
+        <small class="hint">Sent as audience:server:client_id:&lt;id&gt;, which asks dex for a token another client will accept.</small>
+    </div>
+</div>
+{{end}}

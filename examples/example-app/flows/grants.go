@@ -2,6 +2,7 @@ package flows
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -36,7 +37,6 @@ type Grant struct {
 	ID        string // URL segment: /grant/{id}
 	GrantType string // in grant_types_supported; hidden when not advertised
 	Title     string // also names the flow on its result
-	Summary   string // on the front page
 	// Description and Note are on the form.
 	Description string
 	Note        string
@@ -51,13 +51,12 @@ type Grant struct {
 	Run func(ctx context.Context, c *Client, form url.Values) (*TokenResult, error)
 }
 
-// grants are the direct grants, in the order the front page lists them.
+// grants are the direct grants, in the order the navigation lists them.
 var grants = []Grant{
 	{
 		ID:          "client-credentials",
 		GrantType:   grantClientCredentials,
 		Title:       "Client credentials",
-		Summary:     "A token for this application itself, with no user involved.",
 		Description: "A token for this application itself. There is no user in this flow, and so no ID token — what comes back says only which client it belongs to.",
 		Submit:      "Request token",
 		NeedsSecret: true,
@@ -74,7 +73,6 @@ var grants = []Grant{
 		ID:          "refresh",
 		GrantType:   grantRefreshToken,
 		Title:       "Refresh token",
-		Summary:     "Redeems a refresh token for a new set.",
 		Description: "Redeems a refresh token for a new set of tokens. dex rotates the refresh token, so the one that comes back replaces the one you sent.",
 		Submit:      "Redeem",
 		Fields: func(_ *Client, st session.State) []web.Field {
@@ -97,7 +95,6 @@ var grants = []Grant{
 		ID:          "token-exchange",
 		GrantType:   grantTokenExchange,
 		Title:       "Token exchange",
-		Summary:     "RFC 8693. Trades a token from a connector for one issued by dex.",
 		Description: "RFC 8693. Trades a token issued elsewhere for one issued by dex.",
 		// connector_id is dex's extension to the RFC.
 		Note:   "dex requires connector_id, which is an extension to the RFC: the connector is what verifies the subject token, so it must be one that can.",
@@ -146,7 +143,6 @@ var grants = []Grant{
 		ID:          "id-jag",
 		GrantType:   grantTokenExchange,
 		Title:       "Identity assertion (ID-JAG)",
-		Summary:     "Trades your ID token for a grant another authorization server accepts.",
 		Description: "Token exchange that returns an Identity Assertion JWT Authorization Grant: a short-lived JWT naming the user, addressed to another authorization server, which redeems it for an access token of its own.",
 		Note:        "dex issues one only to a confidential client with an idJAGPolicies entry for the audience. The subject token must be an ID token dex issued to this client.",
 		Submit:      "Request ID-JAG",
@@ -155,10 +151,7 @@ var grants = []Grant{
 			return slices.Contains(c.chainingTokenTypes, tokenTypeIDJAG)
 		},
 		Fields: func(_ *Client, st session.State) []web.Field {
-			subject := st.IDToken
-			if subject == "" {
-				subject = heldTokens(st).IDToken
-			}
+			subject := heldIDToken(st)
 			return []web.Field{
 				{Name: "subject_token", Label: "Subject token", Type: "textarea", Required: true, Wide: true, Value: subject, Hint: "An ID token. Yours is filled in once you sign in."},
 				{Name: "audience", Label: "Audience", Type: "text", Placeholder: "https://chat.example/", Required: true, Hint: "The issuer of the authorization server that will redeem the grant."},
@@ -186,7 +179,6 @@ var grants = []Grant{
 		ID:          "password",
 		GrantType:   grantPassword,
 		Title:       "Password",
-		Summary:     "Sends a username and password to the token endpoint.",
 		Description: "Exchanges a username and password for tokens directly.",
 		Note:        "Deprecated. The password passes through this application instead of staying at the provider, which is the thing OAuth exists to avoid. dex allows it only when oauth2.passwordConnector names a connector.",
 		Tag:         "deprecated",
@@ -243,21 +235,22 @@ func findGrant(id string) (Grant, bool) {
 func (s *Tester) handleGrantForm(w http.ResponseWriter, r *http.Request) {
 	g, ok := findGrant(r.PathValue("id"))
 	if !ok {
-		http.NotFound(w, r)
+		s.handleNotFound(w, r)
 		return
 	}
 	if reason := g.refusal(s.Client); reason != "" {
-		http.Error(w, reason, http.StatusBadRequest)
+		s.fail(w, r, failure{status: http.StatusBadRequest, what: g.Title, back: navCode, err: errors.New(reason)})
 		return
 	}
 
+	st := s.sessionState(r)
 	s.web.Render(w, "form", web.FormPageData{
-		Page:        page(navFlows, g.Title),
+		Page:        s.page("/grant/"+g.ID, g.Title),
 		Description: g.Description,
 		Note:        g.Note,
 		Action:      "/grant/" + g.ID,
 		Submit:      g.Submit,
-		Fields:      g.Fields(s.Client, s.sessionState(r)),
+		Fields:      refill(g.Fields(s.Client, st), retryForm(r, st, "/grant/"+g.ID)),
 	})
 }
 
@@ -265,25 +258,31 @@ func (s *Tester) handleGrantForm(w http.ResponseWriter, r *http.Request) {
 func (s *Tester) handleGrant(w http.ResponseWriter, r *http.Request) {
 	g, ok := findGrant(r.PathValue("id"))
 	if !ok {
-		http.NotFound(w, r)
+		s.handleNotFound(w, r)
 		return
 	}
+	failed := failure{status: http.StatusBadRequest, what: g.Title, back: "/grant/" + g.ID}
 	if reason := g.refusal(s.Client); reason != "" {
-		http.Error(w, reason, http.StatusBadRequest)
+		failed.back, failed.err = navCode, errors.New(reason)
+		s.fail(w, r, failed)
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, fmt.Sprintf("failed to parse form: %v", err), http.StatusBadRequest)
+		failed.err = fmt.Errorf("failed to parse form: %v", err)
+		s.fail(w, r, failed)
 		return
 	}
+	failed.form = r.PostForm
 	if err := checkForm(g.Fields(s.Client, session.State{}), r.PostForm); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		failed.err = err
+		s.fail(w, r, failed)
 		return
 	}
 
 	result, err := g.Run(r.Context(), s.Client, r.PostForm)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("%s grant failed: %v", g.Title, err), http.StatusBadRequest)
+		failed.err = fmt.Errorf("%s grant failed: %w", g.Title, err)
+		s.fail(w, r, failed)
 		return
 	}
 	result.Grant = g.Title

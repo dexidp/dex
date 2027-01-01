@@ -2,6 +2,7 @@ package flows
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -12,6 +13,12 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/dexidp/dex/examples/example-app/session"
+)
+
+// Why the app's sign-in ended, as the front page words it.
+const (
+	endedRefresh    = "the access token expired and could not be refreshed"
+	endedAtProvider = "dex no longer has the session"
 )
 
 // settleTime is how long after a check the app takes its own answer for
@@ -46,11 +53,16 @@ func (s *Tester) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A failed request's values come back only when asked for.
+	form := retryForm(r, st, navCode)
 	data := IndexPageData{
-		Page:            page(navFlows, ""),
-		ScopesSupported: s.scopesSupported,
-		PKCE:            s.defaultPKCE() != pkceOff,
-		SessionCheck:    s.sessionCheckInterval,
+		Page:         s.page(navCode, "Authorization code"),
+		Form:         form,
+		Scopes:       scopeOptions(s.scopesSupported, form),
+		Audiences:    form["cross_client"],
+		Ended:        st.Ended,
+		PKCE:         s.defaultPKCE() != pkceOff,
+		SessionCheck: s.sessionCheckInterval,
 
 		ProviderSessions: s.providerSessions(),
 
@@ -59,24 +71,18 @@ func (s *Tester) handleIndex(w http.ResponseWriter, r *http.Request) {
 		PKCEChoices:   s.pkceChoices(),
 		DefaultPKCE:   s.defaultPKCE(),
 
-		DeviceSupported: s.provider.Endpoint().DeviceAuthURL != "" && s.supportsGrant(grantDeviceCode),
-
 		ClientID: s.clientID,
 		Public:   s.public(),
 	}
-	for _, g := range grants {
-		switch {
-		case !g.offered(s.Client):
-		case g.refusal(s.Client) != "":
-			data.Hidden = append(data.Hidden, g.refusal(s.Client))
-		default:
-			data.Grants = append(data.Grants, g)
-		}
-	}
 	if st.SignedIn() {
 		data.User = st.Claims
-		data.HasIDToken = st.IDToken != ""
+		data.Ended = ""
+		data.IDToken = heldIDToken(st)
 		data.Token = tokenSummary(st.Token, st.IDToken)
+	}
+
+	if form != nil {
+		data.IDToken = form.Get("id_token_hint")
 	}
 
 	s.web.Render(w, "index", data)
@@ -139,7 +145,7 @@ func (s *Tester) refreshIfExpired(r *http.Request, sess *session.Session, st ses
 		return
 	}
 	if st.Token.RefreshToken == "" {
-		sess.SignOutGeneration(st.Generation)
+		sess.SignOutGeneration(st.Generation, endedRefresh)
 		return
 	}
 
@@ -149,14 +155,14 @@ func (s *Tester) refreshIfExpired(r *http.Request, sess *session.Session, st ses
 	token, err := s.oauth2Config(nil).TokenSource(ctx, st.Token).Token()
 	if err != nil {
 		slog.Error("refreshing expired token", "err", err)
-		sess.SignOutGeneration(st.Generation)
+		sess.SignOutGeneration(st.Generation, endedRefresh)
 		return
 	}
 
 	claims, rawIDToken, err := s.claimsFromToken(ctx, token)
 	if err != nil {
 		slog.Error("verifying refreshed token", "err", err)
-		sess.SignOutGeneration(st.Generation)
+		sess.SignOutGeneration(st.Generation, endedRefresh)
 		return
 	}
 	sess.ApplyRefresh(st.Generation, claims, token, rawIDToken)
@@ -165,16 +171,17 @@ func (s *Tester) refreshIfExpired(r *http.Request, sess *session.Session, st ses
 // handleLogin starts an authorization with the options of the front page.
 func (s *Tester) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, fmt.Sprintf("failed to parse form: %v", err), http.StatusBadRequest)
+		s.fail(w, r, failure{status: http.StatusBadRequest, what: "Authorization code", back: navCode, err: fmt.Errorf("failed to parse form: %v", err)})
 		return
 	}
 
 	sess := s.session(w, r)
-	o, err := s.parseAuthOptions(r.PostForm, sess.State().IDToken)
+	o, err := s.parseAuthOptions(r.PostForm)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		s.fail(w, r, failure{status: http.StatusBadRequest, what: "Authorization code", back: navCode, err: err, form: r.PostForm})
 		return
 	}
+	o.form = r.PostForm
 	s.startAuth(w, r, sess, o)
 }
 
@@ -192,12 +199,15 @@ func (s *Tester) takeAuth(w http.ResponseWriter, r *http.Request, state string) 
 
 	// A state is good for one callback, so coming back to this URL (the
 	// browser's Back button, a reload, a bookmark) finds nothing pending.
-	// For a browser that already holds what the callback produced that is
-	// not an error, it is the page it is looking for.
-	if s.sessionState(r).Last != nil {
+	// If it is the callback that produced the result still held, that result is
+	// the page being looked for. Any other result is not this request's.
+	if last := s.sessionState(r).Last; last != nil && state != "" && last.State == state {
 		http.Redirect(w, r, "/tokens", http.StatusSeeOther)
 	} else {
-		http.Error(w, "no authorization in progress for this state: a callback is good once, so start the flow again", http.StatusBadRequest)
+		s.fail(w, r, failure{
+			status: http.StatusBadRequest, what: "Authorization response", back: navCode,
+			err: errors.New("no authorization in progress for this state: a callback is good once, so start the flow again"),
+		})
 	}
 	return nil, nil, false
 }
@@ -206,7 +216,7 @@ func (s *Tester) takeAuth(w http.ResponseWriter, r *http.Request, state string) 
 func (s *Tester) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 	// With neither, the answer is in the fragment, which only the page can read.
 	if q := r.URL.Query(); !q.Has("code") && !q.Has("error") {
-		s.web.Render(w, "fragment", FragmentPageData{Page: page(navFlows, "Response"), Action: s.fragmentPath()})
+		s.web.Render(w, "fragment", FragmentPageData{Page: s.page(navCode, "Response"), Action: s.fragmentPath()})
 		return
 	}
 
@@ -215,36 +225,44 @@ func (s *Tester) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A silent check answers a question, so its failure is a result: the
-	// provider has no session for this browser, and neither should the app.
+	// A silent check answers a question, so its failure is a result rather
+	// than a page to show.
 	if pending.Silent {
 		sess.MarkChecked()
+		signedIn := sess.State().SignedIn()
 
-		if r.FormValue("error") != "" {
-			// The provider has no session for this browser. Whether it never had
-			// one or has just been told to end it, the app has no business
-			// showing a signed-in user either way.
-			sess.SignOut()
-			http.Redirect(w, r, "/", http.StatusFound)
-			return
-		}
-
-		if err := s.completeSilent(w, r, sess, pending); err != nil {
-			slog.Error("silent session check", "err", err)
-			sess.SignOut()
+		switch errCode := r.FormValue("error"); {
+		case errCode == "login_required":
+			// Only this says there is no session at the provider. A browser that
+			// is not signed in has nothing to end, and signing it out would drop
+			// the last flow's result.
+			if signedIn {
+				sess.SignOut(endedAtProvider)
+			}
+		case errCode != "":
+			// consent_required and the like: the session is there, and the
+			// provider would have to ask the user something.
+			slog.Warn("silent session check", "err", errCode, "description", r.FormValue("error_description"))
+		default:
+			if err := s.completeSilent(w, r, sess, pending); err != nil {
+				slog.Error("silent session check", "err", err)
+			}
 		}
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}
 
+	failed := failure{what: "Authorization code", back: navCode, authURL: pending.URL, form: pending.Form}
 	if errMsg := r.FormValue("error"); errMsg != "" {
-		http.Error(w, errMsg+": "+r.FormValue("error_description"), http.StatusBadRequest)
+		failed.status, failed.err = http.StatusBadRequest, &tokenError{code: errMsg, description: r.FormValue("error_description")}
+		s.fail(w, r, failed)
 		return
 	}
 
 	result, claims, err := s.exchange(r.Context(), r.FormValue("code"), pending)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		failed.status, failed.err = http.StatusInternalServerError, err
+		s.fail(w, r, failed)
 		return
 	}
 	s.signIn(w, sess, claims, result)
@@ -254,6 +272,7 @@ func (s *Tester) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 	// reloaded or come back to.
 	result.Grant = "Authorization code"
 	result.AuthURL = pending.URL
+	result.State = pending.State
 	sess.RememberTokens(result)
 	http.Redirect(w, r, "/tokens", http.StatusSeeOther)
 }
@@ -266,9 +285,13 @@ func (s *Tester) completeSilent(w http.ResponseWriter, r *http.Request, sess *se
 	if err != nil {
 		return err
 	}
-	if sess.State().SignedIn() {
-		sess.Confirm(claims)
-		return nil
+	if st := sess.State(); st.SignedIn() {
+		if st.Claims.Subject == claims.Subject {
+			sess.Confirm(claims)
+			return nil
+		}
+		// Someone else signed in at the provider: nothing held here is theirs.
+		sess.SignOut("another user signed in at dex")
 	}
 	s.signIn(w, sess, claims, result)
 	return nil
@@ -290,7 +313,7 @@ func (s *Tester) exchange(ctx context.Context, code string, pending *session.Pen
 	}
 	result, err := s.requestToken(ctx, form)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get token: %v", err)
+		return nil, nil, fmt.Errorf("failed to get token: %w", err)
 	}
 	if result.IDToken == "" {
 		return nil, nil, fmt.Errorf("no id_token in token response")
@@ -356,7 +379,7 @@ func (s *Tester) parseIDToken(ctx context.Context, raw string) (*oidc.IDToken, *
 func (s *Tester) handleLogout(w http.ResponseWriter, r *http.Request) {
 	var idToken string
 	if sess := s.existingSession(r); sess != nil {
-		idToken = sess.SignOut()
+		idToken = sess.SignOut("you pressed Log out")
 	}
 
 	if s.endSessionEndpoint == "" {

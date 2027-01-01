@@ -158,7 +158,7 @@ func (c *Client) postForm(ctx context.Context, endpoint string, form url.Values)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if !c.public() {
-		// RFC 6749 §2.3.1: both are form-encoded before being used as Basic credentials.
+		// RFC 6749 section 2.3.1: both are form-encoded before being used as Basic credentials.
 		req.SetBasicAuth(url.QueryEscape(c.clientID), url.QueryEscape(c.clientSecret))
 	}
 	return c.do(req)
@@ -187,8 +187,12 @@ type tokenError struct {
 	body        string
 }
 
+// tokenError is also how an error the provider sent back on the redirect is
+// carried, which has no status or body.
 func (e *tokenError) Error() string {
 	switch {
+	case e.status == "":
+		return e.code + ": " + e.description
 	case e.code == "":
 		return e.status + ": " + e.body
 	case e.description == "":

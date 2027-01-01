@@ -301,23 +301,24 @@ func findTool(id string) (Tool, bool) {
 
 // handleTools lists the tools.
 func (s *Tester) handleTools(w http.ResponseWriter, _ *http.Request) {
-	s.web.Render(w, "tools", ToolsPageData{Page: page(navTools, "Tools"), Tools: tools})
+	s.web.Render(w, "tools", ToolsPageData{Page: s.page(navTools, "Tools"), Tools: tools})
 }
 
 // handleToolForm serves the parameters of one tool.
 func (s *Tester) handleToolForm(w http.ResponseWriter, r *http.Request) {
 	t, ok := findTool(r.PathValue("id"))
 	if !ok {
-		http.NotFound(w, r)
+		s.handleNotFound(w, r)
 		return
 	}
 
+	st := s.sessionState(r)
 	s.web.Render(w, "form", web.FormPageData{
-		Page:        page(navTools, t.Title),
+		Page:        s.page(navTools+"/"+t.ID, t.Title),
 		Description: t.Description,
 		Action:      "/tools/" + t.ID,
 		Submit:      t.Submit,
-		Fields:      t.Fields(s.Client, s.sessionState(r)),
+		Fields:      refill(t.Fields(s.Client, st), retryForm(r, st, navTools+"/"+t.ID)),
 	})
 }
 
@@ -325,25 +326,30 @@ func (s *Tester) handleToolForm(w http.ResponseWriter, r *http.Request) {
 func (s *Tester) handleTool(w http.ResponseWriter, r *http.Request) {
 	t, ok := findTool(r.PathValue("id"))
 	if !ok {
-		http.NotFound(w, r)
+		s.handleNotFound(w, r)
 		return
 	}
+	failed := failure{status: http.StatusBadRequest, what: t.Title, back: navTools + "/" + t.ID}
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, fmt.Sprintf("failed to parse form: %v", err), http.StatusBadRequest)
+		failed.err = fmt.Errorf("failed to parse form: %v", err)
+		s.fail(w, r, failed)
 		return
 	}
+	failed.form = r.PostForm
 	if err := checkForm(t.Fields(s.Client, session.State{}), r.PostForm); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		failed.err = err
+		s.fail(w, r, failed)
 		return
 	}
 
 	result, err := t.Run(r.Context(), s.Client, r.PostForm)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("%s failed: %v", t.Title, err), http.StatusBadGateway)
+		failed.status, failed.err = http.StatusBadGateway, fmt.Errorf("%s failed: %w", t.Title, err)
+		s.fail(w, r, failed)
 		return
 	}
 
-	data := web.ResultPageData{Page: page(navTools, t.Title), Result: *result}
+	data := web.ResultPageData{Page: s.page(navTools+"/"+t.ID, t.Title), Result: *result}
 	if last := s.sessionState(r).Last; last != nil {
 		data.LastGrant = last.Grant
 	}

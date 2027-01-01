@@ -177,11 +177,17 @@ func (p *Provider) Authorize(authURL string, user User) string {
 // provider has no session for.
 func (p *Provider) LoginRequired(authURL string) string {
 	p.t.Helper()
+	return p.Refuse(authURL, "login_required")
+}
+
+// Refuse answers a prompt=none authorization URL with an error.
+func (p *Provider) Refuse(authURL, code string) string {
+	p.t.Helper()
 	q := p.parseAuthURL(authURL)
 	if q.Get("prompt") != "none" {
-		p.t.Fatalf("login_required only answers prompt=none, got %q", authURL)
+		p.t.Fatalf("%s only answers prompt=none, got %q", code, authURL)
 	}
-	return callback(q, url.Values{"error": {"login_required"}})
+	return callback(q, url.Values{"error": {code}})
 }
 
 func (p *Provider) parseAuthURL(authURL string) url.Values {

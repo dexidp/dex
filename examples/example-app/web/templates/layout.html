@@ -16,9 +16,14 @@
                 <a href="/admin" class="mode"{{if eq .Mode "admin"}} aria-current="page"{{end}}>Admin API</a>
             </nav>
             <nav class="nav" aria-label="Section">
-                {{range .Nav}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}}</a>
+                {{$group := ""}}
+                {{range .Nav}}
+                {{if ne .Group $group}}{{$group = .Group}}<p class="nav-group">{{.Group}}</p>{{end}}
+                {{if .URL}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}}{{if .Tag}} <span class="tag">{{.Tag}}</span>{{end}}</a>
+                {{else}}<p class="nav-off">{{if .Label}}<span>{{.Label}}</span> {{end}}<small>{{.Note}}</small></p>{{end}}
                 {{end}}
             </nav>
+            {{if .Footer.Version}}<p class="server">dex <span class="mono">{{.Footer.Version}}</span>{{if .Footer.Issuer}}<br>issuer <span class="mono">{{.Footer.Issuer}}</span>{{end}}</p>{{end}}
         </header>
         <main class="container">
             {{template "content" .}}

@@ -63,6 +63,7 @@ func New(ctx context.Context, cfg Config, renderer *web.Renderer) (*Tester, erro
 // Register adds the flow tester's routes to mux.
 func (s *Tester) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /{$}", s.handleIndex)
+	mux.HandleFunc("GET /", s.handleNotFound)
 	mux.HandleFunc("POST /login", s.handleLogin)
 	mux.HandleFunc("POST /logout", s.handleLogout)
 
@@ -76,6 +77,7 @@ func (s *Tester) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+s.callbackPath(), s.handleAuthCallback)
 	mux.HandleFunc("POST "+s.fragmentPath(), s.handleFragment)
 
+	mux.HandleFunc("GET /device/new", s.handleDeviceForm)
 	mux.HandleFunc("POST /device/login", s.handleDeviceStart)
 	mux.HandleFunc("GET /device", s.handleDeviceStatus)
 	mux.HandleFunc("POST /device/poll", s.handleDevicePoll)

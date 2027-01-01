@@ -1,0 +1,28 @@
+{{define "content"}}
+<div class="head"><h1>{{.Title}}</h1></div>
+<div class="narrow">
+    <div class="verdict verdict-bad" role="alert">
+        {{if .Code}}<b class="mono">{{.Code}}</b>{{if .Description}}<br>{{end}}{{end}}{{.Description}}
+    </div>
+    <div class="form-actions">
+        <a href="{{.Back}}" class="button button-primary">{{if .Retry}}Change and retry{{else if eq .Back "/"}}Go to the front page{{else}}Back to {{.Title}}{{end}}</a>
+    </div>
+    <div class="kv">
+        <div class="k">HTTP status</div><div class="v mono">{{.Status}}</div>
+    </div>
+    {{if .Raw}}
+    <section>
+        <h2>Response</h2>
+        <pre class="json">{{.Raw}}</pre>
+    </section>
+    {{end}}
+    {{if .Request}}
+    <section>
+        <h2>Authorization request</h2>
+        <div class="kv">
+            {{range .Request}}<div class="k mono">{{.Name}}</div><div class="v mono">{{.Value}}</div>{{end}}
+        </div>
+    </section>
+    {{end}}
+</div>
+{{end}}

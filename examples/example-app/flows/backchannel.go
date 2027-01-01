@@ -13,7 +13,7 @@ import (
 )
 
 // backchannelLogoutEvent is the member a logout token's "events" claim must
-// carry, per OIDC Back-Channel Logout 1.0 §2.4. Its presence is what separates a
+// carry, per OIDC Back-Channel Logout 1.0 section 2.4. Its presence is what separates a
 // logout token from an ID token that happens to be POSTed here.
 const backchannelLogoutEvent = "http://schemas.openid.net/event/backchannel-logout"
 
@@ -33,11 +33,11 @@ type logoutTokenClaims struct {
 // page load, which catches the same thing eventually — the difference is that
 // this arrives immediately, and works for a tab nobody is looking at.
 //
-// Validation follows Back-Channel Logout 1.0 §2.6. The signature, issuer,
+// Validation follows Back-Channel Logout 1.0 section 2.6. The signature, issuer,
 // audience and expiry checks come from the same verifier the app uses for ID
 // tokens; the rest is checked here.
 func (s *Tester) handleBackchannelLogout(w http.ResponseWriter, r *http.Request) {
-	// §2.7: the response must not be cached, whatever it says.
+	// section 2.7: the response must not be cached, whatever it says.
 	w.Header().Set("Cache-Control", "no-cache, no-store")
 
 	if err := r.ParseForm(); err != nil {
@@ -73,7 +73,7 @@ func (s *Tester) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// §2.4 forbids a nonce, precisely so that an ID token replayed to this
+	// section 2.4 forbids a nonce, precisely so that an ID token replayed to this
 	// endpoint cannot be mistaken for a logout token.
 	if claims.Nonce != "" {
 		backchannelError(w, "invalid_request", "logout token must not contain a nonce")
@@ -85,7 +85,7 @@ func (s *Tester) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// Replay detection on jti is left out. It is optional in §2.6, and a repeated
+	// Replay detection on jti is left out. It is optional in section 2.6, and a repeated
 	// logout token can only sign out a session that is already signed out. A real
 	// relying party with side effects on logout should keep recently seen jti
 	// values until their tokens expire.
@@ -98,7 +98,7 @@ func (s *Tester) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 	w.WriteHeader(http.StatusOK)
 }
 
-// backchannelError writes the JSON error body §2.7 asks for.
+// backchannelError writes the JSON error body section 2.7 asks for.
 func backchannelError(w http.ResponseWriter, code, description string) {
 	slog.Warn("back-channel logout rejected", "error", code, "description", description)
 

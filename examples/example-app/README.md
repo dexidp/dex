@@ -61,13 +61,17 @@ cd examples && go run ./example-app --grpc-addr 127.0.0.1:5557
 
 ## Two modes
 
-The toggle at the top of every page switches between them.
+The toggle at the top of the sidebar switches between them, and the sidebar
+lists the pages of the current one. On a narrow screen it becomes a top bar.
 
 The Flow tester mode is an OpenID Connect client. The Admin API mode is a
 console for dex's gRPC API. They share a process and nothing else: tokens from
 the Flow tester do not authenticate anything in the Admin API.
 
 ## Flow tester
+
+Each flow and tool is its own page. The sidebar lists browser flows, direct
+grants, then tokens and tools.
 
 ### Browser flows
 
@@ -80,13 +84,14 @@ token request with its secrets hidden or shortened, and the response of the
 token endpoint. For an implicit or hybrid response it also shows what arrived in
 the URL fragment.
 
-The device flow takes the scopes and cross-client audiences from the options
-panel and nothing else.
+The front page is the authorization code flow. The device flow has its own page,
+Device code, which takes scopes and cross-client audiences and nothing else. It
+is listed only when dex advertises the device grant.
 
 ### Authorization request options
 
-The options apply to the authorization code button, whatever response type is
-picked.
+The options on the front page apply to Run authorization code, whatever response
+type is picked.
 
 | Option | What it does | What dex needs |
 |---|---|---|
@@ -99,7 +104,7 @@ picked.
 | `prompt` | `none`, `login`, `consent` or `select_account`. | `none` needs sessions. |
 | `max_age` | How old the sign-in at dex may be, in seconds. | Sessions. |
 | `login_hint` | Prefills the username on the password form. | The local connector or another one that uses the hint. |
-| `id_token_hint` | Sends the ID token the app holds. Available once you are signed in. | Sessions. |
+| `id_token_hint` | Sends the token in the box. It is prefilled with the app's ID token when you are signed in; paste another one to test, or clear it to send none. | Sessions. |
 
 With sessions on, `prompt=login` and `max_age` send you back to the connector of
 the current session. The mock connector signs you in without showing a page, so
@@ -107,8 +112,8 @@ use the local connector to see a password form.
 
 ### Direct grants
 
-These call the token endpoint from a form. The front page shows a grant only
-when dex advertises it in discovery.
+These call the token endpoint from a form. The sidebar lists a grant only when
+dex advertises it in discovery.
 
 - Client credentials needs `client_credentials` in `oauth2.grantTypes`.
 - Refresh token needs `refresh_token`, which is on by default.
@@ -121,7 +126,7 @@ when dex advertises it in discovery.
 
 An Identity Assertion JWT Authorization Grant (ID-JAG) is a short-lived JWT
 naming the user, addressed to another authorization server. dex issues one
-through token exchange. The app offers it when discovery advertises it, which
+through token exchange. The sidebar lists it when discovery advertises it, which
 takes `oauth2.tokenExchange.tokenTypes`, and dex grants it only under an
 `idJAGPolicies` entry of the client. The form is filled with your ID token once
 you are signed in. The result page shows the header and claims of the grant.
@@ -136,6 +141,10 @@ you are signed in. The result page shows the header and claims of the grant.
 - Keys lists the signing keys and says which one signed a JWT.
 - Discovery prints the metadata document and summarizes what is enabled.
 - Refresh redeems a refresh token.
+
+A request that fails shows the error and the provider's answer, with a link back
+to the form filled in as you sent it, except for passwords and secrets. The
+Tokens page shows the last result, which need not be the app's own sign-in.
 
 ## Sessions
 
@@ -159,6 +168,10 @@ dex does when sessions are enabled: a `sessions` block in the config and
 - For a browser that is not signed in, on its first load, and then no more often
   than `--session-check-interval` (30s by default). This is how the app picks up
   a session you already have with dex.
+
+A signed-in browser is signed out when dex answers `login_required`. Other errors,
+such as `consent_required`, leave the sign-in in place. The front page says why
+the last sign-in ended.
 
 `--session-check-interval=0` turns the check off for both.
 
@@ -192,7 +205,7 @@ cannot have `idJAGPolicies`, so remove those too.
 
 The app then sends no secret anywhere and always uses PKCE with `S256` in the
 authorization code flow. Client credentials and ID-JAG need a secret, and the
-front page says they are unavailable.
+sidebar says they are unavailable.
 
 ## Admin API
 
@@ -203,9 +216,9 @@ how to connect it.
 |---|---|---|
 | Clients | List, create, edit and delete clients, including their default scopes. | |
 | Passwords | Manage local users and verify a password. | |
-| Connectors | List, create, edit and delete connectors kept in storage. | `DEX_API_CONNECTORS_CRUD` |
+| Connectors | List connectors, and create, edit and delete those kept in storage. | `DEX_API_CONNECTORS_CRUD` |
 | Users | See identities, consents and MFA devices. Lock, unlock and delete. | `DEX_API_SESSIONS_IDENTITIES_CRUD` |
-| Sessions | See and end a user's sessions and refresh tokens. | `DEX_API_SESSIONS_IDENTITIES_CRUD` |
+| Sessions | See and end sessions, all or one user's, and that user's refresh tokens. | `DEX_API_SESSIONS_IDENTITIES_CRUD` |
 | Discovery | Read dex's metadata over gRPC. | |
 
 A locked account is refused new logins, token exchange and refresh. Its sessions
@@ -217,7 +230,7 @@ This uses both modes and needs sessions and back-channel logout.
 
 1. Sign in on the Flow tester front page and leave the tab open.
 2. In a second tab, open Admin API, then Users, and pick the user you signed in
-   as. Under Sessions, choose Open them.
+   as. At the top of the user page, choose Sessions.
 3. Terminate all sessions.
 
 The first tab shows that it was signed out by back-channel logout.

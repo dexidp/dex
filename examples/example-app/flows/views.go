@@ -1,6 +1,7 @@
 package flows
 
 import (
+	"net/url"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -9,22 +10,56 @@ import (
 	"github.com/dexidp/dex/examples/example-app/web"
 )
 
-// The flow tester's navigation.
+// Addresses the navigation marks as current.
 const (
-	navFlows  = "/"
+	navCode   = "/"
+	navDevice = "/device/new"
 	navTokens = "/tokens"
 	navTools  = "/tools"
 )
 
-var nav = []web.NavItem{
-	{Label: "Flows", URL: navFlows},
-	{Label: "Tokens", URL: navTokens},
-	{Label: "Tools", URL: navTools},
+// Groups of the flow tester's navigation.
+const (
+	groupBrowser = "Browser flows"
+	groupDirect  = "Direct grants"
+	groupResults = "Results and tools"
+)
+
+// nav lists the flows this provider and client can run, then the tools.
+func (s *Tester) nav() []web.NavItem {
+	items := []web.NavItem{{Group: groupBrowser, Label: "Authorization code", URL: navCode}}
+	if s.deviceSupported() {
+		items = append(items, web.NavItem{Group: groupBrowser, Label: "Device code", URL: navDevice})
+	}
+
+	offered := false
+	for _, g := range grants {
+		if !g.offered(s.Client) {
+			continue
+		}
+		offered = true
+		item := web.NavItem{Group: groupDirect, Label: g.Title, Tag: g.Tag, URL: "/grant/" + g.ID}
+		if reason := g.refusal(s.Client); reason != "" {
+			item.URL, item.Tag, item.Note = "", "", reason
+		}
+		items = append(items, item)
+	}
+	if !offered {
+		items = append(items, web.NavItem{Group: groupDirect, Note: "The provider advertises none of these grants. oauth2.grantTypes in dex's config decides."})
+	}
+
+	items = append(items,
+		web.NavItem{Group: groupResults, Label: "Tokens", URL: navTokens},
+		web.NavItem{Group: groupResults, Label: "All tools", URL: navTools})
+	for _, t := range tools {
+		items = append(items, web.NavItem{Group: groupResults, Label: t.Title, URL: navTools + "/" + t.ID})
+	}
+	return items
 }
 
 // page builds the layout data of a flow tester page.
-func page(current, title string) web.Page {
-	return web.NewPage(web.ModeFlows, title, current, nav)
+func (s *Tester) page(current, title string) web.Page {
+	return web.NewPage(web.ModeFlows, title, current, s.nav())
 }
 
 // TokenSummary is what the index page says about the tokens this browser holds.
@@ -64,9 +99,12 @@ func abbreviate(token string) string {
 // IndexPageData holds data for the index page template.
 type IndexPageData struct {
 	web.Page
-	ScopesSupported []string
-	PKCE            bool
-	SessionCheck    time.Duration
+	Scopes       []web.Option
+	Audiences    []string
+	Form         url.Values // a failed request's values, else nil
+	Ended        string     // why the last sign-in ended
+	PKCE         bool
+	SessionCheck time.Duration
 	// ProviderSessions is false when there is no session to check.
 	ProviderSessions bool
 
@@ -75,12 +113,7 @@ type IndexPageData struct {
 	ResponseTypes []string
 	PKCEChoices   []string
 	DefaultPKCE   string
-	HasIDToken    bool
-
-	// Only what the provider says it supports is offered.
-	DeviceSupported bool
-	Grants          []Grant
-	Hidden          []string // why grants are missing from the list
+	IDToken       string // prefills id_token_hint
 
 	ClientID string
 	Public   bool
@@ -106,6 +139,13 @@ type TokenPageData struct {
 type FragmentPageData struct {
 	web.Page
 	Action string // where the fragment's parameters are posted
+}
+
+// DeviceFormPageData is the page that starts the device flow.
+type DeviceFormPageData struct {
+	web.Page
+	Scopes    []web.Option
+	Audiences []string
 }
 
 // DevicePageData holds data for the device flow template.

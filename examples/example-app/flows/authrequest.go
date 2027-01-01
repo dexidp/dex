@@ -41,11 +41,12 @@ type authOptions struct {
 
 	// silent marks the app's own session check.
 	silent bool
+	// form is what the front page posted.
+	form url.Values
 }
 
 // parseAuthOptions reads the front page's authorization request options.
-// idToken is the one the app holds for this browser, if any.
-func (s *Tester) parseAuthOptions(form url.Values, idToken string) (authOptions, error) {
+func (s *Tester) parseAuthOptions(form url.Values) (authOptions, error) {
 	o := authOptions{
 		Scopes:       form["extra_scopes"],
 		CrossClients: form["cross_client"],
@@ -54,11 +55,9 @@ func (s *Tester) parseAuthOptions(form url.Values, idToken string) (authOptions,
 		MaxAge:       strings.TrimSpace(form.Get("max_age")),
 		LoginHint:    strings.TrimSpace(form.Get("login_hint")),
 		ResponseType: form.Get("response_type"),
+		IDTokenHint:  strings.TrimSpace(form.Get("id_token_hint")),
 		PKCE:         form.Get("pkce"),
 		NoScope:      form.Get("no_scope") != "",
-	}
-	if form.Get("id_token_hint") != "" {
-		o.IDTokenHint = idToken
 	}
 	if o.ResponseType == "" {
 		o.ResponseType = responseTypeCode
@@ -131,6 +130,7 @@ func inFragment(responseType string) bool {
 func (s *Tester) startAuth(w http.ResponseWriter, r *http.Request, sess *session.Session, o authOptions) {
 	pending := session.NewPendingAuth(o.silent)
 	pending.ResponseType = o.ResponseType
+	pending.Form = o.form
 	scopes := buildScopes(o.Scopes, o.CrossClients)
 	if o.NoScope {
 		scopes = nil

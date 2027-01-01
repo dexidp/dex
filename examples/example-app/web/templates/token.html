@@ -1,12 +1,13 @@
 {{define "content"}}
+{{if not .TokenResult}}
+<div class="head"><h1>Tokens</h1></div>
+<p class="hint">No result yet. Run a flow or a grant, and what it returns is shown here.</p>
+<div class="form-actions"><a href="/" class="button button-primary">Go to authorization code</a></div>
+{{else}}
 <div class="head">
-    <h1>{{.Grant}} grant</h1>
-    <div class="row">
-        <a href="/tools" class="button">Tools</a>
-        <a href="/" class="button">Back</a>
-    </div>
+    <h1>Tokens</h1>
+    <p class="hint">Last result: {{.Grant}} grant{{if not .At.IsZero}}, {{.At.Format "15:04:05 MST"}}{{end}}</p>
 </div>
-
 <div class="split{{if not (or .AuthURL .FragmentParams .TokenRequest .RawResponse)}} split--one{{end}}">
     <div class="pane">
         <div class="kv">
@@ -15,6 +16,13 @@
             {{if .Scope}}<div class="k">Scope</div><div class="v mono">{{.Scope}}</div>{{end}}
             {{if .IssuedTokenType}}<div class="k">Issued token type</div><div class="v mono">{{.IssuedTokenType}}</div>{{end}}
         </div>
+
+        {{if .Claims}}
+        <section>
+            <h2>Claims</h2>
+            <pre class="json">{{.Claims}}</pre>
+        </section>
+        {{end}}
 
         {{if .IDToken}}
         <section>
@@ -67,17 +75,10 @@
             <pre class="json">{{.IssuedHeader}}</pre>
         </section>
         {{end}}
-
-        {{if .Claims}}
-        <section>
-            <h2>Claims</h2>
-            <pre class="json">{{.Claims}}</pre>
-        </section>
-        {{end}}
     </div>
 
     {{if or .AuthURL .FragmentParams .TokenRequest .RawResponse}}
-    <div class="pane">
+    <div class="pane pane--aside">
         {{if .AuthURL}}
         <section>
             <h2>Authorization request</h2>
@@ -109,10 +110,11 @@
         {{if .RawResponse}}
         <section>
             <h2>Token endpoint response</h2>
-            <pre class="json">{{.RawResponse}}</pre>
+            <pre class="json json--full">{{.RawResponse}}</pre>
         </section>
         {{end}}
     </div>
     {{end}}
 </div>
+{{end}}
 {{end}}
