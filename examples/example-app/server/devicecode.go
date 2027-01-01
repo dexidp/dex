@@ -68,7 +68,7 @@ func (s *Server) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 		pollInterval = 5
 	}
 
-	s.sessions.StartDevice(s.session(w, r), &session.Device{
+	s.session(w, r).StartDevice(session.Device{
 		DeviceCode:      deviceResp.DeviceCode,
 		UserCode:        deviceResp.UserCode,
 		VerificationURI: deviceResp.VerificationURI,
@@ -81,7 +81,7 @@ func (s *Server) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 
 // handleDeviceStatus renders the device flow pending page with verification URL and user code.
 func (s *Server) handleDeviceStatus(w http.ResponseWriter, r *http.Request) {
-	device := s.session(w, r).Device
+	device := s.sessionState(r).Device
 	if device == nil {
 		http.Error(w, "No device flow in progress", http.StatusBadRequest)
 		return
@@ -99,8 +99,8 @@ func (s *Server) handleDeviceStatus(w http.ResponseWriter, r *http.Request) {
 
 // handleDevicePoll polls the token endpoint on behalf of the device.
 func (s *Server) handleDevicePoll(w http.ResponseWriter, r *http.Request) {
-	sess := s.session(w, r)
-	device := sess.Device
+	sess := s.existingSession(r)
+	device := s.sessionState(r).Device
 	if device == nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusGone)
@@ -155,7 +155,7 @@ func (s *Server) handleDevicePoll(w http.ResponseWriter, r *http.Request) {
 			"id_token": tokenData.IDToken,
 		})
 
-		s.sessions.SetDeviceToken(sess, token)
+		sess.SetDeviceToken(token)
 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]string{"status": "complete"})
@@ -192,20 +192,21 @@ func (s *Server) handleDevicePoll(w http.ResponseWriter, r *http.Request) {
 // handleDeviceComplete displays the token obtained via the Device Code Flow and
 // signs this browser in with it, the same as any other completed flow.
 func (s *Server) handleDeviceComplete(w http.ResponseWriter, r *http.Request) {
-	sess := s.session(w, r)
-	if sess.Device == nil || sess.Device.Token == nil {
+	sess := s.existingSession(r)
+	device := s.sessionState(r).Device
+	if device == nil || device.Token == nil {
 		http.Error(w, "No token available", http.StatusBadRequest)
 		return
 	}
 
-	token := sess.Device.Token
+	token := device.Token
 	rawIDToken, _ := token.Extra("id_token").(string)
 	if claims, raw, err := s.claimsFromToken(r, token); err == nil {
-		s.sessions.SignIn(sess, claims, token, raw)
+		sess.SignIn(claims, token, raw)
 		s.sessions.Rotate(w, sess, s.secureCookies())
 		rawIDToken = raw
 	}
 
-	s.sessions.RememberTokens(sess, "Device code", token, rawIDToken)
+	sess.RememberTokens("Device code", token, rawIDToken)
 	http.Redirect(w, r, "/tokens", http.StatusSeeOther)
 }

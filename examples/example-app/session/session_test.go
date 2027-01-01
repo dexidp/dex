@@ -15,7 +15,7 @@ func request(st *Store, cookie *http.Cookie) (*Session, *http.Cookie) {
 	}
 	w := httptest.NewRecorder()
 
-	s := st.FromRequest(w, r, false)
+	s := st.Ensure(w, r, false)
 	for _, c := range w.Result().Cookies() {
 		return s, c
 	}
@@ -25,7 +25,7 @@ func request(st *Store, cookie *http.Cookie) (*Session, *http.Cookie) {
 func TestRotate(t *testing.T) {
 	st := NewStore()
 	sess, oldCookie := request(st, nil)
-	pending := st.StartAuth(sess, false)
+	pending := sess.StartAuth(false)
 
 	w := httptest.NewRecorder()
 	st.Rotate(w, sess, true)
@@ -35,8 +35,8 @@ func TestRotate(t *testing.T) {
 		t.Fatalf("got %d cookies, want 1", len(cookies))
 	}
 	newCookie := cookies[0]
-	if newCookie.Value == oldCookie.Value || newCookie.Value != sess.ID {
-		t.Fatalf("cookie %q, old %q, session ID %q", newCookie.Value, oldCookie.Value, sess.ID)
+	if newCookie.Value == oldCookie.Value || newCookie.Value != sess.ID() {
+		t.Fatalf("cookie %q, old %q, session ID %q", newCookie.Value, oldCookie.Value, sess.ID())
 	}
 	if !newCookie.Secure || !newCookie.HttpOnly {
 		t.Errorf("cookie lost its attributes: %v", newCookie)
@@ -48,7 +48,7 @@ func TestRotate(t *testing.T) {
 	if got, _ := request(st, newCookie); got != sess {
 		t.Error("new cookie does not resolve to the session")
 	}
-	if _, ok := st.TakeAuth(sess, pending.State); !ok {
+	if _, ok := sess.TakeAuth(pending.State); !ok {
 		t.Error("pending authorization was lost")
 	}
 }
@@ -57,7 +57,7 @@ func TestStopWatchingAfterRotate(t *testing.T) {
 	st := NewStore()
 	sess, _ := request(st, nil)
 
-	_, stop := st.Watch(sess.ID)
+	_, stop := st.Watch(sess.ID())
 	st.Rotate(httptest.NewRecorder(), sess, false)
 	stop()
 

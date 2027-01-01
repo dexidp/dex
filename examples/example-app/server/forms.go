@@ -64,7 +64,7 @@ type FormPageData struct {
 
 // handleGrantForm serves the parameters for one direct grant.
 func (s *Server) handleGrantForm(w http.ResponseWriter, r *http.Request) {
-	sess := s.session(w, r)
+	st := s.sessionState(r)
 
 	var data FormPageData
 	switch r.PathValue("grant") {
@@ -119,11 +119,11 @@ func (s *Server) handleGrantForm(w http.ResponseWriter, r *http.Request) {
 		}
 	case "refresh":
 		value := ""
-		if sess.LastTokens != nil {
-			value = sess.LastTokens.RefreshToken
+		if st.LastTokens != nil {
+			value = st.LastTokens.RefreshToken
 		}
-		if value == "" && sess.Token != nil {
-			value = sess.Token.RefreshToken
+		if value == "" && st.Token != nil {
+			value = st.Token.RefreshToken
 		}
 		data = FormPageData{
 			Title:       "Refresh",
@@ -146,19 +146,19 @@ func (s *Server) handleGrantForm(w http.ResponseWriter, r *http.Request) {
 
 // handleToolForm serves the parameters for one token tool.
 func (s *Server) handleToolForm(w http.ResponseWriter, r *http.Request) {
-	sess := s.session(w, r)
+	st := s.sessionState(r)
 
 	// Whatever this browser last got back is the likeliest thing to want to look
 	// at, so it is filled in already — including from flows that sign nobody in.
 	var accessToken, idToken, refreshToken string
-	if sess.LastTokens != nil {
-		accessToken = sess.LastTokens.AccessToken
-		refreshToken = sess.LastTokens.RefreshToken
-		idToken = sess.LastIDToken
-	} else if sess.Token != nil {
-		accessToken = sess.Token.AccessToken
-		refreshToken = sess.Token.RefreshToken
-		idToken = sess.IDToken
+	if st.LastTokens != nil {
+		accessToken = st.LastTokens.AccessToken
+		refreshToken = st.LastTokens.RefreshToken
+		idToken = st.LastIDToken
+	} else if st.Token != nil {
+		accessToken = st.Token.AccessToken
+		refreshToken = st.Token.RefreshToken
+		idToken = st.IDToken
 	}
 
 	// Introspection takes any of the three, so the page offers whichever this

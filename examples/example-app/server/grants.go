@@ -52,7 +52,7 @@ func (s *Server) handleRefreshGrant(w http.ResponseWriter, r *http.Request) {
 	// A refresh renews this browser's sign-in as well, when it produced one.
 	sess := s.session(w, r)
 	if claims, rawIDToken, err := s.claimsFromToken(r, token); err == nil {
-		s.sessions.SignIn(sess, claims, token, rawIDToken)
+		sess.SignIn(claims, token, rawIDToken)
 	}
 
 	s.renderToken(w, r, "Refresh token", token)

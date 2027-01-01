@@ -21,7 +21,7 @@ import (
 // oauth2 library.
 func (s *Server) renderToken(w http.ResponseWriter, r *http.Request, grant string, token *oauth2.Token) {
 	rawID, _ := token.Extra("id_token").(string)
-	s.sessions.RememberTokens(s.session(w, r), grant, token, rawID)
+	s.session(w, r).RememberTokens(grant, token, rawID)
 
 	data := TokenPageData{
 		LogoURI:      dexLogoDataURI,
@@ -86,7 +86,7 @@ func (s *Server) renderRawToken(w http.ResponseWriter, r *http.Request, grant st
 
 	remembered := (&oauth2.Token{AccessToken: resp.AccessToken, RefreshToken: resp.RefreshToken}).
 		WithExtra(map[string]any{"id_token": resp.IDToken})
-	s.sessions.RememberTokens(s.session(w, r), grant, remembered, resp.IDToken)
+	s.session(w, r).RememberTokens(grant, remembered, resp.IDToken)
 	if data.IDToken != "" {
 		data.IDTokenJWTLink = jwtIOLink(data.IDToken)
 		data.Claims, _ = decodeJWTClaims(data.IDToken)
@@ -187,10 +187,10 @@ func (s *Server) fetchPublicKeyPEM() string {
 // tool result is a dead end: the page holding the tokens you were working with
 // is gone, and nothing in the app can bring it back.
 func (s *Server) handleTokens(w http.ResponseWriter, r *http.Request) {
-	sess := s.session(w, r)
-	if sess.LastTokens == nil {
+	st := s.sessionState(r)
+	if st.LastTokens == nil {
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}
-	s.renderToken(w, r, sess.LastGrant, sess.LastTokens)
+	s.renderToken(w, r, st.LastGrant, st.LastTokens)
 }

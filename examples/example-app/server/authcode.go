@@ -27,11 +27,13 @@ const settleTime = 2 * time.Second
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	sess := s.session(w, r)
 
-	if sess.SignedIn() {
-		s.refreshIfExpired(r, sess)
+	st := sess.State()
+	if st.SignedIn() {
+		s.refreshIfExpired(r, sess, st)
+		st = sess.State()
 	}
 
-	if s.shouldCheckProvider(sess) {
+	if s.shouldCheckProvider(st) {
 		s.startAuth(w, r, sess, nil, "", true)
 		return
 	}
@@ -49,9 +51,9 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		PasswordSupported:          s.supportsGrant(grantPassword),
 		TokenExchangeSupported:     s.supportsGrant(grantTokenExchange),
 	}
-	if sess.SignedIn() {
-		data.User = sess.Claims
-		data.Token = tokenSummary(sess.Token, sess.IDToken)
+	if st.SignedIn() {
+		data.User = st.Claims
+		data.Token = tokenSummary(st.Token, st.IDToken)
 	}
 
 	s.renderer.RenderIndexPage(w, data)
@@ -61,18 +63,18 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 // session with the provider: for a signed-in browser once the app's answer has
 // gone stale, and for a browser that has not asked at all, which is how the app
 // picks up a session someone already has with dex.
-func (s *Server) shouldCheckProvider(sess *session.Session) bool {
+func (s *Server) shouldCheckProvider(st session.State) bool {
 	if s.sessionCheckInterval <= 0 {
 		return false
 	}
-	if sess.LastProviderCheck.IsZero() {
+	if st.LastProviderCheck.IsZero() {
 		return true
 	}
 
 	// A check redirects out and back, and the page it comes back to is this one.
 	// Without a floor it would ask again on that render, and again on the next:
 	// a browser bouncing through the provider forever.
-	if time.Since(sess.LastProviderCheck) < settleTime {
+	if time.Since(st.LastProviderCheck) < settleTime {
 		return false
 	}
 
@@ -80,39 +82,39 @@ func (s *Server) shouldCheckProvider(sess *session.Session) bool {
 	// only paces the check for a browser that is not signed in, where it is
 	// looking for a session rather than confirming one — a session dex has been
 	// told to end should not outlive the page it is shown on.
-	if sess.SignedIn() {
+	if st.SignedIn() {
 		return true
 	}
-	return time.Since(sess.LastProviderCheck) > s.sessionCheckInterval
+	return time.Since(st.LastProviderCheck) > s.sessionCheckInterval
 }
 
 // refreshIfExpired renews an expired access token, and ends the app's session
 // if the provider will not renew it — a refresh token dex has revoked is as
 // good an answer as a failed session check.
-func (s *Server) refreshIfExpired(r *http.Request, sess *session.Session) {
-	if sess.Token == nil || sess.Token.Valid() {
+func (s *Server) refreshIfExpired(r *http.Request, sess *session.Session, st session.State) {
+	if st.Token == nil || st.Token.Valid() {
 		return
 	}
-	if sess.Token.RefreshToken == "" {
-		s.sessions.SignOut(sess)
+	if st.Token.RefreshToken == "" {
+		sess.SignOut()
 		return
 	}
 
 	ctx := oidc.ClientContext(r.Context(), s.client)
-	token, err := s.oauth2Config(nil).TokenSource(ctx, sess.Token).Token()
+	token, err := s.oauth2Config(nil).TokenSource(ctx, st.Token).Token()
 	if err != nil {
 		log.Printf("refreshing expired token: %v", err)
-		s.sessions.SignOut(sess)
+		sess.SignOut()
 		return
 	}
 
 	claims, rawIDToken, err := s.claimsFromToken(r, token)
 	if err != nil {
 		log.Printf("verifying refreshed token: %v", err)
-		s.sessions.SignOut(sess)
+		sess.SignOut()
 		return
 	}
-	s.sessions.SignIn(sess, claims, token, rawIDToken)
+	sess.SignIn(claims, token, rawIDToken)
 }
 
 // handleLogin starts the authorization code flow.
@@ -137,7 +139,7 @@ func (s *Server) startAuth(w http.ResponseWriter, r *http.Request, sess *session
 		scopes = []string{oidc.ScopeOpenID, "profile", "email"}
 	}
 
-	pending := s.sessions.StartAuth(sess, silent)
+	pending := sess.StartAuth(silent)
 
 	opts := []oauth2.AuthCodeOption{oidc.Nonce(pending.Nonce)}
 	if s.pkce {
@@ -164,16 +166,21 @@ func (s *Server) startAuth(w http.ResponseWriter, r *http.Request, sess *session
 
 // handleAuthCallback finishes an authorization this browser started.
 func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
-	sess := s.session(w, r)
+	// A browser without a session started nothing. Not creating one here also
+	// keeps a stray callback from replacing the browser's cookie.
+	sess := s.existingSession(r)
 
-	state := r.FormValue("state")
-	pending, ok := s.sessions.TakeAuth(sess, state)
+	var pending *session.PendingAuth
+	var ok bool
+	if sess != nil {
+		pending, ok = sess.TakeAuth(r.FormValue("state"))
+	}
 	if !ok {
 		// A state is good for one callback, so coming back to this URL — the
 		// browser's Back button, a reload, a bookmark — finds nothing pending.
 		// For a browser that already holds what the callback produced that is
 		// not an error, it is the page it is looking for.
-		if sess.LastTokens != nil {
+		if s.sessionState(r).LastTokens != nil {
 			http.Redirect(w, r, "/tokens", http.StatusSeeOther)
 			return
 		}
@@ -184,20 +191,20 @@ func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 	// A silent check answers a question, so its failure is a result: the
 	// provider has no session for this browser, and neither should the app.
 	if pending.Silent {
-		s.sessions.MarkChecked(sess)
+		sess.MarkChecked()
 
 		if r.FormValue("error") != "" {
 			// The provider has no session for this browser. Whether it never had
 			// one or has just been told to end it, the app has no business
 			// showing a signed-in user either way.
-			s.sessions.SignOut(sess)
+			sess.SignOut()
 			http.Redirect(w, r, "/", http.StatusFound)
 			return
 		}
 
 		if err := s.completeAuth(w, r, sess, pending); err != nil {
 			log.Printf("silent session check: %v", err)
-			s.sessions.SignOut(sess)
+			sess.SignOut()
 		}
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
@@ -216,7 +223,8 @@ func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 	// The result lives at its own address rather than at the callback: a page
 	// rendered on a URL that carries a one-use code is a page that cannot be
 	// reloaded or come back to.
-	s.sessions.RememberTokens(sess, "Authorization code", sess.Token, sess.IDToken)
+	st := sess.State()
+	sess.RememberTokens("Authorization code", st.Token, st.IDToken)
 	http.Redirect(w, r, "/tokens", http.StatusSeeOther)
 }
 
@@ -254,17 +262,15 @@ func (s *Server) completeAuth(w http.ResponseWriter, r *http.Request, sess *sess
 	// sign-in. Its token set is narrower than the one the flow asked for — no
 	// offline_access, so no refresh token — and storing it would quietly cost
 	// the app the refresh token it already had.
-	if pending.Silent && sess.Token != nil {
-		s.sessions.Confirm(sess, claims)
+	if pending.Silent && sess.State().SignedIn() {
+		sess.Confirm(claims)
 		return nil
 	}
 
-	s.sessions.SignIn(sess, claims, token, rawIDToken)
-	if !pending.Silent {
-		// A new ID on sign-in keeps a cookie planted beforehand from following
-		// the user into the signed-in session.
-		s.sessions.Rotate(w, sess, s.secureCookies())
-	}
+	sess.SignIn(claims, token, rawIDToken)
+	// A new ID on sign-in, silent or not, keeps a cookie planted beforehand from
+	// following the user into the signed-in session.
+	s.sessions.Rotate(w, sess, s.secureCookies())
 	return nil
 }
 
@@ -292,8 +298,10 @@ func (s *Server) claimsFromToken(r *http.Request, token *oauth2.Token) (*session
 // handleLogout ends the app's session and, when the provider supports it, the
 // provider's session too.
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	sess := s.session(w, r)
-	idToken := s.sessions.SignOut(sess)
+	var idToken string
+	if sess := s.existingSession(r); sess != nil {
+		idToken = sess.SignOut()
+	}
 
 	if s.endSessionEndpoint == "" {
 		http.Redirect(w, r, "/", http.StatusFound)

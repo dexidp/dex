@@ -166,6 +166,6 @@ func (s *Server) renderResult(w http.ResponseWriter, r *http.Request, title, bod
 		Title:        title,
 		Verdict:      verdict,
 		Body:         body,
-		LastGrant:    s.session(w, r).LastGrant,
+		LastGrant:    s.sessionState(r).LastGrant,
 	})
 }

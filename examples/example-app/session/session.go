@@ -58,40 +58,232 @@ type Device struct {
 	Token           *oauth2.Token
 }
 
-// Session is one browser's state.
+// Session is one browser's state. Its data is read through State and changed
+// through its methods, so requests for the same browser can run concurrently
+// with each other and with a back-channel logout.
+//
+// Lock order: Store.mu, then Session.mu, never the reverse.
 type Session struct {
-	ID string
+	// mu guards id and the fields below it up to pending.
+	mu sync.Mutex
 
-	// Claims and Token are the result of the last completed sign-in.
-	Claims  *UserClaims
-	Token   *oauth2.Token
-	IDToken string
+	id string
 
-	// Device is the device authorization in progress, if any.
-	Device *Device
+	// claims and token are the result of the last completed sign-in.
+	claims  *UserClaims
+	token   *oauth2.Token
+	idToken string
 
-	// LastTokens is whatever the last flow produced, sign-in or not. Client
+	// device is the device authorization in progress, if any.
+	device *Device
+
+	// lastTokens is whatever the last flow produced, sign-in or not. Client
 	// credentials and token exchange do not sign anyone in, and a tool that
 	// forgets the tokens you just fetched is a tool you have to run twice.
-	LastTokens  *oauth2.Token
-	LastIDToken string
-	LastGrant   string
+	lastTokens  *oauth2.Token
+	lastIDToken string
+	lastGrant   string
 
-	// LastProviderCheck is when the app last confirmed with the provider that
+	// lastProviderCheck is when the app last confirmed with the provider that
 	// the session there still exists. Without it the app would keep showing a
 	// user who signed out of the provider in another tab.
-	LastProviderCheck time.Time
+	lastProviderCheck time.Time
+
+	pending map[string]*PendingAuth
+
+	// The fields below belong to the store and are guarded by Store.mu.
 
 	// watchers are open SSE streams for this session, notified when a logout
 	// token arrives for it.
 	watchers []chan Notice
-
-	pending map[string]*PendingAuth
-	expires time.Time
+	expires  time.Time
 }
 
-// SignedIn reports whether this browser has completed a sign-in.
-func (s *Session) SignedIn() bool { return s.Claims != nil }
+// State is a copy of a session's data at one moment. Safe to read freely.
+type State struct {
+	Claims  *UserClaims   // nil when not signed in; treat as immutable
+	Token   *oauth2.Token // treat as immutable
+	IDToken string
+	Device  *Device // a copy
+
+	LastTokens  *oauth2.Token // treat as immutable
+	LastIDToken string
+	LastGrant   string
+
+	LastProviderCheck time.Time
+}
+
+// SignedIn reports whether the browser had completed a sign-in.
+func (s State) SignedIn() bool { return s.Claims != nil }
+
+// ID returns the session's current ID, which Rotate changes.
+func (s *Session) ID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.id
+}
+
+// State returns a snapshot of the session's data.
+func (s *Session) State() State {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	st := State{
+		Claims:            s.claims,
+		Token:             s.token,
+		IDToken:           s.idToken,
+		LastTokens:        s.lastTokens,
+		LastIDToken:       s.lastIDToken,
+		LastGrant:         s.lastGrant,
+		LastProviderCheck: s.lastProviderCheck,
+	}
+	if s.device != nil {
+		d := *s.device
+		st.Device = &d
+	}
+	return st
+}
+
+// SignIn records a completed sign-in. The claims and token must not be modified
+// afterwards.
+func (s *Session) SignIn(claims *UserClaims, token *oauth2.Token, rawIDToken string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.claims = claims
+	s.token = token
+	if rawIDToken != "" {
+		s.idToken = rawIDToken
+	}
+	s.lastProviderCheck = time.Now()
+}
+
+// Confirm records that the provider still knows this user, without touching the
+// tokens the app is holding. A silent check asks for the scopes it needs to
+// identify someone, not the ones the sign-in asked for, so the tokens it comes
+// back with are narrower — overwriting with them loses the refresh token the
+// original flow was given.
+func (s *Session) Confirm(claims *UserClaims) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// A logout may have landed while the check was in flight; claims alone must
+	// not sign the browser back in.
+	if claims != nil && s.claims != nil {
+		s.claims = claims
+	}
+	s.lastProviderCheck = time.Now()
+}
+
+// SignOut drops what the app knows about the user and returns the last ID
+// token, which RP-initiated logout sends back to the provider as a hint.
+func (s *Session) SignOut() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.signOutLocked()
+}
+
+// signOutLocked clears the user from a session. Callers hold s.mu.
+func (s *Session) signOutLocked() string {
+	idToken := s.idToken
+	s.claims = nil
+	s.token = nil
+	s.idToken = ""
+	// The tools prefill from the last flow's result. Keeping it past a sign-out
+	// would put a signed-out user's access token back on screen, which reads as
+	// the app inventing tokens.
+	s.lastTokens = nil
+	s.lastIDToken = ""
+	s.lastGrant = ""
+	s.device = nil
+	// lastProviderCheck deliberately survives: it records when the provider was
+	// last asked, and signing out here does not make that answer any older.
+	// Clearing it would send the next page load straight back into a check,
+	// which is a redirect loop when the answer is "no session".
+	return idToken
+}
+
+// StartAuth records an authorization the app is about to send the browser off
+// to complete, and returns it. Each one carries its own state and PKCE
+// verifier.
+func (s *Session) StartAuth(silent bool) *PendingAuth {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// Anything still pending from a much earlier request was abandoned.
+	for state, p := range s.pending {
+		if time.Since(p.Created) > 10*time.Minute {
+			delete(s.pending, state)
+		}
+	}
+
+	p := &PendingAuth{
+		State:        randomString(),
+		Nonce:        randomString(),
+		CodeVerifier: oauth2.GenerateVerifier(),
+		Silent:       silent,
+		Created:      time.Now(),
+	}
+	s.pending[p.State] = p
+	return p
+}
+
+// TakeAuth returns the pending authorization matching a callback's state
+// parameter and forgets it, so a state cannot be replayed. A miss means the
+// callback did not come from a request this browser started.
+func (s *Session) TakeAuth(state string) (*PendingAuth, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	p, ok := s.pending[state]
+	if ok {
+		delete(s.pending, state)
+	}
+	return p, ok
+}
+
+// RememberTokens keeps the result of the last flow so the tools can offer it
+// and the token page can be reached again. The token must not be modified
+// afterwards.
+func (s *Session) RememberTokens(grant string, token *oauth2.Token, rawIDToken string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.lastTokens = token
+	s.lastIDToken = rawIDToken
+	s.lastGrant = grant
+}
+
+// StartDevice records a device authorization for this browser.
+func (s *Session) StartDevice(d Device) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.device = &d
+}
+
+// SetDeviceToken attaches the token a device authorization ended with.
+func (s *Session) SetDeviceToken(token *oauth2.Token) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.device != nil {
+		d := *s.device
+		d.Token = token
+		s.device = &d
+	}
+}
+
+// MarkChecked records that the provider was just asked about the session,
+// whatever the answer, so a failing check cannot spin.
+func (s *Session) MarkChecked() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.lastProviderCheck = time.Now()
+}
 
 // Store keeps sessions for the process. A demo app has no reason to persist
 // them, but it does have a reason to keep them apart: one global session would
@@ -106,31 +298,53 @@ func NewStore() *Store {
 	return &Store{sessions: make(map[string]*Session)}
 }
 
-// FromRequest returns the session for this browser, creating one and setting
-// the cookie if the request carries none. The returned session is the store's
-// own: the methods below change it in place.
-func (st *Store) FromRequest(w http.ResponseWriter, r *http.Request, secure bool) *Session {
+// Lookup returns the session for this browser, or nil if the request carries no
+// cookie for a live one.
+func (st *Store) Lookup(r *http.Request) *Session {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
 	st.sweepLocked()
 
-	if c, err := r.Cookie(CookieName); err == nil {
-		if s, ok := st.sessions[c.Value]; ok {
-			s.expires = time.Now().Add(ttl)
-			return s
-		}
+	return st.lookupLocked(r)
+}
+
+// Ensure returns the session for this browser, creating one and setting the
+// cookie if there is none.
+func (st *Store) Ensure(w http.ResponseWriter, r *http.Request, secure bool) *Session {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	st.sweepLocked()
+
+	if s := st.lookupLocked(r); s != nil {
+		return s
 	}
 
 	s := &Session{
-		ID:      randomString(),
+		id:      randomString(),
 		pending: make(map[string]*PendingAuth),
 		expires: time.Now().Add(ttl),
 	}
-	st.sessions[s.ID] = s
+	st.sessions[s.id] = s
 
-	setCookie(w, s.ID, secure)
+	setCookie(w, s.id, secure)
 
+	return s
+}
+
+// lookupLocked finds the request's session and extends its life. Every change
+// to a session starts with a lookup, so this is the only place that needs to.
+func (st *Store) lookupLocked(r *http.Request) *Session {
+	c, err := r.Cookie(CookieName)
+	if err != nil {
+		return nil
+	}
+	s, ok := st.sessions[c.Value]
+	if !ok {
+		return nil
+	}
+	s.expires = time.Now().Add(ttl)
 	return s
 }
 
@@ -140,12 +354,14 @@ func (st *Store) FromRequest(w http.ResponseWriter, r *http.Request, secure bool
 func (st *Store) Rotate(w http.ResponseWriter, s *Session, secure bool) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-	delete(st.sessions, s.ID)
-	s.ID = randomString()
-	st.sessions[s.ID] = s
+	delete(st.sessions, s.id)
+	s.id = randomString()
+	st.sessions[s.id] = s
 
-	setCookie(w, s.ID, secure)
+	setCookie(w, s.id, secure)
 }
 
 // setCookie hands the browser its session ID.
@@ -159,45 +375,6 @@ func setCookie(w http.ResponseWriter, id string, secure bool) {
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   int(ttl.Seconds()),
 	})
-}
-
-// SignIn records a completed sign-in.
-func (st *Store) SignIn(s *Session, claims *UserClaims, token *oauth2.Token, rawIDToken string) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-
-	s.Claims = claims
-	s.Token = token
-	if rawIDToken != "" {
-		s.IDToken = rawIDToken
-	}
-	s.LastProviderCheck = time.Now()
-	s.expires = time.Now().Add(ttl)
-}
-
-// Confirm records that the provider still knows this user, without touching the
-// tokens the app is holding. A silent check asks for the scopes it needs to
-// identify someone, not the ones the sign-in asked for, so the tokens it comes
-// back with are narrower — overwriting with them loses the refresh token the
-// original flow was given.
-func (st *Store) Confirm(s *Session, claims *UserClaims) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-
-	if claims != nil {
-		s.Claims = claims
-	}
-	s.LastProviderCheck = time.Now()
-	s.expires = time.Now().Add(ttl)
-}
-
-// SignOut drops what the app knows about the user and returns the last ID
-// token, which RP-initiated logout sends back to the provider as a hint.
-func (st *Store) SignOut(s *Session) string {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-
-	return signOutLocked(s)
 }
 
 // Notice is what a browser watching its session is told when a logout token
@@ -252,26 +429,11 @@ func (st *Store) SignOutByBackchannel(sid, subject string) int {
 	now := time.Now()
 	matched := 0
 	for _, s := range st.sessions {
-		if s.Claims == nil {
+		ended, ok := s.signOutMatching(sid, subject)
+		if !ok {
 			continue
 		}
-
-		switch {
-		case sid != "" && s.Claims.SessionID != "":
-			if s.Claims.SessionID != sid {
-				continue
-			}
-		case subject != "":
-			if s.Claims.Subject != subject {
-				continue
-			}
-		default:
-			continue
-		}
-
-		// Read the sid before signing out, which drops the claims it lives on.
-		notice := Notice{At: now, SessionID: s.Claims.SessionID}
-		signOutLocked(s)
+		notice := Notice{At: now, SessionID: ended}
 		matched++
 
 		// Non-blocking: a page that has not drained its last notice is already
@@ -286,103 +448,33 @@ func (st *Store) SignOutByBackchannel(sid, subject string) int {
 	return matched
 }
 
-// signOutLocked clears the user from a session. Callers hold the store's lock.
-func signOutLocked(s *Session) string {
-	idToken := s.IDToken
-	s.Claims = nil
-	s.Token = nil
-	s.IDToken = ""
-	// The tools prefill from the last flow's result. Keeping it past a sign-out
-	// would put a signed-out user's access token back on screen, which reads as
-	// the app inventing tokens.
-	s.LastTokens = nil
-	s.LastIDToken = ""
-	s.LastGrant = ""
-	s.Device = nil
-	// LastProviderCheck deliberately survives: it records when the provider was
-	// last asked, and signing out here does not make that answer any older.
-	// Clearing it would send the next page load straight back into a check,
-	// which is a redirect loop when the answer is "no session".
-	return idToken
-}
+// signOutMatching signs the session out if a logout token naming sid and
+// subject is about it, and returns the sid it was signed in under.
+func (s *Session) signOutMatching(sid, subject string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-// StartAuth records an authorization the app is about to send the browser off
-// to complete, and returns it. Each one carries its own state and PKCE
-// verifier.
-func (st *Store) StartAuth(s *Session, silent bool) *PendingAuth {
-	st.mu.Lock()
-	defer st.mu.Unlock()
+	if s.claims == nil {
+		return "", false
+	}
 
-	// Anything still pending from a much earlier request was abandoned.
-	for state, p := range s.pending {
-		if time.Since(p.Created) > 10*time.Minute {
-			delete(s.pending, state)
+	switch {
+	case sid != "" && s.claims.SessionID != "":
+		if s.claims.SessionID != sid {
+			return "", false
 		}
+	case subject != "":
+		if s.claims.Subject != subject {
+			return "", false
+		}
+	default:
+		return "", false
 	}
 
-	p := &PendingAuth{
-		State:        randomString(),
-		Nonce:        randomString(),
-		CodeVerifier: oauth2.GenerateVerifier(),
-		Silent:       silent,
-		Created:      time.Now(),
-	}
-	s.pending[p.State] = p
-	return p
-}
-
-// TakeAuth returns the pending authorization matching a callback's state
-// parameter and forgets it, so a state cannot be replayed. A miss means the
-// callback did not come from a request this browser started.
-func (st *Store) TakeAuth(s *Session, state string) (*PendingAuth, bool) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-
-	p, ok := s.pending[state]
-	if ok {
-		delete(s.pending, state)
-	}
-	return p, ok
-}
-
-// RememberTokens keeps the result of the last flow so the tools can offer it
-// and the token page can be reached again.
-func (st *Store) RememberTokens(s *Session, grant string, token *oauth2.Token, rawIDToken string) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-
-	s.LastTokens = token
-	s.LastIDToken = rawIDToken
-	s.LastGrant = grant
-	s.expires = time.Now().Add(ttl)
-}
-
-// StartDevice records a device authorization for this browser.
-func (st *Store) StartDevice(s *Session, d *Device) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-
-	s.Device = d
-	s.expires = time.Now().Add(ttl)
-}
-
-// SetDeviceToken attaches the token a device authorization ended with.
-func (st *Store) SetDeviceToken(s *Session, token *oauth2.Token) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-
-	if s.Device != nil {
-		s.Device.Token = token
-	}
-}
-
-// MarkChecked records that the provider was just asked about the session,
-// whatever the answer, so a failing check cannot spin.
-func (st *Store) MarkChecked(s *Session) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-
-	s.LastProviderCheck = time.Now()
+	// Read the sid before signing out, which drops the claims it lives on.
+	ended := s.claims.SessionID
+	s.signOutLocked()
+	return ended, true
 }
 
 // sweepLocked drops expired sessions. Called on the way in, which is often

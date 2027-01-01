@@ -169,25 +169,46 @@ func (s *Server) oauth2Config(scopes []string) *oauth2.Config {
 	}
 }
 
-// sessionKey marks the session already resolved for a request.
+// sessionKey is the context key of a request's sessionHolder.
 type sessionKey struct{}
 
-// session returns this browser's session, creating one if needed.
-//
-// The lookup is remembered on the request: handlers ask for the session more
-// than once, and on the very first request — the one that has no cookie yet —
-// asking twice used to mint two sessions and set two cookies. Whatever the
-// second one recorded then belonged to a session the browser never came back
-// with, which looked like tokens appearing from nowhere and sign-ins that did
-// not survive the redirect they arrived on.
-func (s *Server) session(w http.ResponseWriter, r *http.Request) *session.Session {
-	if sess, ok := r.Context().Value(sessionKey{}).(*session.Session); ok {
-		return sess
-	}
+// sessionHolder remembers the session resolved for one request, so that asking
+// twice on a browser's first request cannot create two sessions.
+type sessionHolder struct{ sess *session.Session }
 
-	sess := s.sessions.FromRequest(w, r, s.secureCookies())
-	*r = *r.WithContext(context.WithValue(r.Context(), sessionKey{}, sess))
-	return sess
+// withSessionHolder gives every request a place to remember its session.
+func withSessionHolder(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), sessionKey{}, &sessionHolder{})
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// session returns this browser's session, creating one if needed. It is for
+// handlers that are about to record something on it.
+func (s *Server) session(w http.ResponseWriter, r *http.Request) *session.Session {
+	holder := r.Context().Value(sessionKey{}).(*sessionHolder)
+	if holder.sess == nil {
+		holder.sess = s.sessions.Ensure(w, r, s.secureCookies())
+	}
+	return holder.sess
+}
+
+// existingSession returns this browser's session, or nil if it has none.
+func (s *Server) existingSession(r *http.Request) *session.Session {
+	holder := r.Context().Value(sessionKey{}).(*sessionHolder)
+	if holder.sess == nil {
+		holder.sess = s.sessions.Lookup(r)
+	}
+	return holder.sess
+}
+
+// sessionState returns what this browser's session holds, without creating one.
+func (s *Server) sessionState(r *http.Request) session.State {
+	if sess := s.existingSession(r); sess != nil {
+		return sess.State()
+	}
+	return session.State{}
 }
 
 // secureCookies reports whether the app is served over HTTPS, judging by its
@@ -271,7 +292,7 @@ func (s *Server) routes() http.Handler {
 
 	// Refuse cross-origin form posts, which would otherwise let any web page act
 	// through this app. Server-to-server calls such as back-channel logout pass.
-	return http.NewCrossOriginProtection().Handler(mux)
+	return http.NewCrossOriginProtection().Handler(withSessionHolder(mux))
 }
 
 // Run starts the HTTP(S) server with graceful shutdown on SIGINT/SIGTERM.
