@@ -35,6 +35,7 @@ func (d dexAPI) GetClient(ctx context.Context, req *api.GetClientReq) (*api.GetC
 			RefreshTokenLifetime:   c.RefreshTokenLifetime,
 			InitiateLoginUri:       c.InitiateLoginURI,
 			DefaultScopes:          c.DefaultScopes,
+			Expiry:                 connectorExpiryToProto(c.Expiry),
 		},
 	}, nil
 }
@@ -60,6 +61,10 @@ func (d dexAPI) CreateClient(ctx context.Context, req *api.CreateClientReq) (*ap
 	if err := storage.ValidateDefaultScopes(req.Client.DefaultScopes); err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
+	expiry := connectorExpiryFromProto(req.Client.Expiry)
+	if err := d.expiry.Validate(expiry); err != nil {
+		return nil, fmt.Errorf("invalid expiry: %v", err)
+	}
 
 	c := storage.Client{
 		ID:                     req.Client.Id,
@@ -77,6 +82,7 @@ func (d dexAPI) CreateClient(ctx context.Context, req *api.CreateClientReq) (*ap
 		RefreshTokenLifetime:   req.Client.RefreshTokenLifetime,
 		InitiateLoginURI:       req.Client.InitiateLoginUri,
 		DefaultScopes:          req.Client.DefaultScopes,
+		Expiry:                 expiry,
 	}
 	if err := d.checkURIs(c); err != nil {
 		return nil, err
@@ -114,6 +120,13 @@ func (d dexAPI) UpdateClient(ctx context.Context, req *api.UpdateClientReq) (*ap
 	}
 	if err := storage.ValidateGrantTypes(req.GetGrantTypes().GetGrantTypes()); err != nil {
 		return nil, err
+	}
+	var newExpiry *storage.ConnectorExpiry
+	if req.NewExpiry != nil {
+		newExpiry = connectorExpiryFromProto(req.NewExpiry.Value)
+		if err := d.expiry.Validate(newExpiry); err != nil {
+			return nil, fmt.Errorf("invalid expiry: %v", err)
+		}
 	}
 	// A new_* field replaces the plain one, as in the update below.
 	redirectURIs, postLogoutRedirectURIs := req.RedirectUris, req.PostLogoutRedirectUris
@@ -199,6 +212,9 @@ func (d dexAPI) UpdateClient(ctx context.Context, req *api.UpdateClientReq) (*ap
 		if req.NewDefaultScopes != nil {
 			old.DefaultScopes = req.NewDefaultScopes.Values
 		}
+		if req.NewExpiry != nil {
+			old.Expiry = newExpiry
+		}
 		return old, nil
 	})
 	if err != nil {
@@ -247,6 +263,7 @@ func (d dexAPI) ListClients(ctx context.Context, req *api.ListClientReq) (*api.L
 			RefreshTokenLifetime:   client.RefreshTokenLifetime,
 			InitiateLoginUri:       client.InitiateLoginURI,
 			DefaultScopes:          client.DefaultScopes,
+			Expiry:                 connectorExpiryToProto(client.Expiry),
 		}
 		clients = append(clients, &c)
 	}

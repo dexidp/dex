@@ -324,6 +324,13 @@ func testClientCRUD(t *testing.T, s storage.Storage) {
 		ClientCredentialsClaims: &storage.ClientCredentialsClaims{
 			Groups: []string{"admins", "developers"},
 		},
+		Expiry: &storage.ConnectorExpiry{
+			IDTokens: "5m",
+			RefreshTokens: &storage.ConnectorRefreshExpiry{
+				DisableRotation:  boolPtr(false),
+				AbsoluteLifetime: "24h",
+			},
+		},
 	}
 	err := s.DeleteClient(ctx, id1)
 	mustBeErrNotFound(t, "client", err)
@@ -381,6 +388,7 @@ func testClientCRUD(t *testing.T, s storage.Storage) {
 		old.BackchannelLogoutURI = "https://auth.example.com/logout-2"
 		old.InitiateLoginURI = "https://auth.example.com/login-2"
 		old.ClientCredentialsClaims = &storage.ClientCredentialsClaims{Groups: []string{"operators"}}
+		old.Expiry = &storage.ConnectorExpiry{IDTokens: "10m"}
 		return old, nil
 	})
 	if err != nil {
@@ -392,6 +400,18 @@ func testClientCRUD(t *testing.T, s storage.Storage) {
 	c1.BackchannelLogoutURI = "https://auth.example.com/logout-2"
 	c1.InitiateLoginURI = "https://auth.example.com/login-2"
 	c1.ClientCredentialsClaims = &storage.ClientCredentialsClaims{Groups: []string{"operators"}}
+	c1.Expiry = &storage.ConnectorExpiry{IDTokens: "10m"}
+	getAndCompare(id1, c1)
+
+	// Clearing the expiry override reads back as nil.
+	err = s.UpdateClient(ctx, id1, func(old storage.Client) (storage.Client, error) {
+		old.Expiry = nil
+		return old, nil
+	})
+	if err != nil {
+		t.Errorf("update client: %v", err)
+	}
+	c1.Expiry = nil
 	getAndCompare(id1, c1)
 
 	// Clearing ClientCredentialsClaims reads back as nil.

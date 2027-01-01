@@ -301,6 +301,18 @@ func (_u *OAuth2ClientUpdate) ClearDefaultScopes() *OAuth2ClientUpdate {
 	return _u
 }
 
+// SetExpiry sets the "expiry" field.
+func (_u *OAuth2ClientUpdate) SetExpiry(v *storage.ConnectorExpiry) *OAuth2ClientUpdate {
+	_u.mutation.SetExpiry(v)
+	return _u
+}
+
+// ClearExpiry clears the value of the "expiry" field.
+func (_u *OAuth2ClientUpdate) ClearExpiry() *OAuth2ClientUpdate {
+	_u.mutation.ClearExpiry()
+	return _u
+}
+
 // Mutation returns the OAuth2ClientMutation object of the builder.
 func (_u *OAuth2ClientUpdate) Mutation() *OAuth2ClientMutation {
 	return _u.mutation
@@ -465,6 +477,12 @@ func (_u *OAuth2ClientUpdate) sqlSave(ctx context.Context) (_node int, err error
 	}
 	if _u.mutation.DefaultScopesCleared() {
 		_spec.ClearField(oauth2client.FieldDefaultScopes, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.Expiry(); ok {
+		_spec.SetField(oauth2client.FieldExpiry, field.TypeJSON, value)
+	}
+	if _u.mutation.ExpiryCleared() {
+		_spec.ClearField(oauth2client.FieldExpiry, field.TypeJSON)
 	}
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
@@ -758,6 +776,18 @@ func (_u *OAuth2ClientUpdateOne) ClearDefaultScopes() *OAuth2ClientUpdateOne {
 	return _u
 }
 
+// SetExpiry sets the "expiry" field.
+func (_u *OAuth2ClientUpdateOne) SetExpiry(v *storage.ConnectorExpiry) *OAuth2ClientUpdateOne {
+	_u.mutation.SetExpiry(v)
+	return _u
+}
+
+// ClearExpiry clears the value of the "expiry" field.
+func (_u *OAuth2ClientUpdateOne) ClearExpiry() *OAuth2ClientUpdateOne {
+	_u.mutation.ClearExpiry()
+	return _u
+}
+
 // Mutation returns the OAuth2ClientMutation object of the builder.
 func (_u *OAuth2ClientUpdateOne) Mutation() *OAuth2ClientMutation {
 	return _u.mutation
@@ -952,6 +982,12 @@ func (_u *OAuth2ClientUpdateOne) sqlSave(ctx context.Context) (_node *OAuth2Clie
 	}
 	if _u.mutation.DefaultScopesCleared() {
 		_spec.ClearField(oauth2client.FieldDefaultScopes, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.Expiry(); ok {
+		_spec.SetField(oauth2client.FieldExpiry, field.TypeJSON, value)
+	}
+	if _u.mutation.ExpiryCleared() {
+		_spec.ClearField(oauth2client.FieldExpiry, field.TypeJSON)
 	}
 	_node = &OAuth2Client{config: _u.config}
 	_spec.Assign = _node.assignValues

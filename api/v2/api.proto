@@ -32,6 +32,10 @@ message Client {
   // Scopes added when omitted on /auth (code, implicit, hybrid, and the device
   // flow's browser step). Token-endpoint grants use their own scope rules.
   repeated string default_scopes = 15;
+  // Overrides of the global token lifetimes for this client, with the same
+  // fields and rules as a connector's. They may only be stricter than the
+  // global values, and the stricter of a client's and a connector's applies.
+  ConnectorExpiry expiry = 16;
 }
 
 // ClientInfo represents an OAuth2 client without sensitive information.
@@ -52,6 +56,7 @@ message ClientInfo {
   // Default scopes for /auth (code, implicit, hybrid, and the device flow's
   // browser step). Token-endpoint grants use their own scope rules.
   repeated string default_scopes = 14;
+  ConnectorExpiry expiry = 15;
 }
 
 // GetClientReq is a request to retrieve client details.
@@ -134,6 +139,8 @@ message UpdateClientReq {
     // browser step). Token-endpoint grants use their own scope rules.
     // Omit to preserve the defaults or pass an empty list to clear them.
     StringList new_default_scopes = 19;
+    // Absent preserves the override; set without a value clears it.
+    ConnectorExpiryUpdate new_expiry = 20;
 }
 
 // UpdateClientResp returns the response from updating a client.

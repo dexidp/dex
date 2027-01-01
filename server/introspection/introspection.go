@@ -242,7 +242,7 @@ func (h *Handler) introspectRefreshToken(ctx context.Context, token string) (*In
 		rToken = &internal.RefreshToken{RefreshId: token, Token: ""}
 	}
 
-	refresh, err := tokens.LookupRefreshToken(ctx, h.Storage, h.ExpiryPolicy, h.Logger, nil, rToken)
+	refresh, client, err := tokens.LookupRefreshToken(ctx, h.Storage, h.ExpiryPolicy, h.Logger, nil, nil, rToken)
 	if err != nil {
 		// A rejected token (unknown, revoked or expired) is reported as inactive;
 		// only an infrastructure failure is a server error.
@@ -261,23 +261,19 @@ func (h *Handler) introspectRefreshToken(ctx context.Context, token string) (*In
 		return nil, newIntrospectInternalServerError()
 	}
 
+	// LookupRefreshToken already loaded the client. Nil means it was deleted:
+	// a deleted client cannot redeem the token, so report inactive rather than
+	// 500. The endpoint takes no client authentication, so this is also the
+	// safer answer for an unauthenticated probe of a dangling token.
+	if client == nil {
+		return nil, newIntrospectInactiveTokenError()
+	}
+
 	// Without an absolute lifetime a refresh token never expires on a fixed date,
 	// so exp is left out rather than reported as the issue time.
 	var expiry int64
-	if lifetime := h.ExpiryPolicy.RefreshStrategy(refresh.ConnectorID).AbsoluteLifetime(); lifetime > 0 {
+	if lifetime := h.ExpiryPolicy.RefreshStrategyForClient(refresh.ConnectorID, client).AbsoluteLifetime(); lifetime > 0 {
 		expiry = refresh.CreatedAt.Add(lifetime).Unix()
-	}
-
-	client, err := h.Storage.GetClient(ctx, refresh.ClientID)
-	if err != nil {
-		// A deleted client cannot redeem the token; report inactive rather than 500.
-		// The endpoint takes no client authentication, so this is also the safer
-		// answer for an unauthenticated probe of a dangling token.
-		if errors.Is(err, storage.ErrNotFound) {
-			return nil, newIntrospectInactiveTokenError()
-		}
-		h.Logger.ErrorContext(ctx, "error while fetching client from storage", "err", err.Error())
-		return nil, newIntrospectInternalServerError()
 	}
 
 	// Standalone clients are not judged by their session. Skip the offline-session
@@ -301,7 +297,7 @@ func (h *Handler) introspectRefreshToken(ctx context.Context, token string) (*In
 			return nil, newIntrospectInactiveTokenError()
 		}
 		sessionID := tokens.RefreshReferenceSessionID(offlineSessions, refresh.ClientID)
-		if !h.sessionAlive(ctx, client, sessionID) {
+		if !h.sessionAlive(ctx, *client, sessionID) {
 			return nil, newIntrospectInactiveTokenError()
 		}
 	}

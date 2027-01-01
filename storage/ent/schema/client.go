@@ -69,6 +69,8 @@ func (OAuth2Client) Fields() []ent.Field {
 			Optional(),
 		field.JSON("default_scopes", []string{}).
 			Optional(),
+		field.JSON("expiry", &storage.ConnectorExpiry{}).
+			Optional(),
 	}
 }
 

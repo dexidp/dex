@@ -573,6 +573,11 @@ var migrations = []migration{
 			`alter table client add column default_scopes bytea;`,
 		},
 	},
+	{
+		stmts: []string{
+			`alter table client add column expiry bytea;`,
+		},
+	},
 }
 
 // mysqlConnectorSpelling compares with the collation of connector.id, so connectors

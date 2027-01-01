@@ -43,6 +43,8 @@ const (
 	FieldClientCredentialsClaims = "client_credentials_claims"
 	// FieldDefaultScopes holds the string denoting the default_scopes field in the database.
 	FieldDefaultScopes = "default_scopes"
+	// FieldExpiry holds the string denoting the expiry field in the database.
+	FieldExpiry = "expiry"
 	// Table holds the table name of the oauth2client in the database.
 	Table = "oauth2clients"
 )
@@ -66,6 +68,7 @@ var Columns = []string{
 	FieldInitiateLoginURI,
 	FieldClientCredentialsClaims,
 	FieldDefaultScopes,
+	FieldExpiry,
 }
 
 // ValidColumn reports if the column name is valid (part of the table columns).

@@ -113,7 +113,7 @@ func (i *Issuer) SignIDToken(ctx context.Context, auth Authorization, accessToke
 // when typ is empty.
 func (i *Issuer) signToken(ctx context.Context, auth Authorization, accessToken, code, typ string) (string, time.Time, error) {
 	issuedAt := i.now()
-	expiry := issuedAt.Add(i.expiryPolicy.IDTokensValidFor(auth.ConnectorID))
+	expiry := issuedAt.Add(i.expiryPolicy.IDTokensValidForClient(auth.ConnectorID, &auth.Client))
 
 	subjectString, err := GenSubject(auth.Claims.UserID, auth.ConnectorID)
 	if err != nil {

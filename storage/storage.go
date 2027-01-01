@@ -209,6 +209,11 @@ type Client struct {
 	// InitiateLoginURI is where the client starts a login that a SAML provider asked for (OIDC Core 1.0 Section 4).
 	InitiateLoginURI string `json:"initiateLoginURI"`
 
+	// Expiry, when set, overrides the token lifetimes of the top-level expiry
+	// config for this client, as a connector's Expiry does. Overrides must be at
+	// least as strict as their global counterpart.
+	Expiry *ConnectorExpiry `json:"expiry,omitempty"`
+
 	// RefreshTokenLifetime says whether this client's refresh tokens outlive the
 	// session that issued them. See the constants below; empty means Standalone.
 	RefreshTokenLifetime string `json:"refreshTokenLifetime"`

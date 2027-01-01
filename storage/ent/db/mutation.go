@@ -6865,6 +6865,7 @@ type OAuth2ClientMutation struct {
 	client_credentials_claims       **storage.ClientCredentialsClaims
 	default_scopes                  *[]string
 	appenddefault_scopes            []string
+	expiry                          **storage.ConnectorExpiry
 	clearedFields                   map[string]struct{}
 	done                            bool
 	oldValue                        func(context.Context) (*OAuth2Client, error)
@@ -7835,6 +7836,55 @@ func (m *OAuth2ClientMutation) ResetDefaultScopes() {
 	delete(m.clearedFields, oauth2client.FieldDefaultScopes)
 }
 
+// SetExpiry sets the "expiry" field.
+func (m *OAuth2ClientMutation) SetExpiry(se *storage.ConnectorExpiry) {
+	m.expiry = &se
+}
+
+// Expiry returns the value of the "expiry" field in the mutation.
+func (m *OAuth2ClientMutation) Expiry() (r *storage.ConnectorExpiry, exists bool) {
+	v := m.expiry
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldExpiry returns the old "expiry" field's value of the OAuth2Client entity.
+// If the OAuth2Client object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *OAuth2ClientMutation) OldExpiry(ctx context.Context) (v *storage.ConnectorExpiry, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldExpiry is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldExpiry requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldExpiry: %w", err)
+	}
+	return oldValue.Expiry, nil
+}
+
+// ClearExpiry clears the value of the "expiry" field.
+func (m *OAuth2ClientMutation) ClearExpiry() {
+	m.expiry = nil
+	m.clearedFields[oauth2client.FieldExpiry] = struct{}{}
+}
+
+// ExpiryCleared returns if the "expiry" field was cleared in this mutation.
+func (m *OAuth2ClientMutation) ExpiryCleared() bool {
+	_, ok := m.clearedFields[oauth2client.FieldExpiry]
+	return ok
+}
+
+// ResetExpiry resets all changes to the "expiry" field.
+func (m *OAuth2ClientMutation) ResetExpiry() {
+	m.expiry = nil
+	delete(m.clearedFields, oauth2client.FieldExpiry)
+}
+
 // Where appends a list predicates to the OAuth2ClientMutation builder.
 func (m *OAuth2ClientMutation) Where(ps ...predicate.OAuth2Client) {
 	m.predicates = append(m.predicates, ps...)
@@ -7869,7 +7919,7 @@ func (m *OAuth2ClientMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *OAuth2ClientMutation) Fields() []string {
-	fields := make([]string, 0, 16)
+	fields := make([]string, 0, 17)
 	if m.secret != nil {
 		fields = append(fields, oauth2client.FieldSecret)
 	}
@@ -7918,6 +7968,9 @@ func (m *OAuth2ClientMutation) Fields() []string {
 	if m.default_scopes != nil {
 		fields = append(fields, oauth2client.FieldDefaultScopes)
 	}
+	if m.expiry != nil {
+		fields = append(fields, oauth2client.FieldExpiry)
+	}
 	return fields
 }
 
@@ -7958,6 +8011,8 @@ func (m *OAuth2ClientMutation) Field(name string) (ent.Value, bool) {
 		return m.ClientCredentialsClaims()
 	case oauth2client.FieldDefaultScopes:
 		return m.DefaultScopes()
+	case oauth2client.FieldExpiry:
+		return m.Expiry()
 	}
 	return nil, false
 }
@@ -7999,6 +8054,8 @@ func (m *OAuth2ClientMutation) OldField(ctx context.Context, name string) (ent.V
 		return m.OldClientCredentialsClaims(ctx)
 	case oauth2client.FieldDefaultScopes:
 		return m.OldDefaultScopes(ctx)
+	case oauth2client.FieldExpiry:
+		return m.OldExpiry(ctx)
 	}
 	return nil, fmt.Errorf("unknown OAuth2Client field %s", name)
 }
@@ -8120,6 +8177,13 @@ func (m *OAuth2ClientMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetDefaultScopes(v)
 		return nil
+	case oauth2client.FieldExpiry:
+		v, ok := value.(*storage.ConnectorExpiry)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetExpiry(v)
+		return nil
 	}
 	return fmt.Errorf("unknown OAuth2Client field %s", name)
 }
@@ -8186,6 +8250,9 @@ func (m *OAuth2ClientMutation) ClearedFields() []string {
 	if m.FieldCleared(oauth2client.FieldDefaultScopes) {
 		fields = append(fields, oauth2client.FieldDefaultScopes)
 	}
+	if m.FieldCleared(oauth2client.FieldExpiry) {
+		fields = append(fields, oauth2client.FieldExpiry)
+	}
 	return fields
 }
 
@@ -8235,6 +8302,9 @@ func (m *OAuth2ClientMutation) ClearField(name string) error {
 		return nil
 	case oauth2client.FieldDefaultScopes:
 		m.ClearDefaultScopes()
+		return nil
+	case oauth2client.FieldExpiry:
+		m.ClearExpiry()
 		return nil
 	}
 	return fmt.Errorf("unknown OAuth2Client nullable field %s", name)
@@ -8291,6 +8361,9 @@ func (m *OAuth2ClientMutation) ResetField(name string) error {
 		return nil
 	case oauth2client.FieldDefaultScopes:
 		m.ResetDefaultScopes()
+		return nil
+	case oauth2client.FieldExpiry:
+		m.ResetExpiry()
 		return nil
 	}
 	return fmt.Errorf("unknown OAuth2Client field %s", name)

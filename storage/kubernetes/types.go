@@ -303,6 +303,9 @@ type Client struct {
 	InitiateLoginURI string `json:"initiateLoginURI,omitempty"`
 
 	ClientCredentialsClaims *storage.ClientCredentialsClaims `json:"clientCredentialsClaims,omitempty"`
+
+	// Expiry holds per-client overrides for token lifetimes.
+	Expiry *storage.ConnectorExpiry `json:"expiry,omitempty"`
 }
 
 // ClientList is a list of Clients.
@@ -339,6 +342,7 @@ func (cli *client) fromStorageClient(c storage.Client) Client {
 		RefreshTokenLifetime:    c.RefreshTokenLifetime,
 		InitiateLoginURI:        c.InitiateLoginURI,
 		ClientCredentialsClaims: c.ClientCredentialsClaims,
+		Expiry:                  c.Expiry,
 	}
 }
 
@@ -361,6 +365,7 @@ func toStorageClient(c Client) storage.Client {
 		RefreshTokenLifetime:    c.RefreshTokenLifetime,
 		InitiateLoginURI:        c.InitiateLoginURI,
 		ClientCredentialsClaims: c.ClientCredentialsClaims,
+		Expiry:                  c.Expiry,
 	}
 }
 

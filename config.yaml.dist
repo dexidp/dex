@@ -229,6 +229,20 @@ web:
 #           # Subject token claims copied into the ID-JAGs for this audience.
 #           # Only "groups" is supported.
 #           claims: ["groups"]
+#
+#   # Example of a client with shorter token lifetimes.
+#   # Same fields and rules as the per-connector expiry overrides below. When the
+#   # connector has an override too, each field takes the stricter of the two.
+#   - id: admin-console
+#     secret: admin-console-secret
+#     redirectURIs:
+#       - 'https://admin.example.com/callback'
+#     name: 'Admin Console'
+#     expiry:
+#       idTokens: "10m"
+#       refreshTokens:
+#         absoluteLifetime: "8h"
+#         validIfNotUsedFor: "30m"
 
 # Connectors are used to authenticate users against upstream identity providers.
 #
