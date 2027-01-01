@@ -70,6 +70,10 @@ func (s *Console) handleAction(a action) http.HandlerFunc {
 // and "list_*" fields describe it.
 func redirect(w http.ResponseWriter, r *http.Request, notice string, err error) {
 	target := r.FormValue("back")
+	// A create form asks to be shown again when creating fails.
+	if again := r.FormValue("on_error"); err != nil && again != "" {
+		target = again
+	}
 	switch {
 	case target == "":
 		q := url.Values{}
@@ -97,7 +101,7 @@ func redirect(w http.ResponseWriter, r *http.Request, notice string, err error) 
 	}
 	switch {
 	case err != nil:
-		target += sep + "error=" + url.QueryEscape(err.Error())
+		target += sep + "error=" + url.QueryEscape(message(err))
 	case notice != "":
 		target += sep + "notice=" + url.QueryEscape(notice)
 	}
@@ -126,11 +130,16 @@ func localPath(target string) bool {
 
 func createClient(ctx context.Context, dex api.DexClient, form url.Values) (string, error) {
 	id := form.Get("id")
+	public := form.Get("public") != ""
+	secret := form.Get("secret")
+	if public {
+		secret = ""
+	}
 	resp, err := dex.CreateClient(ctx, &api.CreateClientReq{
 		Client: &api.Client{
 			Id:                     id,
 			Name:                   form.Get("name"),
-			Secret:                 form.Get("secret"),
+			Secret:                 secret,
 			LogoUrl:                form.Get("logo_url"),
 			RedirectUris:           form["redirect_uris"],
 			TrustedPeers:           form["trusted_peers"],
@@ -142,7 +151,7 @@ func createClient(ctx context.Context, dex api.DexClient, form url.Values) (stri
 			GrantTypes:             form["grant_types"],
 			InitiateLoginUri:       form.Get("initiate_login_uri"),
 			DefaultScopes:          form["default_scopes"],
-			Public:                 form.Get("public") != "",
+			Public:                 public,
 		},
 	})
 	switch {
@@ -151,33 +160,36 @@ func createClient(ctx context.Context, dex api.DexClient, form url.Values) (stri
 	case resp.AlreadyExists:
 		return "", fmt.Errorf("client %q already exists", id)
 	}
+	// The new client's page is where its secret is shown.
+	form.Set("back", "/admin/client/"+url.PathEscape(id))
 	return fmt.Sprintf("created client %q", id), nil
 }
 
-// updateClient changes a client. The API leaves empty fields alone, except
-// those it takes with explicit presence.
+// updateClient changes a client. The form shows every field it can change, so
+// each is sent with explicit presence: an emptied one is cleared. Only an empty
+// name is left as it is, which the API has no other way to say.
 func updateClient(ctx context.Context, dex api.DexClient, form url.Values) (string, error) {
 	id := form.Get("id")
-	// Present but empty is what clears these; absent would keep the old value.
+	logoURL := form.Get("logo_url")
 	backchannelLogoutURI := form.Get("backchannel_logout_uri")
 	refreshTokenLifetime := form.Get("refresh_token_lifetime")
 	initiateLoginURI := form.Get("initiate_login_uri")
+	list := func(name string) *api.StringList { return &api.StringList{Values: form[name]} }
 
 	resp, err := dex.UpdateClient(ctx, &api.UpdateClientReq{
-		Id:                     id,
-		Name:                   form.Get("name"),
-		LogoUrl:                form.Get("logo_url"),
-		RedirectUris:           form["redirect_uris"],
-		TrustedPeers:           form["trusted_peers"],
-		AllowedConnectors:      form["allowed_connectors"],
-		SsoSharedWith:          form["sso_shared_with"],
-		BackchannelLogoutUri:   &backchannelLogoutURI,
-		PostLogoutRedirectUris: form["post_logout_redirect_uris"],
-		RefreshTokenLifetime:   &refreshTokenLifetime,
-		InitiateLoginUri:       &initiateLoginURI,
-		// An empty list clears the defaults.
-		NewDefaultScopes: &api.StringList{Values: form["default_scopes"]},
-		// The form shows the whole restriction, so nothing ticked lifts it.
+		Id:                        id,
+		Name:                      form.Get("name"),
+		NewLogoUrl:                &logoURL,
+		NewRedirectUris:           list("redirect_uris"),
+		NewTrustedPeers:           list("trusted_peers"),
+		NewAllowedConnectors:      list("allowed_connectors"),
+		NewSsoSharedWith:          list("sso_shared_with"),
+		BackchannelLogoutUri:      &backchannelLogoutURI,
+		NewPostLogoutRedirectUris: list("post_logout_redirect_uris"),
+		RefreshTokenLifetime:      &refreshTokenLifetime,
+		InitiateLoginUri:          &initiateLoginURI,
+		NewDefaultScopes:          list("default_scopes"),
+		// Nothing ticked lifts the restriction.
 		GrantTypes: &api.GrantTypes{GrantTypes: form["grant_types"]},
 	})
 	switch {
@@ -312,14 +324,8 @@ func updateConnector(ctx context.Context, dex api.DexClient, form url.Values) (s
 	if config := form.Get("config"); config != "" {
 		req.NewConfig = []byte(config)
 	}
-	// The field is a tri-state: absent leaves the restriction alone, an empty
-	// list lifts it, a list replaces it.
-	switch form.Get("grant_mode") {
-	case "any":
-		req.NewGrantTypes = &api.GrantTypes{}
-	case "restrict":
-		req.NewGrantTypes = &api.GrantTypes{GrantTypes: form["grant_types"]}
-	}
+	// The form shows the whole restriction, so nothing ticked lifts it.
+	req.NewGrantTypes = &api.GrantTypes{GrantTypes: form["grant_types"]}
 
 	resp, err := dex.UpdateConnector(ctx, req)
 	switch {

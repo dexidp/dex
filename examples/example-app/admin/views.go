@@ -56,13 +56,16 @@ type AdminDetailPageData struct {
 	BackURL string
 	Notice  string
 	Error   string
+	Missing bool // dex has no such object
 
 	Client    *AdminClient
 	Connector *AdminConnector
 	Identity  *AdminIdentity
 
-	// ConnectorGrantTypes are the grants a connector can be restricted to.
+	// ConnectorGrantTypes are the grants a connector can be restricted to, and
+	// ConnectorTypes the types it can be, its own included.
 	ConnectorGrantTypes []web.Option
+	ConnectorTypes      []string
 	// LockDurations are the lengths an account can be locked for.
 	LockDurations []lockDuration
 }
@@ -125,10 +128,10 @@ type AdminPassword struct {
 type AdminPageData struct {
 	web.Page
 	Configured bool
-	Version    string
-	Issuer     string
 	Notice     string
 	Error      string
+
+	OwnClientID string // the client this app runs as
 
 	// Section is which part of the API the page is showing.
 	Section string

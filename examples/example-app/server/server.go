@@ -67,6 +67,7 @@ func New(opts Options) (*Server, error) {
 		CA:         opts.GRPCCA,
 		ClientCert: opts.GRPCClientCert,
 		ClientKey:  opts.GRPCClientKey,
+		ClientID:   opts.ClientID,
 	}, renderer)
 	if err != nil {
 		return nil, err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 
 	api "github.com/dexidp/dex/api/v2"
 	"github.com/dexidp/dex/examples/example-app/web"
@@ -30,17 +31,17 @@ func (s *Console) handleAdminClientDetail(w http.ResponseWriter, r *http.Request
 
 	resp, err := s.api.GetClient(ctx, &api.GetClientReq{Id: id})
 	switch {
-	case err != nil:
-		data.Error = err.Error()
-	case resp.Client == nil:
-		data.Error = fmt.Sprintf("client %q not found", id)
+	case err != nil && !isNotFound(err):
+		data.Error = message(err)
+	case err != nil || resp.Client == nil:
+		data.Error, data.Missing = fmt.Sprintf("client %q not found", id), true
 	default:
 		client := clientView(resp.Client)
 		client.Secret = resp.Client.Secret
 		data.Client = &client
 	}
 
-	s.web.Render(w, "detail", data)
+	s.renderDetail(ctx, w, data)
 }
 
 // handleAdminConnectorDetail shows one connector, including the configuration
@@ -63,8 +64,8 @@ func (s *Console) handleAdminConnectorDetail(w http.ResponseWriter, r *http.Requ
 	// The API lists connectors but has no getter, so the list is the lookup.
 	resp, err := s.api.ListConnectors(ctx, &api.ListConnectorReq{})
 	if err != nil {
-		data.Error = err.Error()
-		s.web.Render(w, "detail", data)
+		data.Error = message(err)
+		s.renderDetail(ctx, w, data)
 		return
 	}
 
@@ -75,13 +76,18 @@ func (s *Console) handleAdminConnectorDetail(w http.ResponseWriter, r *http.Requ
 		connector := connectorView(c)
 		connector.Config = web.IndentJSON(c.Config)
 		data.Connector = &connector
+		data.ConnectorGrantTypes = ticked(data.ConnectorGrantTypes, c.GrantTypes)
+		data.ConnectorTypes = connectorTypes
+		if !slices.Contains(connectorTypes, c.Type) {
+			data.ConnectorTypes = append([]string{c.Type}, connectorTypes...)
+		}
 		break
 	}
 	if data.Connector == nil {
-		data.Error = fmt.Sprintf("connector %q not found — connectors from the config file are not stored", id)
+		data.Error, data.Missing = fmt.Sprintf("connector %q not found", id), true
 	}
 
-	s.web.Render(w, "detail", data)
+	s.renderDetail(ctx, w, data)
 }
 
 // handleAdminUserDetail shows one identity: its claims, what it has consented
@@ -106,10 +112,10 @@ func (s *Console) handleAdminUserDetail(w http.ResponseWriter, r *http.Request) 
 		ConnectorId: connectorID,
 	})
 	switch {
-	case err != nil:
-		data.Error = err.Error()
-	case resp.Identity == nil:
-		data.Error = fmt.Sprintf("no identity for user %q on connector %q", userID, connectorID)
+	case err != nil && !isNotFound(err):
+		data.Error = message(err)
+	case err != nil || resp.Identity == nil:
+		data.Error, data.Missing = fmt.Sprintf("no identity for user %q on connector %q", userID, connectorID), true
 	default:
 		identity := identityView(resp.Identity)
 		data.Identity = &identity
@@ -119,6 +125,16 @@ func (s *Console) handleAdminUserDetail(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	s.renderDetail(ctx, w, data)
+}
+
+// renderDetail writes an object's page, as a 404 when dex has no such object.
+func (s *Console) renderDetail(ctx context.Context, w http.ResponseWriter, data AdminDetailPageData) {
+	data.Footer.Version, data.Footer.Issuer, _ = s.versionInfo(ctx)
+	if data.Missing {
+		s.web.RenderStatus(w, http.StatusNotFound, "detail", data)
+		return
+	}
 	s.web.Render(w, "detail", data)
 }
 

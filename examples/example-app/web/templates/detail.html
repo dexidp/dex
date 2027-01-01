@@ -5,12 +5,13 @@
         <p class="hint">{{.Kind}}</p>
     </div>
     <div class="row">
-        <a href="{{.BackURL}}" class="button">Back</a>
+        <a href="{{.BackURL}}" class="button">Back to {{.Kind}}s</a>
+        {{with .Identity}}<a href="/admin?section=sessions&amp;user_id={{.UserID}}&amp;connector_id={{.ConnectorID}}" class="button">Sessions</a>{{end}}
         {{with .Client}}<a href="/admin?section=clients&amp;mode=edit&amp;edit={{.ID}}" class="button button-primary">Edit</a>{{end}}
     </div>
 </div>
-{{if .Notice}}<p class="verdict">{{.Notice}}</p>{{end}}
-{{if .Error}}<p class="verdict verdict-bad">{{.Error}}</p>{{end}}
+{{if .Notice}}<p class="verdict verdict-good" role="status">{{.Notice}}</p>{{end}}
+{{if .Error}}<p class="verdict verdict-bad" role="alert">{{.Error}}</p>{{end}}
 
 {{with .Client}}
 <div class="split">
@@ -81,13 +82,17 @@
 </div>
 <div class="pane">
 <section>
-    <h2>UpdateConnector</h2>
+    <h2>Edit connector <span class="rpc">UpdateConnector</span></h2>
     <form action="/admin/connector/update" method="post" class="form">
         <input type="hidden" name="id" value="{{.ID}}">
         <input type="hidden" name="back" value="/admin/connector/{{.ID}}">
         <div class="form-row">
             <label for="u_type">Type</label>
-            <div class="form-control"><input id="u_type" type="text" name="type" value="{{.Type}}" autocomplete="off"></div>
+            <div class="form-control">
+                <select id="u_type" name="type">
+                    {{range $.ConnectorTypes}}<option value="{{.}}"{{if eq . $.Connector.Type}} selected{{end}}>{{.}}</option>{{end}}
+                </select>
+            </div>
         </div>
         <div class="form-row">
             <label for="u_name">Name</label>
@@ -103,19 +108,15 @@
         <div class="form-row form-row--wide">
             <span class="label">Grant types</span>
             <div class="form-control">
-                <select name="grant_mode">
-                    <option value="">Leave as they are</option>
-                    <option value="any">No restriction</option>
-                    <option value="restrict">Only those ticked</option>
-                </select>
                 <div class="scopes-list scopes-list--grid">
                     {{range $g := $.ConnectorGrantTypes}}
                     <div class="scope-item">
-                        <input type="checkbox" name="grant_types" value="{{$g.Value}}" id="cg_{{$g.Label}}">
+                        <input type="checkbox" name="grant_types" value="{{$g.Value}}" id="cg_{{$g.Label}}"{{if $g.Selected}} checked{{end}}>
                         <label for="cg_{{$g.Label}}" title="{{$g.Value}}">{{$g.Label}}</label>
                     </div>
                     {{end}}
                 </div>
+                <small class="hint">Nothing ticked leaves the connector unrestricted.</small>
             </div>
         </div>
         <div class="form-actions">
@@ -161,7 +162,7 @@
             <td class="small">{{range .Scopes}}{{.}} {{end}}</td>
             <td class="actions-col">
                 <div class="row-actions">
-                    <form action="/admin/consent/revoke" method="post">
+                    <form action="/admin/consent/revoke" method="post" data-confirm="Revoke {{.ClientID}}'s consent for this user?">
                         <input type="hidden" name="user_id" value="{{$.Identity.UserID}}">
                         <input type="hidden" name="connector_id" value="{{$.Identity.ConnectorID}}">
                         <input type="hidden" name="client_id" value="{{.ClientID}}">
@@ -205,7 +206,7 @@
                 <td class="small date">{{.Created}}</td>
                 <td class="actions-col">
                     <div class="row-actions">
-                        <form action="/admin/webauthn/delete" method="post">
+                        <form action="/admin/webauthn/delete" method="post" data-confirm="Delete the key {{if .DisplayName}}{{.DisplayName}}{{else}}{{.ID}}{{end}}?">
                             <input type="hidden" name="user_id" value="{{$.Identity.UserID}}">
                             <input type="hidden" name="connector_id" value="{{$.Identity.ConnectorID}}">
                             <input type="hidden" name="credential_id" value="{{.ID}}">
@@ -221,7 +222,7 @@
         {{end}}
 
         {{if .HasSecret}}
-        <form action="/admin/mfa/secret/delete" method="post">
+        <form action="/admin/mfa/secret/delete" method="post" data-confirm="Delete the {{.AuthenticatorID}} secret of this user?">
             <input type="hidden" name="user_id" value="{{$.Identity.UserID}}">
             <input type="hidden" name="connector_id" value="{{$.Identity.ConnectorID}}">
             <input type="hidden" name="authenticator_id" value="{{.AuthenticatorID}}">
@@ -233,7 +234,7 @@
     {{end}}
 
     <div class="mfa-reset">
-        <form action="/admin/mfa/reset" method="post">
+        <form action="/admin/mfa/reset" method="post" data-confirm="Reset every MFA factor of {{if .Email}}{{.Email}}{{else}}{{.UserID}}{{end}}?">
             <input type="hidden" name="user_id" value="{{.UserID}}">
             <input type="hidden" name="connector_id" value="{{.ConnectorID}}">
             <input type="hidden" name="back" value="/admin/user/{{.ConnectorID}}/{{.UserID}}">
@@ -258,7 +259,7 @@
         Its current sessions carry on until they are terminated. Needs sessions
         enabled in dex.
     </p>
-    <form action="/admin/identity/lock" method="post" class="form">
+    <form action="/admin/identity/lock" method="post" class="form short">
         <input type="hidden" name="user_id" value="{{.UserID}}">
         <input type="hidden" name="connector_id" value="{{.ConnectorID}}">
         <input type="hidden" name="back" value="/admin/user/{{.ConnectorID}}/{{.UserID}}">
@@ -270,34 +271,27 @@
                 </select>
             </div>
         </div>
-        <div class="form-actions"><button type="submit" class="button button-danger">Lock</button></div>
+        <div class="form-actions"><button type="submit" class="button button-small button-danger">Lock</button></div>
     </form>
     {{if .LockedUntil}}
     <form action="/admin/identity/unlock" method="post">
         <input type="hidden" name="user_id" value="{{.UserID}}">
         <input type="hidden" name="connector_id" value="{{.ConnectorID}}">
         <input type="hidden" name="back" value="/admin/user/{{.ConnectorID}}/{{.UserID}}">
-        <div class="form-actions"><button type="submit" class="button">Unlock</button></div>
+        <div class="form-actions"><button type="submit" class="button button-small">Unlock</button></div>
     </form>
     {{end}}
 </section>
-<section>
-    <h2>Sessions</h2>
-    <p class="hint">Sessions and refresh tokens for this user are in the Sessions section.</p>
-    <div class="form-actions">
-        <a href="/admin?section=sessions&amp;user_id={{.UserID}}&amp;connector_id={{.ConnectorID}}" class="button">Open them</a>
-    </div>
-</section>
 </div>
 </div>
-<section>
+<section class="apart">
     <h2>Delete identity</h2>
     <p class="hint">
         Removes everything dex holds about this user: the identity, sessions,
         refresh tokens and, for the local connector, the password entry. The next
         sign-in through another connector records the user again.
     </p>
-    <form action="/admin/identity/delete" method="post" onsubmit="return confirm('Delete this identity?')">
+    <form action="/admin/identity/delete" method="post" data-confirm="Delete the identity of {{if .Email}}{{.Email}}{{else}}{{.UserID}}{{end}}?">
         <input type="hidden" name="section" value="identities">
         <input type="hidden" name="user_id" value="{{.UserID}}">
         <input type="hidden" name="connector_id" value="{{.ConnectorID}}">

@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	api "github.com/dexidp/dex/api/v2"
 	"github.com/dexidp/dex/examples/example-app/web"
@@ -27,6 +29,7 @@ type Config struct {
 	CA         string
 	ClientCert string
 	ClientKey  string
+	ClientID   string // the client the app itself runs as
 }
 
 // Console serves the admin pages.
@@ -34,13 +37,15 @@ type Console struct {
 	web  *web.Renderer
 	conn *grpc.ClientConn
 	api  api.DexClient // nil without an address
+
+	clientID string
 }
 
 // New returns a Console, connected if cfg names an address. Plaintext is allowed
 // because that is how dex's example config exposes the API locally; anything
 // reachable off the host should be given the certificates instead.
 func New(cfg Config, renderer *web.Renderer) (*Console, error) {
-	c := &Console{web: renderer}
+	c := &Console{web: renderer, clientID: cfg.ClientID}
 	if cfg.Addr == "" {
 		return c, nil
 	}
@@ -110,6 +115,28 @@ var connectorTypes = []string{
 	"mockCallback", "mockPassword", "oauth", "oidc", "openshift", "saml",
 }
 
+// message is an error as the pages show it: dex's words, without the gRPC
+// framing.
+func message(err error) string { return status.Convert(err).Message() }
+
+// isNotFound reports whether dex has no such object. It answers some lookups
+// with the storage's error under an unknown code.
+func isNotFound(err error) bool {
+	return status.Code(err) == codes.NotFound || message(err) == "not found"
+}
+
+// versionInfo reads what the sidebar shows about the server.
+func (s *Console) versionInfo(ctx context.Context) (version, issuer string, err error) {
+	v, err := s.api.GetVersion(ctx, &api.VersionReq{})
+	if err == nil {
+		version = fmt.Sprintf("%s (API %d)", v.Server, v.Api)
+	}
+	if disco, err := s.api.GetDiscovery(ctx, &api.DiscoveryReq{}); err == nil {
+		issuer = disco.Issuer
+	}
+	return version, issuer, err
+}
+
 // connectorGrantTypes pairs each grant with a readable name: the two URNs are
 // forty characters of boilerplate and four of meaning.
 func connectorGrantTypes() []web.Option {
@@ -126,9 +153,19 @@ func connectorGrantTypes() []web.Option {
 // clientGrantTypes are the grants a client can be restricted to, with those in
 // selected ticked. A client can also be limited to the implicit flow.
 func clientGrantTypes(selected []string) []web.Option {
-	options := append(connectorGrantTypes(), web.Option{Value: "implicit", Label: "implicit"})
+	return ticked(append(connectorGrantTypes(), web.Option{Value: "implicit", Label: "implicit"}), selected)
+}
+
+// ticked marks the selected options. One that is selected and not offered is
+// added, so that saving a form does not drop it.
+func ticked(options []web.Option, selected []string) []web.Option {
 	for i := range options {
 		options[i].Selected = slices.Contains(selected, options[i].Value)
+	}
+	for _, v := range selected {
+		if !slices.ContainsFunc(options, func(o web.Option) bool { return o.Value == v }) {
+			options = append(options, web.Option{Value: v, Label: v, Selected: true})
+		}
 	}
 	return options
 }
@@ -170,6 +207,7 @@ func (s *Console) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		ConnectorTypes:      connectorTypes,
 		ConnectorGrantTypes: connectorGrantTypes(),
 		ClientGrantTypes:    clientGrantTypes(nil),
+		OwnClientID:         s.clientID,
 	}
 	// Without --grpc-addr the page explains itself rather than 404ing, which is
 	// how you find out the feature exists at all.
@@ -183,17 +221,13 @@ func (s *Console) handleAdmin(w http.ResponseWriter, r *http.Request) {
 
 	fail := func(err error) {
 		if data.Error == "" {
-			data.Error = err.Error()
+			data.Error = message(err)
 		}
 	}
 
-	if version, err := s.api.GetVersion(ctx, &api.VersionReq{}); err == nil {
-		data.Version = fmt.Sprintf("%s (API %d)", version.Server, version.Api)
-	} else {
+	var err error
+	if data.Footer.Version, data.Footer.Issuer, err = s.versionInfo(ctx); err != nil {
 		fail(err)
-	}
-	if disco, err := s.api.GetDiscovery(ctx, &api.DiscoveryReq{}); err == nil {
-		data.Issuer = disco.Issuer
 	}
 
 	switch section {
@@ -244,29 +278,32 @@ func (s *Console) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		}
 		data.Endpoints, data.Capabilities = endpoints, capabilities
 
+	default:
+		data.Error = fmt.Sprintf("there is no section %q", section)
+		s.web.RenderStatus(w, http.StatusNotFound, "admin", data)
+		return
+
 	case "sessions":
 		// The two listings are keyed differently, which is a property of the API
 		// rather than a choice here: sessions are stored under the ID the
 		// connector gave the user, refresh tokens under the encoded sub claim
 		// that ends up in tokens.
-		if data.UserID != "" {
-			req := &api.ListAuthSessionsReq{UserId: data.UserID, ConnectorId: data.ConnectorID}
-			if resp, err := s.api.ListAuthSessions(ctx, req); err == nil {
-				for _, sess := range resp.Sessions {
-					data.Sessions = append(data.Sessions, AdminSession{
-						ID:          sess.Id,
-						UserID:      sess.UserId,
-						ConnectorID: sess.ConnectorId,
-						IPAddress:   sess.IpAddress,
-						UserAgent:   sess.UserAgent,
-						Created:     epochText(sess.CreatedAt),
-						Expires:     epochText(sess.AbsoluteExpiry),
-					})
-				}
-			} else {
-				fail(err)
+		// Both are optional filters: without them every session is listed.
+		req := &api.ListAuthSessionsReq{UserId: data.UserID, ConnectorId: data.ConnectorID}
+		if resp, err := s.api.ListAuthSessions(ctx, req); err == nil {
+			for _, sess := range resp.Sessions {
+				data.Sessions = append(data.Sessions, AdminSession{
+					ID:          sess.Id,
+					UserID:      sess.UserId,
+					ConnectorID: sess.ConnectorId,
+					IPAddress:   sess.IpAddress,
+					UserAgent:   sess.UserAgent,
+					Created:     epochText(sess.CreatedAt),
+					Expires:     epochText(sess.AbsoluteExpiry),
+				})
 			}
-
+		} else {
+			fail(err)
 		}
 
 		// Refresh tokens are keyed by the sub claim, which is the user and the

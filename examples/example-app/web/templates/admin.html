@@ -2,31 +2,28 @@
 {{$title := "Admin API"}}{{range .Nav}}{{if .Current}}{{$title = .Label}}{{end}}{{end}}
 <div class="head">
     <h1>{{$title}}</h1>
-    {{if and .Configured (not .Form)}}
+    {{if .Configured}}
     <div class="row">
+        {{$main := ""}}{{if not .Form}}{{$main = " button-primary"}}{{end}}
+        {{/* A button whose form is already open has nothing to do. */}}
+        {{$editing := or (eq .Form "create") (eq .Form "edit")}}
         {{if eq .Section "clients"}}
-        <a href="/admin?section=clients&amp;mode=create" class="button button-primary">Create a client</a>
+        {{if not $editing}}<a href="/admin?section=clients&amp;mode=create" class="button{{$main}}">Create a client</a>{{end}}
         {{else if eq .Section "passwords"}}
-        <a href="/admin?section=passwords&amp;mode=verify" class="button">Verify a password</a>
-        <a href="/admin?section=passwords&amp;mode=create" class="button button-primary">Create a password</a>
+        {{if ne .Form "verify"}}<a href="/admin?section=passwords&amp;mode=verify" class="button">Verify a password</a>{{end}}
+        {{if not $editing}}<a href="/admin?section=passwords&amp;mode=create" class="button{{$main}}">Create a password</a>{{end}}
         {{else if eq .Section "connectors"}}
-        <a href="/admin?section=connectors&amp;mode=terminate" class="button button-danger">Terminate a connector's sessions</a>
-        <a href="/admin?section=connectors&amp;mode=create" class="button button-primary">Create a connector</a>
+        {{if ne .Form "create"}}<a href="/admin?section=connectors&amp;mode=create" class="button{{$main}}">Create a connector</a>{{end}}
         {{end}}
     </div>
     {{end}}
 </div>
-{{if .Notice}}<p class="verdict">{{.Notice}}</p>{{end}}
-{{if .Error}}<p class="verdict verdict-bad">{{.Error}}</p>{{end}}
-<p class="hint">
-    {{if .Version}}dex <span class="mono">{{.Version}}</span>{{if .Issuer}}, issuer <span class="mono">{{.Issuer}}</span>{{end}}.{{end}}
-    The gRPC API that manages dex itself is a separate endpoint from the OpenID
-    Connect one, and tokens from that one do not authenticate against it.
-</p>
-
+{{if .Notice}}<p class="verdict verdict-good" role="status">{{.Notice}}</p>{{end}}
+{{if .Error}}<p class="verdict verdict-bad" role="alert">{{.Error}}</p>{{end}}
 {{if not .Configured}}
 <section class="narrow">
     <h2>Not connected</h2>
+    <p class="hint">The gRPC API that manages dex itself is a separate endpoint from the OpenID Connect one, and tokens from that one do not authenticate against it.</p>
     <p class="hint">This app was started without a gRPC address, so it has nothing to talk to. Two things are needed.</p>
 
     <div class="form-row">
@@ -50,126 +47,147 @@
 
     {{if eq .Section "clients"}}
     {{if eq .Form "create"}}
-    <h2>CreateClient</h2>
+    <h2>Create a client <span class="rpc">CreateClient</span></h2>
     <form action="/admin/client/create" method="post" class="form form-grid">
+        <input type="hidden" name="on_error" value="/admin?section=clients&amp;mode=create">
         <input type="hidden" name="section" value="clients">
-        <div class="form-row">
-            <label for="c_id">Client ID <span class="req" title="required">*</span></label>
-            <div class="form-control"><input id="c_id" type="text" name="id" required autocomplete="off"></div>
-        </div>
-        <div class="form-row">
-            <label for="c_name">Name</label>
-            <div class="form-control"><input id="c_name" type="text" name="name" autocomplete="off"></div>
-        </div>
-        <div class="form-row">
-            <label for="c_secret">Secret</label>
-            <div class="form-control">
-                <input id="c_secret" type="text" name="secret" autocomplete="off">
-                <small class="hint">Leave empty for a public client.</small>
+        <fieldset class="form-group form-row--wide">
+            <legend>Basics</legend>
+            <div class="form-grid">
+            <div class="form-row">
+                <label for="c_id">Client ID <span class="req" title="required">*</span></label>
+                <div class="form-control"><input id="c_id" type="text" name="id" required autocomplete="off"></div>
             </div>
-        </div>
-        <div class="form-row">
-            <label for="c_logo">Logo URL</label>
-            <div class="form-control"><input id="c_logo" type="text" name="logo_url" autocomplete="off"></div>
-        </div>
-        <div class="form-row">
-            <label for="redirect_uris_input">Redirect URIs</label>
-            <div class="form-control">
-                <div class="chips" data-name="redirect_uris">
+            <div class="form-row">
+                <label for="c_name">Name</label>
+                <div class="form-control"><input id="c_name" type="text" name="name" autocomplete="off"></div>
+            </div>
+            <div class="form-row">
+                <label for="c_public">Public</label>
+                <div class="form-control">
+                    <label class="checkbox"><input id="c_public" type="checkbox" name="public" value="1"> no client secret</label>
                 </div>
-                {{template "chip-add" "redirect_uris"}}
-                <small class="hint">Where dex may send the browser back to.</small>
             </div>
-        </div>
-        <div class="form-row">
-            <label for="trusted_peers_input">Trusted peers</label>
-            <div class="form-control">
-                <div class="chips" data-name="trusted_peers">
+            <div class="form-row">
+                <label for="c_secret">Secret</label>
+                <div class="form-control">
+                    <input id="c_secret" type="text" name="secret" autocomplete="off" data-off-when="c_public">
+                    <small class="hint">Leave empty and dex generates one. For a client without a secret, tick Public.</small>
                 </div>
-                {{template "chip-add" "trusted_peers"}}
-                <small class="hint">Clients allowed to ask for tokens with this one as the audience.</small>
             </div>
-        </div>
-        <div class="form-row">
-            <label for="allowed_connectors_input">Allowed connectors</label>
-            <div class="form-control">
-                <div class="chips" data-name="allowed_connectors">
-                </div>
-                {{template "chip-add" "allowed_connectors"}}
-                <small class="hint">Empty means every connector.</small>
+            <div class="form-row">
+                <label for="c_logo">Logo URL</label>
+                <div class="form-control"><input id="c_logo" type="text" name="logo_url" autocomplete="off"></div>
             </div>
-        </div>
-        <div class="form-row">
-            <label for="default_scopes_input">Default scopes</label>
-            <div class="form-control">
-                <div class="chips" data-name="default_scopes">
-                </div>
-                {{template "chip-add" "default_scopes"}}
-                <small class="hint">dex adds these to the client's authorization requests.</small>
             </div>
-        </div>
-        <div class="form-row">
-            <label for="sso_shared_with_input">SSO shared with</label>
-            <div class="form-control">
-                <div class="chips" data-name="sso_shared_with">
-                </div>
-                {{template "chip-add" "sso_shared_with"}}
-                <small class="hint">Which clients may reuse this one's session. * for all.</small>
-            </div>
-        </div>
-        <div class="form-row">
-            <label for="post_logout_redirect_uris_input">Post-logout redirect URIs</label>
-            <div class="form-control">
-                <div class="chips" data-name="post_logout_redirect_uris">
-                </div>
-                {{template "chip-add" "post_logout_redirect_uris"}}
-                <small class="hint">Where the browser may be sent after logging out. Anything not listed is refused.</small>
-            </div>
-        </div>
-        <div class="form-row">
-            <label for="c_backchannel_logout_uri">Back-channel logout URI</label>
-            <div class="form-control">
-                <input type="text" id="c_backchannel_logout_uri" name="backchannel_logout_uri" placeholder="https://app.example.com/backchannel-logout" autocomplete="off">
-                <small class="hint">Where dex POSTs a logout token when a session ends. Empty means this client is never told.</small>
-            </div>
-        </div>
-        <div class="form-row form-row--wide">
-            <span class="label">Grant types</span>
-            <div class="form-control">
-                <div class="scopes-list scopes-list--grid">
-                    {{range $.ClientGrantTypes}}
-                    <div class="scope-item">
-                        <input type="checkbox" name="grant_types" value="{{.Value}}" id="cg_{{.Label}}"{{if .Selected}} checked{{end}}>
-                        <label for="cg_{{.Label}}" title="{{.Value}}">{{.Label}}</label>
+        </fieldset>
+        <fieldset class="form-group form-row--wide">
+            <legend>Redirects and logout</legend>
+            <div class="form-grid">
+            <div class="form-row">
+                <label for="redirect_uris_input">Redirect URIs</label>
+                <div class="form-control">
+                    <div class="chips" data-name="redirect_uris">
                     </div>
-                    {{end}}
+                    {{template "chip-add" "redirect_uris"}}
+                    <small class="hint">Where dex may send the browser back to.</small>
                 </div>
-                <small class="hint">Nothing ticked leaves the client unrestricted.</small>
             </div>
-        </div>
-        <div class="form-row">
-            <label for="cg_initiate_login_uri">Initiate login URI</label>
-            <div class="form-control">
-                <input type="text" id="cg_initiate_login_uri" name="initiate_login_uri" placeholder="https://app.example.com/login" autocomplete="off">
-                <small class="hint">Where dex starts a login that a SAML provider asked for. HTTPS, except on loopback.</small>
+            <div class="form-row">
+                <label for="post_logout_redirect_uris_input">Post-logout redirect URIs</label>
+                <div class="form-control">
+                    <div class="chips" data-name="post_logout_redirect_uris">
+                    </div>
+                    {{template "chip-add" "post_logout_redirect_uris"}}
+                    <small class="hint">Where the browser may be sent after logging out. Anything not listed is refused.</small>
+                </div>
             </div>
-        </div>
-        <div class="form-row">
-            <label for="c_refresh_token_lifetime">Refresh token lifetime</label>
-            <div class="form-control">
-                <select id="c_refresh_token_lifetime" name="refresh_token_lifetime">
-                    <option value="standalone">standalone</option>
-                    <option value="session">session</option>
-                </select>
-                <small class="hint">standalone tokens outlive the browser session, which is what keeps a CLI signed in. session tokens stop refreshing the moment that session ends.</small>
+            <div class="form-row form-row--wide">
+                <label for="c_backchannel_logout_uri">Back-channel logout URI</label>
+                <div class="form-control">
+                    <input type="text" id="c_backchannel_logout_uri" name="backchannel_logout_uri" placeholder="https://app.example.com/backchannel-logout" autocomplete="off">
+                    <small class="hint">Where dex POSTs a logout token when a session ends. Empty means this client is never told.</small>
+                </div>
             </div>
-        </div>
-        <div class="form-row">
-            <label for="c_public">Public</label>
-            <div class="form-control">
-                <label class="checkbox"><input id="c_public" type="checkbox" name="public" value="1"> no client secret</label>
+            <div class="form-row form-row--wide">
+                <label for="cg_initiate_login_uri">Initiate login URI</label>
+                <div class="form-control">
+                    <input type="text" id="cg_initiate_login_uri" name="initiate_login_uri" placeholder="https://app.example.com/login" autocomplete="off">
+                    <small class="hint">Where dex starts a login that a SAML provider asked for. HTTPS, except on loopback.</small>
+                </div>
             </div>
-        </div>
+            </div>
+        </fieldset>
+        <fieldset class="form-group form-row--wide">
+            <legend>Restrictions</legend>
+            <div class="form-grid">
+            <div class="form-row">
+                <label for="allowed_connectors_input">Allowed connectors</label>
+                <div class="form-control">
+                    <div class="chips" data-name="allowed_connectors">
+                    </div>
+                    {{template "chip-add" "allowed_connectors"}}
+                    <small class="hint">Empty means every connector.</small>
+                </div>
+            </div>
+            <div class="form-row">
+                <label for="trusted_peers_input">Trusted peers</label>
+                <div class="form-control">
+                    <div class="chips" data-name="trusted_peers">
+                    </div>
+                    {{template "chip-add" "trusted_peers"}}
+                    <small class="hint">Clients allowed to ask for tokens with this one as the audience.</small>
+                </div>
+            </div>
+            <div class="form-row">
+                <label for="default_scopes_input">Default scopes</label>
+                <div class="form-control">
+                    <div class="chips" data-name="default_scopes">
+                    </div>
+                    {{template "chip-add" "default_scopes"}}
+                    <small class="hint">dex adds these to the client's authorization requests.</small>
+                </div>
+            </div>
+            <div class="form-row form-row--wide">
+                <span class="label">Grant types</span>
+                <div class="form-control">
+                    <div class="scopes-list scopes-list--grid">
+                        {{range $.ClientGrantTypes}}
+                        <div class="scope-item">
+                            <input type="checkbox" name="grant_types" value="{{.Value}}" id="cg_{{.Label}}"{{if .Selected}} checked{{end}}>
+                            <label for="cg_{{.Label}}" title="{{.Value}}">{{.Label}}</label>
+                        </div>
+                        {{end}}
+                    </div>
+                    <small class="hint">Nothing ticked leaves the client unrestricted.</small>
+                </div>
+            </div>
+            </div>
+        </fieldset>
+        <fieldset class="form-group form-row--wide">
+            <legend>Sessions and tokens</legend>
+            <div class="form-grid">
+            <div class="form-row">
+                <label for="sso_shared_with_input">SSO shared with</label>
+                <div class="form-control">
+                    <div class="chips" data-name="sso_shared_with">
+                    </div>
+                    {{template "chip-add" "sso_shared_with"}}
+                    <small class="hint">Which clients may reuse this one's session. * for all.</small>
+                </div>
+            </div>
+            <div class="form-row">
+                <label for="c_refresh_token_lifetime">Refresh token lifetime</label>
+                <div class="form-control">
+                    <select id="c_refresh_token_lifetime" name="refresh_token_lifetime">
+                        <option value="standalone">standalone</option>
+                        <option value="session">session</option>
+                    </select>
+                    <small class="hint">standalone tokens outlive the browser session, which is what keeps a CLI signed in. session tokens stop refreshing the moment that session ends.</small>
+                </div>
+            </div>
+            </div>
+        </fieldset>
         <div class="form-actions">
             <button type="submit" class="button button-primary">Create</button>
             <a href="/admin?section=clients" class="button">Cancel</a>
@@ -178,119 +196,139 @@
     {{end}}
 
     {{with .EditClient}}
-    <h2>UpdateClient {{.ID}}</h2>
+    <h2>Edit client {{.ID}} <span class="rpc">UpdateClient</span></h2>
     <form action="/admin/client/update" method="post" class="form form-grid">
         <input type="hidden" name="section" value="clients">
         <input type="hidden" name="id" value="{{.ID}}">
-        <div class="form-row">
-            <label for="cu_name">Name</label>
-            <div class="form-control">
-                <input id="cu_name" type="text" name="name" value="{{.Name}}" autocomplete="off">
-                <small class="hint">Fields left empty stay as they are.</small>
-            </div>
-        </div>
-        <div class="form-row">
-            <label for="cu_logo">Logo URL</label>
-            <div class="form-control"><input id="cu_logo" type="text" name="logo_url" value="{{.LogoURL}}" autocomplete="off"></div>
-        </div>
-        <div class="form-row">
-            <label for="redirect_uris_input">Redirect URIs</label>
-            <div class="form-control">
-                <div class="chips" data-name="redirect_uris">
-                {{range .RedirectURIs}}<span class="chip"><span>{{.}}</span><input type="hidden" name="redirect_uris" value="{{.}}"><button type="button" class="chip-remove" aria-label="Remove">&times;</button></span>{{end}}
+        <fieldset class="form-group form-row--wide">
+            <legend>Basics</legend>
+            <div class="form-grid">
+            <div class="form-row">
+                <label for="cu_name">Name</label>
+                <div class="form-control">
+                    <input id="cu_name" type="text" name="name" value="{{.Name}}" autocomplete="off">
+                    <small class="hint">Left empty, the name stays as it is.</small>
                 </div>
-                {{template "chip-add" "redirect_uris"}}
-                <small class="hint">Where dex may send the browser back to.</small>
             </div>
-        </div>
-        <div class="form-row">
-            <label for="trusted_peers_input">Trusted peers</label>
-            <div class="form-control">
-                <div class="chips" data-name="trusted_peers">
-                {{range .TrustedPeers}}<span class="chip"><span>{{.}}</span><input type="hidden" name="trusted_peers" value="{{.}}"><button type="button" class="chip-remove" aria-label="Remove">&times;</button></span>{{end}}
-                </div>
-                {{template "chip-add" "trusted_peers"}}
-                <small class="hint">Clients allowed to ask for tokens with this one as the audience.</small>
+            <div class="form-row">
+                <label for="cu_logo">Logo URL</label>
+                <div class="form-control"><input id="cu_logo" type="text" name="logo_url" value="{{.LogoURL}}" autocomplete="off"></div>
             </div>
-        </div>
-        <div class="form-row">
-            <label for="allowed_connectors_input">Allowed connectors</label>
-            <div class="form-control">
-                <div class="chips" data-name="allowed_connectors">
-                {{range .AllowedConnectors}}<span class="chip"><span>{{.}}</span><input type="hidden" name="allowed_connectors" value="{{.}}"><button type="button" class="chip-remove" aria-label="Remove">&times;</button></span>{{end}}
-                </div>
-                {{template "chip-add" "allowed_connectors"}}
-                <small class="hint">Empty means every connector.</small>
             </div>
-        </div>
-        <div class="form-row">
-            <label for="default_scopes_input">Default scopes</label>
-            <div class="form-control">
-                <div class="chips" data-name="default_scopes">
-                {{range .DefaultScopes}}<span class="chip"><span>{{.}}</span><input type="hidden" name="default_scopes" value="{{.}}"><button type="button" class="chip-remove" aria-label="Remove">&times;</button></span>{{end}}
-                </div>
-                {{template "chip-add" "default_scopes"}}
-                <small class="hint">dex adds these to the client's authorization requests.</small>
-            </div>
-        </div>
-        <div class="form-row">
-            <label for="sso_shared_with_input">SSO shared with</label>
-            <div class="form-control">
-                <div class="chips" data-name="sso_shared_with">
-                {{range .SSOSharedWith}}<span class="chip"><span>{{.}}</span><input type="hidden" name="sso_shared_with" value="{{.}}"><button type="button" class="chip-remove" aria-label="Remove">&times;</button></span>{{end}}
-                </div>
-                {{template "chip-add" "sso_shared_with"}}
-                <small class="hint">Which clients may reuse this one's session. * for all.</small>
-            </div>
-        </div>
-        <div class="form-row">
-            <label for="post_logout_redirect_uris_input">Post-logout redirect URIs</label>
-            <div class="form-control">
-                <div class="chips" data-name="post_logout_redirect_uris">
-                {{range .PostLogoutRedirectURIs}}<span class="chip"><span>{{.}}</span><input type="hidden" name="post_logout_redirect_uris" value="{{.}}"><button type="button" class="chip-remove" aria-label="Remove">&times;</button></span>{{end}}
-                </div>
-                {{template "chip-add" "post_logout_redirect_uris"}}
-                <small class="hint">Where the browser may be sent after logging out. Anything not listed is refused.</small>
-            </div>
-        </div>
-        <div class="form-row">
-            <label for="e_backchannel_logout_uri">Back-channel logout URI</label>
-            <div class="form-control">
-                <input type="text" id="e_backchannel_logout_uri" name="backchannel_logout_uri" value="{{.BackchannelLogoutURI}}" placeholder="https://app.example.com/backchannel-logout" autocomplete="off">
-                <small class="hint">Clearing the box removes it, and dex stops sending this client logout tokens.</small>
-            </div>
-        </div>
-        <div class="form-row form-row--wide">
-            <span class="label">Grant types</span>
-            <div class="form-control">
-                <div class="scopes-list scopes-list--grid">
-                    {{range $.ClientGrantTypes}}
-                    <div class="scope-item">
-                        <input type="checkbox" name="grant_types" value="{{.Value}}" id="eg_{{.Label}}"{{if .Selected}} checked{{end}}>
-                        <label for="eg_{{.Label}}" title="{{.Value}}">{{.Label}}</label>
+        </fieldset>
+        <fieldset class="form-group form-row--wide">
+            <legend>Redirects and logout</legend>
+            <div class="form-grid">
+            <div class="form-row">
+                <label for="redirect_uris_input">Redirect URIs</label>
+                <div class="form-control">
+                    <div class="chips" data-name="redirect_uris">
+                    {{range .RedirectURIs}}<span class="chip"><span>{{.}}</span><input type="hidden" name="redirect_uris" value="{{.}}"><button type="button" class="chip-remove" aria-label="Remove">&times;</button></span>{{end}}
                     </div>
-                    {{end}}
+                    {{template "chip-add" "redirect_uris"}}
+                    <small class="hint">Where dex may send the browser back to.</small>
                 </div>
-                <small class="hint">Nothing ticked leaves the client unrestricted.</small>
             </div>
-        </div>
-        <div class="form-row">
-            <label for="eg_initiate_login_uri">Initiate login URI</label>
-            <div class="form-control">
-                <input type="text" id="eg_initiate_login_uri" name="initiate_login_uri" value="{{.InitiateLoginURI}}" placeholder="https://app.example.com/login" autocomplete="off">
-                <small class="hint">Where dex starts a login that a SAML provider asked for. HTTPS, except on loopback.</small>
+            <div class="form-row">
+                <label for="post_logout_redirect_uris_input">Post-logout redirect URIs</label>
+                <div class="form-control">
+                    <div class="chips" data-name="post_logout_redirect_uris">
+                    {{range .PostLogoutRedirectURIs}}<span class="chip"><span>{{.}}</span><input type="hidden" name="post_logout_redirect_uris" value="{{.}}"><button type="button" class="chip-remove" aria-label="Remove">&times;</button></span>{{end}}
+                    </div>
+                    {{template "chip-add" "post_logout_redirect_uris"}}
+                    <small class="hint">Where the browser may be sent after logging out. Anything not listed is refused.</small>
+                </div>
             </div>
-        </div>
-        <div class="form-row">
-            <label for="e_refresh_token_lifetime">Refresh token lifetime</label>
-            <div class="form-control">
-                <select id="e_refresh_token_lifetime" name="refresh_token_lifetime">
-                    <option value="standalone"{{if ne .RefreshTokenLifetime "session"}} selected{{end}}>standalone</option>
-                    <option value="session"{{if eq .RefreshTokenLifetime "session"}} selected{{end}}>session</option>
-                </select>
-                <small class="hint">Switching to session ends this client's refresh tokens with the browser session they came from.</small>
+            <div class="form-row form-row--wide">
+                <label for="e_backchannel_logout_uri">Back-channel logout URI</label>
+                <div class="form-control">
+                    <input type="text" id="e_backchannel_logout_uri" name="backchannel_logout_uri" value="{{.BackchannelLogoutURI}}" placeholder="https://app.example.com/backchannel-logout" autocomplete="off">
+                    <small class="hint">Clearing the box removes it, and dex stops sending this client logout tokens.</small>
+                </div>
             </div>
-        </div>
+            <div class="form-row form-row--wide">
+                <label for="eg_initiate_login_uri">Initiate login URI</label>
+                <div class="form-control">
+                    <input type="text" id="eg_initiate_login_uri" name="initiate_login_uri" value="{{.InitiateLoginURI}}" placeholder="https://app.example.com/login" autocomplete="off">
+                    <small class="hint">Where dex starts a login that a SAML provider asked for. HTTPS, except on loopback.</small>
+                </div>
+            </div>
+            </div>
+        </fieldset>
+        <fieldset class="form-group form-row--wide">
+            <legend>Restrictions</legend>
+            <div class="form-grid">
+            <div class="form-row">
+                <label for="allowed_connectors_input">Allowed connectors</label>
+                <div class="form-control">
+                    <div class="chips" data-name="allowed_connectors">
+                    {{range .AllowedConnectors}}<span class="chip"><span>{{.}}</span><input type="hidden" name="allowed_connectors" value="{{.}}"><button type="button" class="chip-remove" aria-label="Remove">&times;</button></span>{{end}}
+                    </div>
+                    {{template "chip-add" "allowed_connectors"}}
+                    <small class="hint">Empty means every connector.</small>
+                </div>
+            </div>
+            <div class="form-row">
+                <label for="trusted_peers_input">Trusted peers</label>
+                <div class="form-control">
+                    <div class="chips" data-name="trusted_peers">
+                    {{range .TrustedPeers}}<span class="chip"><span>{{.}}</span><input type="hidden" name="trusted_peers" value="{{.}}"><button type="button" class="chip-remove" aria-label="Remove">&times;</button></span>{{end}}
+                    </div>
+                    {{template "chip-add" "trusted_peers"}}
+                    <small class="hint">Clients allowed to ask for tokens with this one as the audience.</small>
+                </div>
+            </div>
+            <div class="form-row">
+                <label for="default_scopes_input">Default scopes</label>
+                <div class="form-control">
+                    <div class="chips" data-name="default_scopes">
+                    {{range .DefaultScopes}}<span class="chip"><span>{{.}}</span><input type="hidden" name="default_scopes" value="{{.}}"><button type="button" class="chip-remove" aria-label="Remove">&times;</button></span>{{end}}
+                    </div>
+                    {{template "chip-add" "default_scopes"}}
+                    <small class="hint">dex adds these to the client's authorization requests.</small>
+                </div>
+            </div>
+            <div class="form-row form-row--wide">
+                <span class="label">Grant types</span>
+                <div class="form-control">
+                    <div class="scopes-list scopes-list--grid">
+                        {{range $.ClientGrantTypes}}
+                        <div class="scope-item">
+                            <input type="checkbox" name="grant_types" value="{{.Value}}" id="eg_{{.Label}}"{{if .Selected}} checked{{end}}>
+                            <label for="eg_{{.Label}}" title="{{.Value}}">{{.Label}}</label>
+                        </div>
+                        {{end}}
+                    </div>
+                    <small class="hint">Nothing ticked leaves the client unrestricted.</small>
+                </div>
+            </div>
+            </div>
+        </fieldset>
+        <fieldset class="form-group form-row--wide">
+            <legend>Sessions and tokens</legend>
+            <div class="form-grid">
+            <div class="form-row">
+                <label for="sso_shared_with_input">SSO shared with</label>
+                <div class="form-control">
+                    <div class="chips" data-name="sso_shared_with">
+                    {{range .SSOSharedWith}}<span class="chip"><span>{{.}}</span><input type="hidden" name="sso_shared_with" value="{{.}}"><button type="button" class="chip-remove" aria-label="Remove">&times;</button></span>{{end}}
+                    </div>
+                    {{template "chip-add" "sso_shared_with"}}
+                    <small class="hint">Which clients may reuse this one's session. * for all.</small>
+                </div>
+            </div>
+            <div class="form-row form-row--wide">
+                <label for="e_refresh_token_lifetime">Refresh token lifetime</label>
+                <div class="form-control">
+                    <select id="e_refresh_token_lifetime" name="refresh_token_lifetime">
+                        <option value="standalone"{{if ne .RefreshTokenLifetime "session"}} selected{{end}}>standalone</option>
+                        <option value="session"{{if eq .RefreshTokenLifetime "session"}} selected{{end}}>session</option>
+                    </select>
+                    <small class="hint">Switching to session ends this client's refresh tokens with the browser session they came from.</small>
+                </div>
+            </div>
+            </div>
+        </fieldset>
         <p class="note form-row--wide">
             UpdateClient carries no secret and no public flag, so neither can be
             changed: dex expects a client that needs a new secret to be replaced.
@@ -314,8 +352,7 @@
             <td class="small">{{range .DefaultScopes}}{{.}} {{else}}<span class="hint">none</span>{{end}}</td>
             <td class="actions-col">
                 <div class="row-actions">
-                    <a href="/admin/client/{{.ID}}" class="button button-small">Open</a>
-                    <form action="/admin/client/delete" method="post">
+                    <form action="/admin/client/delete" method="post" data-confirm="Delete client {{.ID}}?{{if eq .ID $.OwnClientID}} This app runs as it: sign-in and the flow tester stop working.{{end}}">
                         <input type="hidden" name="section" value="clients">
                         <input type="hidden" name="id" value="{{.ID}}">
                         <button type="submit" class="button button-small button-danger">Delete</button>
@@ -327,27 +364,28 @@
     </table>
     </div>
     {{else}}
-    <p class="hint">ListClients returns nothing. Clients from a static config are not stored, and so are not listed.</p>
+    <p class="hint">ListClients returns nothing: there are no clients, in storage or in staticClients.</p>
     {{end}}
     {{end}}
 
     {{if eq .Section "passwords"}}
     {{if eq .Form "create"}}
-    <h2>CreatePassword</h2>
+    <h2>Create a password <span class="rpc">CreatePassword</span></h2>
     <form action="/admin/password/create" method="post" class="form form-grid">
+        <input type="hidden" name="on_error" value="/admin?section=passwords&amp;mode=create">
         <input type="hidden" name="section" value="passwords">
         <div class="form-row">
             <label for="p_email">Email <span class="req" title="required">*</span></label>
             <div class="form-control"><input id="p_email" type="email" name="email" required autocomplete="off"></div>
         </div>
         <div class="form-row">
-            <label for="p_username">Username</label>
-            <div class="form-control"><input id="p_username" type="text" name="username" autocomplete="off"></div>
+            <label for="p_username">Username <span class="req" title="required">*</span></label>
+            <div class="form-control"><input id="p_username" type="text" name="username" required autocomplete="off"></div>
         </div>
         <div class="form-row">
-            <label for="p_userid">User ID</label>
+            <label for="p_userid">User ID <span class="req" title="required">*</span></label>
             <div class="form-control">
-                <input id="p_userid" type="text" name="user_id" autocomplete="off">
+                <input id="p_userid" type="text" name="user_id" required autocomplete="off">
                 <small class="hint">What the connector calls this user; the sub claim is built from it.</small>
             </div>
         </div>
@@ -366,7 +404,7 @@
     {{end}}
 
     {{with .EditPassword}}
-    <h2>UpdatePassword {{.Email}}</h2>
+    <h2>Edit password {{.Email}} <span class="rpc">UpdatePassword</span></h2>
     <form action="/admin/password/update" method="post" class="form form-grid">
         <input type="hidden" name="section" value="passwords">
         <input type="hidden" name="email" value="{{.Email}}">
@@ -396,7 +434,7 @@
     {{end}}
 
     {{if eq .Form "verify"}}
-    <h2>VerifyPassword</h2>
+    <h2>Verify a password <span class="rpc">VerifyPassword</span></h2>
     <form action="/admin/password/verify" method="post" class="form form-grid">
         <input type="hidden" name="section" value="passwords">
         <div class="form-row">
@@ -429,7 +467,7 @@
             <td class="actions-col">
                 <div class="row-actions">
                     <a href="/admin?section=passwords&amp;mode=edit&amp;edit={{.Email}}" class="button button-small">Edit</a>
-                    <form action="/admin/password/delete" method="post">
+                    <form action="/admin/password/delete" method="post" data-confirm="Delete the password of {{.Email}}?">
                         <input type="hidden" name="section" value="passwords">
                         <input type="hidden" name="email" value="{{.Email}}">
                         <button type="submit" class="button button-small button-danger">Delete</button>
@@ -441,14 +479,14 @@
     </table>
     </div>
     {{else}}
-    <p class="hint">ListPasswords returns nothing. Users from staticPasswords are not stored, and so are not listed.</p>
+    <p class="hint">ListPasswords returns nothing: there are no users, in storage or in staticPasswords.</p>
     {{end}}
     {{end}}
 
     {{if eq .Section "connectors"}}
     {{if eq .Form "terminate"}}
-    <h2>TerminateSessionsByConnector</h2>
-    <form action="/admin/session/terminate-connector" method="post" class="form form-grid">
+    <h2>Terminate a connector's sessions <span class="rpc">TerminateSessionsByConnector</span></h2>
+    <form action="/admin/session/terminate-connector" method="post" data-confirm="Terminate every session from connector {connector_id}?" class="form form-grid">
         <input type="hidden" name="section" value="connectors">
         <input type="hidden" name="back" value="/admin?section=connectors">
         <div class="form-row">
@@ -466,8 +504,9 @@
     {{end}}
 
     {{if eq .Form "create"}}
-    <h2>CreateConnector</h2>
+    <h2>Create a connector <span class="rpc">CreateConnector</span></h2>
     <form action="/admin/connector/create" method="post" class="form form-grid">
+        <input type="hidden" name="on_error" value="/admin?section=connectors&amp;mode=create">
         <input type="hidden" name="section" value="connectors">
         <div class="form-row">
             <label for="n_id">ID <span class="req" title="required">*</span></label>
@@ -481,7 +520,7 @@
                 </select>
             </div>
         </div>
-        <div class="form-row">
+        <div class="form-row form-row--wide">
             <label for="n_name">Name <span class="req" title="required">*</span></label>
             <div class="form-control"><input id="n_name" type="text" name="name" required autocomplete="off"></div>
         </div>
@@ -524,8 +563,7 @@
             <td>{{.Name}}</td>
             <td class="actions-col">
                 <div class="row-actions">
-                    <a href="/admin/connector/{{.ID}}" class="button button-small">Open</a>
-                    <form action="/admin/connector/delete" method="post">
+                    <form action="/admin/connector/delete" method="post" data-confirm="Delete connector {{.ID}}?">
                         <input type="hidden" name="section" value="connectors">
                         <input type="hidden" name="id" value="{{.ID}}">
                         <button type="submit" class="button button-small button-danger">Delete</button>
@@ -537,7 +575,12 @@
     </table>
     </div>
     {{else}}
-    <p class="hint">ListConnectors returns nothing. Connectors from the config file are not stored, and so are not listed.</p>
+    <p class="hint">ListConnectors returns nothing: there are no connectors, in storage or in the config file.</p>
+    {{end}}
+    {{if not .Form}}
+    <div class="form-actions apart">
+        <a href="/admin?section=connectors&amp;mode=terminate" class="button button-danger">Terminate a connector's sessions</a>
+    </div>
     {{end}}
     {{end}}
 
@@ -545,7 +588,7 @@
     {{if .Identities}}
     <div class="table-wrap">
     <table class="table">
-        <tr><th>User</th><th>Connector</th><th>Groups</th><th>MFA</th><th class="actions-col"></th></tr>
+        <tr><th>User</th><th>Connector</th><th>Groups</th><th>MFA</th></tr>
         {{range .Identities}}
         <tr>
             <td>
@@ -555,11 +598,6 @@
             <td class="mono small">{{.ConnectorID}}</td>
             <td class="small">{{len .Groups}}</td>
             <td class="small">{{len .MFADevices}}</td>
-            <td class="actions-col">
-                <div class="row-actions">
-                    <a href="/admin/user/{{.ConnectorID}}/{{.UserID}}" class="button button-small">Open</a>
-                </div>
-            </td>
         </tr>
         {{end}}
     </table>
@@ -595,12 +633,6 @@
     {{end}}
 
     {{if eq .Section "sessions"}}
-    <p class="hint">
-        Pick a user from the Users section, or name one here. Sessions are keyed by the
-        ID the connector gave the user; refresh tokens by the sub claim, which the
-        app derives from that ID and the connector. Listing sessions needs dex
-        started with <code>DEX_API_SESSIONS_IDENTITIES_CRUD=true</code>.
-    </p>
     <form action="/admin" method="get" class="form inline-form">
         <input type="hidden" name="section" value="sessions">
         <div class="form-row">
@@ -611,29 +643,35 @@
             <label for="s_conn">Connector</label>
             <input id="s_conn" type="text" name="connector_id" value="{{.ConnectorID}}" autocomplete="off">
         </div>
-        <button type="submit" class="button button-primary">List</button>
+        <button type="submit" class="button button-primary">Filter</button>
     </form>
-    <p class="hint">The connector is needed for the refresh tokens.</p>
+    <p class="hint">
+        Pick a user in Users or name one here to narrow the list. Refresh tokens are listed only when both fields are filled in.
+        Sessions are keyed by the connector's user ID, refresh tokens by the sub claim derived from both.
+        Listing sessions needs <code>DEX_API_SESSIONS_IDENTITIES_CRUD=true</code>.
+    </p>
 
-    {{if .UserID}}
     <div class="section-head section-head--start">
         <h2>Sessions</h2>
-        <form action="/admin/session/terminate" method="post">
+        {{if .UserID}}
+        <form action="/admin/session/terminate" method="post" data-confirm="Terminate all sessions of user {{.UserID}}?">
             <input type="hidden" name="section" value="sessions">
             <input type="hidden" name="list_user_id" value="{{.UserID}}">
             <input type="hidden" name="list_connector_id" value="{{.ConnectorID}}">
             <input type="hidden" name="user_id" value="{{.UserID}}">
             <button type="submit" class="button button-danger button-small">Terminate all sessions</button>
         </form>
+        {{end}}
     </div>
-    <p class="hint">Terminating all ends every session this user has, whatever connector they came through.</p>
+    {{if .UserID}}<p class="hint">Terminating all ends every session this user has, whatever connector they came through.</p>{{end}}
     {{if .Sessions}}
     <div class="table-wrap">
     <table class="table">
-        <tr><th>Session</th><th>Connector</th><th>From</th><th>Device</th><th>Started</th><th>Expires</th><th class="actions-col"></th></tr>
+        <tr><th>Session</th><th>User</th><th>Connector</th><th>From</th><th>Device</th><th>Started</th><th>Expires</th><th class="actions-col"></th></tr>
         {{range .Sessions}}
         <tr>
             <td class="mono small">{{.ID}}</td>
+            <td class="mono small"><a href="/admin?section=sessions&amp;user_id={{.UserID}}&amp;connector_id={{.ConnectorID}}">{{.UserID}}</a></td>
             <td class="mono small">{{.ConnectorID}}</td>
             <td class="mono small">{{.IPAddress}}</td>
             <td class="mono small agent">{{.UserAgent}}</td>
@@ -641,7 +679,7 @@
             <td class="small date">{{.Expires}}</td>
             <td class="actions-col">
                 <div class="row-actions">
-                    <form action="/admin/session/delete" method="post">
+                    <form action="/admin/session/delete" method="post" data-confirm="Delete session {{.ID}}?">
                         <input type="hidden" name="section" value="sessions">
                         <input type="hidden" name="list_user_id" value="{{$.UserID}}">
                         <input type="hidden" name="list_connector_id" value="{{$.ConnectorID}}">
@@ -655,8 +693,7 @@
     </table>
     </div>
     {{else}}
-    <p class="hint">No sessions for this user.</p>
-    {{end}}
+    <p class="hint">No sessions{{if or .UserID .ConnectorID}} match{{end}}.</p>
     {{end}}
 
     {{if and .UserID .ConnectorID}}
@@ -672,7 +709,7 @@
             <td class="small date">{{.LastUsed}}</td>
             <td class="actions-col">
                 <div class="row-actions">
-                    <form action="/admin/refresh/revoke" method="post">
+                    <form action="/admin/refresh/revoke" method="post" data-confirm="Revoke the refresh token of client {{.ClientID}} for user {{$.UserID}}?">
                         <input type="hidden" name="section" value="sessions">
                         <input type="hidden" name="list_user_id" value="{{$.UserID}}">
                         <input type="hidden" name="list_connector_id" value="{{$.ConnectorID}}">
