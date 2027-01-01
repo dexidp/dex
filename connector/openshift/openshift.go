@@ -162,18 +162,6 @@ func (c *openshiftConnector) LoginURL(scopes connector.Scopes, callbackURL, stat
 	return c.oauth2Config.AuthCodeURL(state), nil, nil
 }
 
-type oauth2Error struct {
-	error            string
-	errorDescription string
-}
-
-func (e *oauth2Error) Error() string {
-	if e.errorDescription == "" {
-		return e.error
-	}
-	return e.error + ": " + e.errorDescription
-}
-
 // HandleCallback parses the request and returns the user's identity
 func (c *openshiftConnector) HandleCallback(s connector.Scopes,
 	connData []byte,
@@ -181,7 +169,7 @@ func (c *openshiftConnector) HandleCallback(s connector.Scopes,
 ) (identity connector.Identity, err error) {
 	q := r.URL.Query()
 	if errType := q.Get("error"); errType != "" {
-		return identity, &oauth2Error{errType, q.Get("error_description")}
+		return identity, connector.CallbackError(errType, q.Get("error_description"))
 	}
 
 	ctx := r.Context()
@@ -196,7 +184,7 @@ func (c *openshiftConnector) HandleCallback(s connector.Scopes,
 
 	token, err := oauth2Cfg.Exchange(ctx, q.Get("code"))
 	if err != nil {
-		return identity, fmt.Errorf("oidc: failed to get token: %v", err)
+		return identity, connector.ExchangeError("openshift", err)
 	}
 
 	return c.identity(ctx, s, token)
