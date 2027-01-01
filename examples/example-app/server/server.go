@@ -295,6 +295,11 @@ func (s *Server) routes() http.Handler {
 	return http.NewCrossOriginProtection().Handler(withSessionHolder(mux))
 }
 
+// Handler returns the app's HTTP handler.
+func (s *Server) Handler() http.Handler {
+	return s.routes()
+}
+
 // Run starts the HTTP(S) server with graceful shutdown on SIGINT/SIGTERM.
 func (s *Server) Run(listenAddr, tlsCert, tlsKey string) error {
 	u, err := url.Parse(listenAddr)
@@ -311,7 +316,7 @@ func (s *Server) Run(listenAddr, tlsCert, tlsKey string) error {
 
 	srv := &http.Server{
 		Addr:        u.Host,
-		Handler:     s.routes(),
+		Handler:     s.Handler(),
 		BaseContext: func(net.Listener) context.Context { return baseCtx },
 	}
 
