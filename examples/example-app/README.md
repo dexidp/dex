@@ -1,117 +1,265 @@
 # Example app
 
-An OpenID Connect client for trying dex out. It runs the flows dex implements,
-shows what comes back, and — given `--grpc-addr` — talks to dex's management API.
+The example app is a workbench for trying out dex and showing what it can do.
+It runs the flows dex implements, shows what is sent and what comes back, and
+drives dex's gRPC API. It is not a minimal reference client, so look elsewhere
+for the shortest way to add OpenID Connect to an application.
+
+## Running it
+
+Run both commands from the repository root, each in its own terminal.
 
 ```
-go run ./examples/example-app
+go run ./cmd/dex serve examples/config-dev.yaml
 ```
 
-It listens on `http://127.0.0.1:5555` and expects dex at `http://127.0.0.1:5556/dex`.
+```
+cd examples && go run ./example-app --session-check-interval=0
+```
 
-## What it does
+Open `http://127.0.0.1:5555`. The app expects dex at
+`http://127.0.0.1:5556/dex`. The example config has a mock connector and one
+local user, `admin@example.com` with the password `password`.
 
-**Browser flows.** Authorization code with PKCE, and device code. Each
-authorization gets its own `state`, `nonce` and PKCE verifier, kept against the
-browser's session — that is what the callback is checked against.
-
-**Direct grants.** Refresh, client credentials, password and token exchange,
-each from a form on the front page.
-
-**Token tools.** Introspection, local signature verification, and UserInfo.
-The first two answer different questions: introspection asks dex whether it is
-still honouring a token, verification checks the signature and lifetime the way
-a resource server would. A revoked token passes the second and fails the first.
-
-**Sessions.** The app keeps a session per browser and, by default, re-checks
-every 30s with a `prompt=none` request that dex still has one. Sign out of dex
-in another tab and this app stops showing you as signed in.
-
-## Configuring dex for it
-
-`examples/config-dev.yaml` is set up for the device callback, the password
-connector and the gRPC API, and has the `sessions` block commented out. What
-each part is for, if you are writing your own config:
+The example config leaves [sessions](#sessions) off, which is why the command
+above turns the session check off. To try everything, make these changes in a
+copy of `examples/config-dev.yaml`:
 
 ```yaml
 oauth2:
-  # Grants are refused unless listed. The default list is authorization_code
-  # and refresh_token.
-  grantTypes:
-    - authorization_code
-    - refresh_token
-    - urn:ietf:params:oauth:grant-type:device_code
-    - client_credentials
-    - password
-    - urn:ietf:params:oauth:grant-type:token-exchange
-  # Without this the password grant is refused: dex needs to know which
-  # connector verifies the password.
-  passwordConnector: local
+  # Add to the existing oauth2 block. Enables the implicit and hybrid flows.
+  responseTypes: ["code", "token", "id_token"]
+  # Enables ID-JAG.
+  tokenExchange:
+    tokenTypes:
+      - urn:ietf:params:oauth:token-type:id-jag
 
-# Sessions are what make single sign-on, the home page and prompt=none session
-# checks work. Also needs DEX_SESSIONS_ENABLED=true.
 sessions:
   cookieName: dex_session
 
 staticClients:
   - id: example-app
-    secret: ZXhhbXBsZS1hcHAtc2VjcmV0
-    name: Example App
-    redirectURIs:
-      - http://127.0.0.1:5555/callback
-      # The device flow redirects through dex itself, so this has to be
-      # registered too — with the issuer's path prefix.
-      - /dex/device/callback
-
-# Only needed for the gRPC API page.
-grpc:
-  addr: 127.0.0.1:5557
+    # Keep the existing settings and add the policy for ID-JAG.
+    idJAGPolicies:
+      audiences:
+        "https://chat.example/":
+          scopes: ["chat.read"]
 ```
 
-Token exchange also needs a connector that can verify the token you bring, which
-in dex means one implementing `TokenIdentityConnector`.
-
-## The gRPC API page
+Then start dex with the feature flags for sessions and the admin API, and the
+app with the address of the gRPC API:
 
 ```
---grpc-addr 127.0.0.1:5557
+DEX_SESSIONS_ENABLED=true \
+DEX_API_SESSIONS_IDENTITIES_CRUD=true \
+DEX_API_CONNECTORS_CRUD=true \
+  go run ./cmd/dex serve my-config.yaml
 ```
 
-The page is in sections: clients, local passwords, connectors, the identities
-dex has recorded, and a user's sessions and refresh tokens. Without
-`--grpc-addr` the page still exists and says what to pass to connect it.
-
-The last two sections call methods behind a feature flag, so dex has to be
-started with it:
-
 ```
-DEX_API_SESSIONS_IDENTITIES_CRUD=true
+cd examples && go run ./example-app --grpc-addr 127.0.0.1:5557
 ```
 
-The connection is plaintext by default, which is how dex's example config
-exposes the API locally. For anything else, pass certificates — see
-`examples/grpc-client/cert-gen` for generating a set:
+## Two modes
+
+The toggle at the top of every page switches between them.
+
+The Flow tester mode is an OpenID Connect client. The Admin API mode is a
+console for dex's gRPC API. They share a process and nothing else: tokens from
+the Flow tester do not authenticate anything in the Admin API.
+
+## Flow tester
+
+### Browser flows
+
+Authorization code and device code go through dex's pages in the browser. They
+are the only flows that sign the browser in to the app. Running a direct grant
+or a tool leaves the signed-in user as it was.
+
+The token page shows the tokens, the claims, the authorization request, the
+token request with its secrets hidden or shortened, and the response of the
+token endpoint. For an implicit or hybrid response it also shows what arrived in
+the URL fragment.
+
+The device flow takes the scopes and cross-client audiences from the options
+panel and nothing else.
+
+### Authorization request options
+
+The options apply to the authorization code button, whatever response type is
+picked.
+
+| Option | What it does | What dex needs |
+|---|---|---|
+| Scopes | Adds scopes, including ones you type in. | `offline_access` returns a refresh token if the connector supports it. |
+| Cross-client audience | Asks for a token another client accepts. | That client lists `example-app` in `trustedPeers`. |
+| Connector | Sends `connector_id` and skips the connector list. | A connector with that ID. |
+| `response_type` | Code, implicit or hybrid flow. | `oauth2.responseTypes` for anything but `code`. |
+| PKCE | `S256`, `plain` or off. | `plain` is offered only if dex advertises it. |
+| `prompt` | `none`, `login`, `consent` or `select_account`. | `none` needs sessions. |
+| `max_age` | How old the sign-in at dex may be, in seconds. | Sessions. |
+| `login_hint` | Prefills the username on the password form. | The local connector or another one that uses the hint. |
+| `id_token_hint` | Sends the ID token the app holds. Available once you are signed in. | Sessions. |
+
+With sessions on, `prompt=login` and `max_age` send you back to the connector of
+the current session. The mock connector signs you in without showing a page, so
+use the local connector to see a password form.
+
+### Direct grants
+
+These call the token endpoint from a form. The front page shows a grant only
+when dex advertises it in discovery.
+
+- Client credentials needs `client_credentials` in `oauth2.grantTypes`.
+- Refresh token needs `refresh_token`, which is on by default.
+- Token exchange needs `urn:ietf:params:oauth:grant-type:token-exchange` and a
+  connector that can verify the token you bring. The mock connector accepts any
+  string.
+- Password needs `password` and `oauth2.passwordConnector`. It is deprecated.
+
+### ID-JAG
+
+An Identity Assertion JWT Authorization Grant (ID-JAG) is a short-lived JWT
+naming the user, addressed to another authorization server. dex issues one
+through token exchange. The app offers it when discovery advertises it, which
+takes `oauth2.tokenExchange.tokenTypes`, and dex grants it only under an
+`idJAGPolicies` entry of the client. The form is filled with your ID token once
+you are signed in. The result page shows the header and claims of the grant.
+
+### Tools
+
+- Introspection asks dex whether it still honours a token.
+- Local verification checks the signature and lifetime against dex's keys, as a
+  resource server would. A revoked token passes verification and fails
+  introspection.
+- UserInfo fetches claims with an access token.
+- Keys lists the signing keys and says which one signed a JWT.
+- Discovery prints the metadata document and summarizes what is enabled.
+- Refresh redeems a refresh token.
+
+## Sessions
+
+The app keeps its own session for each browser. Three mechanisms keep it in step
+with dex.
+
+### Refresh
+
+When the front page loads and the token has expired, the app redeems the refresh
+token. If dex refuses, the app signs the browser out. How long a token lasts is
+set by `expiry.idTokens` in dex.
+
+### Session check
+
+The app redirects to dex with `prompt=none` to ask whether dex still has a
+session. This happens only on the front page:
+
+- For a signed-in browser, on every load, unless a check ran less than 2s ago.
+- For a browser that is not signed in, on its first load, and then no more often
+  than `--session-check-interval` (30s by default). This is how the app picks up
+  a session you already have with dex.
+
+`--session-check-interval=0` turns the check off for both.
+
+The check needs sessions in dex: a `sessions` block in the config and
+`DEX_SESSIONS_ENABLED=true`. Without them dex answers every check with
+`login_required`, and the app signs you out shortly after you sign in.
+
+### Back-channel logout
+
+When a session ends at dex, dex posts a logout token to the app. An open front
+page learns of it over server-sent events and shows a notice without a reload.
+This needs sessions, and `backchannelLogoutURI` on the client:
+
+```yaml
+backchannelLogoutURI: http://127.0.0.1:5555/backchannel-logout
+```
+
+The example config already sets it, along with `postLogoutRedirectURIs` for the
+log out button.
+
+## Public client
+
+Run the app with an empty secret to act as a public client:
 
 ```
---grpc-addr 127.0.0.1:5557
---grpc-ca examples/grpc-client/ca.crt
---grpc-client-cert examples/grpc-client/client.crt
---grpc-client-key examples/grpc-client/client.key
+cd examples && go run ./example-app --client-secret=""
 ```
 
-Revoking a refresh token is worth trying against your own session: revoke it,
-then let the app refresh, and the sign-in ends.
+In dex, set `public: true` on the client and remove its `secret`. A public client
+cannot have `idJAGPolicies`, so remove those too.
+
+The app then sends no secret anywhere and always uses PKCE with `S256` in the
+authorization code flow. Client credentials and ID-JAG need a secret, and the
+front page says they are unavailable.
+
+## Admin API
+
+The console talks to the address in `--grpc-addr`. Without the flag the page says
+how to connect it.
+
+| Section | What you can do | Feature flag |
+|---|---|---|
+| Clients | List, create, edit and delete clients. | |
+| Passwords | Manage local users and verify a password. | |
+| Connectors | List, create, edit and delete connectors kept in storage. | `DEX_API_CONNECTORS_CRUD` |
+| Users | See identities, consents and MFA devices. Lock, unlock and delete. | `DEX_API_SESSIONS_IDENTITIES_CRUD` |
+| Sessions | See and end a user's sessions and refresh tokens. | `DEX_API_SESSIONS_IDENTITIES_CRUD` |
+| Discovery | Read dex's metadata over gRPC. | |
+
+A locked account is refused new logins, token exchange and refresh. Its sessions
+carry on until you terminate them.
+
+### Ending a session from the console
+
+This uses both modes and needs sessions and back-channel logout.
+
+1. Sign in on the Flow tester front page and leave the tab open.
+2. In a second tab, open Admin API, then Users, and pick the user you signed in
+   as. Under Sessions, choose Open them.
+3. Terminate all sessions.
+
+The first tab shows that it was signed out by back-channel logout.
+
+### TLS
+
+The connection is plaintext unless you pass `--grpc-ca`. The client certificate
+and key are used only together with it. `examples/grpc-client/cert-gen` makes a
+set of certificates in the directory you run it from. With dex's `grpc` block set
+to use them:
+
+```
+--grpc-addr 127.0.0.1:5557 \
+--grpc-ca ca.crt \
+--grpc-client-cert client.crt \
+--grpc-client-key client.key
+```
+
+The paths are relative to the directory the app runs in.
+
+## Security
+
+The admin console has no authentication of its own. Anyone who can reach the
+app can manage dex through it, including reading client secrets. It relies on
+listening on a loopback address, which is the default, so do not point
+`--listen` at an address others can reach. The app refuses cross-origin requests
+that change something, so another web page cannot submit its forms.
 
 ## Flags
 
-Run `--help` for the full list. The ones worth knowing:
-
-| Flag | Default | |
+| Flag | Default | Meaning |
 |---|---|---|
-| `--issuer` | `http://127.0.0.1:5556/dex` | Where dex is. |
-| `--listen` | `http://127.0.0.1:5555` | Where this app serves. |
-| `--redirect-uri` | `http://127.0.0.1:5555/callback` | Also decides the path the callback is served on. |
-| `--pkce` | `true` | Send a PKCE challenge. |
-| `--session-check-interval` | `30s` | How stale the app lets its idea of dex's session get. `0` stops checking, and then it will show a user who has signed out. |
-| `--grpc-addr` | — | Enables the API page. |
-| `--debug` | `false` | Log every request to and from dex. |
+| `--issuer` | `http://127.0.0.1:5556/dex` | URL of dex. |
+| `--issuer-root-ca` | host certificates | Root CA file for the issuer. |
+| `--client-id` | `example-app` | Client ID. |
+| `--client-secret` | `ZXhhbXBsZS1hcHAtc2VjcmV0` | Client secret. Empty means public client. |
+| `--redirect-uri` | `http://127.0.0.1:5555/callback` | Callback URL. Its path is where the app serves the callback. |
+| `--pkce` | `true` | Default PKCE option: `S256`, or off when `false`. |
+| `--session-check-interval` | `30s` | Paces the session check for a browser that is not signed in. `0` turns the check off. |
+| `--grpc-addr` | none | Address of dex's gRPC API. |
+| `--grpc-ca` | none | CA certificate for the gRPC API. |
+| `--grpc-client-cert` | none | Client certificate for the gRPC API. |
+| `--grpc-client-key` | none | Client key for the gRPC API. |
+| `--listen` | `http://127.0.0.1:5555` | Address the app listens at. |
+| `--tls-cert` | none | Certificate for serving HTTPS. |
+| `--tls-key` | none | Key for serving HTTPS. |
+| `--debug` | `false` | Print requests to and responses from the issuer. |
