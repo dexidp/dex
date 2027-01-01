@@ -49,6 +49,7 @@ func newAppFor(t *testing.T, idp *fakeidp.Provider, configure ...func(*server.Op
 	opts := server.Options{
 		ClientID:     fakeidp.ClientID,
 		ClientSecret: fakeidp.ClientSecret,
+		ListenAddr:   appURL,
 		RedirectURI:  appURL + "/callback",
 		IssuerURL:    idp.URL(),
 		PKCE:         true,
@@ -762,6 +763,24 @@ func TestSilentCheck(t *testing.T) {
 		home := b.get("/")
 		expectContains(t, home, signedInMarker, "held") // the refresh token survives
 	})
+}
+
+func TestProviderWithoutSessions(t *testing.T) {
+	idp := fakeidp.New(t)
+	idp.DisableSessions()
+	app := newAppFor(t, idp, func(o *server.Options) { o.SessionCheckInterval = time.Hour })
+	b := app.browser()
+
+	expectStatus(t, b.get("/"), http.StatusOK)
+
+	b.signIn(alice)
+	// Past the time a fresh answer is taken for granted, when a check would run.
+	time.Sleep(2500 * time.Millisecond)
+	for range 2 {
+		home := b.get("/")
+		expectStatus(t, home, http.StatusOK)
+		expectContains(t, home, signedInMarker, "The provider has no sessions")
+	}
 }
 
 func TestBackchannelLogout(t *testing.T) {

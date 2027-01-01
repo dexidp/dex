@@ -89,6 +89,7 @@ type Provider struct {
 	slowDowns     int
 	public        bool // the client has no secret
 	noIDJAG       bool
+	noSessions    bool
 	lifetime      int           // of access tokens, in seconds
 	holdRefresh   chan struct{} // closed to let held refresh requests go
 	refreshHeld   chan struct{} // receives when a refresh request is held
@@ -255,6 +256,14 @@ func (p *Provider) DisableIDJAG() {
 	p.noIDJAG = true
 }
 
+// DisableSessions stops advertising end_session_endpoint, as a provider without
+// sessions does. Call it before the client reads the metadata.
+func (p *Provider) DisableSessions() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.noSessions = true
+}
+
 // SetTokenLifetime sets how long access tokens issued from now on last, in
 // seconds.
 func (p *Provider) SetTokenLifetime(seconds int) {
@@ -368,7 +377,6 @@ func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
 		"userinfo_endpoint":             u + "/userinfo",
 		"introspection_endpoint":        u + "/token/introspect",
 		"device_authorization_endpoint": u + "/device/code",
-		"end_session_endpoint":          u + "/logout",
 		"scopes_supported":              []string{"openid", "profile", "email", "offline_access"},
 		"grant_types_supported": []string{
 			"authorization_code", "refresh_token", "client_credentials", "password",
@@ -380,6 +388,9 @@ func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if !p.noSessions {
+		metadata["end_session_endpoint"] = u + "/logout"
+	}
 	if !p.noIDJAG {
 		metadata["identity_chaining_requested_token_types_supported"] = []string{tokenTypeIDJAG}
 	}

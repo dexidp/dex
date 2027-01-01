@@ -110,6 +110,10 @@ func discover(cfg Config) (*Client, error) {
 	}, nil
 }
 
+// providerSessions reports whether the provider keeps sessions of its own. dex
+// advertises end_session_endpoint exactly when it does.
+func (c *Client) providerSessions() bool { return c.endSessionEndpoint != "" }
+
 // public reports whether this is a public client: one without a secret, which
 // identifies itself with client_id alone.
 func (c *Client) public() bool { return c.clientSecret == "" }

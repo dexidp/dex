@@ -20,7 +20,9 @@
             <button type="submit" class="button button-secondary">Log out</button>
         </form>
     </div>
-    {{if .SessionCheck}}
+    {{if not .ProviderSessions}}
+    <p class="hint">The provider has no sessions, so this app's sign-in lasts until its tokens can no longer be refreshed.</p>
+    {{else if .SessionCheck}}
     <p class="hint">Loading this page confirms the session with dex using prompt=none, so signing out of dex elsewhere ends this session too.</p>
     {{end}}
 </div>

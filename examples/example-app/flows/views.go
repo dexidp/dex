@@ -67,6 +67,8 @@ type IndexPageData struct {
 	ScopesSupported []string
 	PKCE            bool
 	SessionCheck    time.Duration
+	// ProviderSessions is false when there is no session to check.
+	ProviderSessions bool
 
 	// The authorization request options.
 	PromptValues  []string

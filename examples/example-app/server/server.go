@@ -28,6 +28,10 @@ type Options struct {
 	RootCAs      string
 	Debug        bool
 
+	// ListenAddr is the URL the app is served at, as given to Run. It and the
+	// redirect URI name the hosts a request may be addressed to.
+	ListenAddr string
+
 	// SessionCheckInterval is how stale the app lets its idea of the provider's
 	// session get before confirming it with a prompt=none request. Zero turns
 	// the check off.
@@ -92,7 +96,13 @@ func New(opts Options) (*Server, error) {
 
 	// Refuse cross-origin form posts, which would otherwise let any web page act
 	// through this app. Server-to-server calls such as back-channel logout pass.
-	handler := http.NewCrossOriginProtection().Handler(tester.WithSession(mux))
+	handler, err := knownHosts(opts.ListenAddr, opts.RedirectURI,
+		http.NewCrossOriginProtection().Handler(tester.WithSession(mux)))
+	if err != nil {
+		cancel()
+		console.Close()
+		return nil, err
+	}
 
 	return &Server{handler: handler, admin: console, cancel: cancel}, nil
 }

@@ -14,16 +14,15 @@ go run ./cmd/dex serve examples/config-dev.yaml
 ```
 
 ```
-cd examples && go run ./example-app --session-check-interval=0
+cd examples && go run ./example-app
 ```
 
 Open `http://127.0.0.1:5555`. The app expects dex at
 `http://127.0.0.1:5556/dex`. The example config has a mock connector and one
 local user, `admin@example.com` with the password `password`.
 
-The example config leaves [sessions](#sessions) off, which is why the command
-above turns the session check off. To try everything, make these changes in a
-copy of `examples/config-dev.yaml`:
+The example config leaves [sessions](#sessions) off. To try everything, make
+these changes in a copy of `examples/config-dev.yaml`:
 
 ```yaml
 oauth2:
@@ -151,7 +150,9 @@ set by `expiry.idTokens` in dex.
 ### Session check
 
 The app redirects to dex with `prompt=none` to ask whether dex still has a
-session. This happens only on the front page:
+session. It does so only when discovery advertises `end_session_endpoint`, which
+dex does when sessions are enabled: a `sessions` block in the config and
+`DEX_SESSIONS_ENABLED=true`. The check happens only on the front page:
 
 - For a signed-in browser, on every load, unless a check ran less than 2s ago.
 - For a browser that is not signed in, on its first load, and then no more often
@@ -160,9 +161,9 @@ session. This happens only on the front page:
 
 `--session-check-interval=0` turns the check off for both.
 
-The check needs sessions in dex: a `sessions` block in the config and
-`DEX_SESSIONS_ENABLED=true`. Without them dex answers every check with
-`login_required`, and the app signs you out shortly after you sign in.
+Without sessions there is no check, whatever the flag says. The app's sign-in
+then lasts until its tokens can no longer be refreshed, and the front page says
+so.
 
 ### Back-channel logout
 
@@ -242,7 +243,11 @@ The admin console has no authentication of its own. Anyone who can reach the
 app can manage dex through it, including reading client secrets. It relies on
 listening on a loopback address, which is the default, so do not point
 `--listen` at an address others can reach. The app refuses cross-origin requests
-that change something, so another web page cannot submit its forms.
+that change something, so another web page cannot submit its forms. It also
+answers only requests whose `Host` is the host of `--listen` or `--redirect-uri`,
+or a loopback name when it listens on loopback, which stops DNS rebinding. Other
+requests get `421 Misdirected Request`, so to reach the app under another name,
+give that name in `--redirect-uri`.
 
 ## Flags
 
@@ -254,7 +259,7 @@ that change something, so another web page cannot submit its forms.
 | `--client-secret` | `ZXhhbXBsZS1hcHAtc2VjcmV0` | Client secret. Empty means public client. |
 | `--redirect-uri` | `http://127.0.0.1:5555/callback` | Callback URL. Its path is where the app serves the callback. |
 | `--pkce` | `true` | Default PKCE option: `S256`, or off when `false`. |
-| `--session-check-interval` | `30s` | Paces the session check for a browser that is not signed in. `0` turns the check off. |
+| `--session-check-interval` | `30s` | Paces the session check for a browser that is not signed in. `0` turns the check off. Unused when dex has no sessions. |
 | `--grpc-addr` | none | Address of dex's gRPC API. |
 | `--grpc-ca` | none | CA certificate for the gRPC API. |
 | `--grpc-client-cert` | none | Client certificate for the gRPC API. |

@@ -36,6 +36,7 @@ API, which needs --grpc-addr.`,
 				return errors.New("surplus arguments provided")
 			}
 
+			opts.ListenAddr = listen
 			s, err := server.New(opts)
 			if err != nil {
 				return err
@@ -56,7 +57,7 @@ API, which needs --grpc-addr.`,
 	flags.StringVar(&opts.IssuerURL, "issuer", "http://127.0.0.1:5556/dex", "URL of the OpenID Connect issuer.")
 	flags.StringVar(&opts.RootCAs, "issuer-root-ca", "", "Root certificate authorities for the issuer. Defaults to host certs.")
 	flags.DurationVar(&opts.SessionCheckInterval, "session-check-interval", defaultSessionCheck,
-		"Paces the prompt=none session check for a browser that is not signed in; a signed-in one is checked on each load of the front page. Zero turns the check off. Set it to 0 for a dex without sessions.")
+		"Paces the prompt=none session check for a browser that is not signed in; a signed-in one is checked on each load of the front page. Zero turns the check off. There is no check when the provider has no sessions.")
 
 	// The management API.
 	flags.StringVar(&opts.GRPCAddr, "grpc-addr", "", "Address of dex's gRPC API for the Admin API mode, e.g. 127.0.0.1:5557.")

@@ -52,6 +52,8 @@ func (s *Tester) handleIndex(w http.ResponseWriter, r *http.Request) {
 		PKCE:            s.defaultPKCE() != pkceOff,
 		SessionCheck:    s.sessionCheckInterval,
 
+		ProviderSessions: s.providerSessions(),
+
 		PromptValues:  promptValues,
 		ResponseTypes: s.responseTypeChoices(),
 		PKCEChoices:   s.pkceChoices(),
@@ -84,8 +86,11 @@ func (s *Tester) handleIndex(w http.ResponseWriter, r *http.Request) {
 // session with the provider: for a signed-in browser once the app's answer has
 // gone stale, and for a browser that has not asked at all, which is how the app
 // picks up a session someone already has with dex.
+//
+// A provider without sessions, which advertises no end_session_endpoint, refuses
+// every prompt=none request, so it is never asked.
 func (s *Tester) shouldCheckProvider(st session.State) bool {
-	if s.sessionCheckInterval <= 0 {
+	if s.sessionCheckInterval <= 0 || !s.providerSessions() {
 		return false
 	}
 	if st.LastProviderCheck.IsZero() {
