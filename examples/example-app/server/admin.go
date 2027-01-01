@@ -73,7 +73,7 @@ func (a *adminClient) close() {
 // fixed, and impossible to guess the spelling of, so the form offers it rather
 // than asking you to type one.
 var connectorTypes = []string{
-	"atlassian-crowd", "authproxy", "bitbucket-cloud", "gitea", "github",
+	"anyoauth", "atlassian-crowd", "authproxy", "bitbucket-cloud", "gitea", "github",
 	"gitlab", "google", "keystone", "ldap", "linkedin", "microsoft",
 	"mockCallback", "mockPassword", "oauth", "oidc", "openshift", "saml",
 }
