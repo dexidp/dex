@@ -1,0 +1,29 @@
+{{define "content"}}
+    <div class="verdict verdict-bad" role="alert">
+        {{if .Code}}<b class="mono">{{.Code}}</b>{{if .Description}}<br>{{end}}{{end}}{{.Description}}
+    </div>
+    <div class="form-actions">
+        <a href="{{.Back}}" {{if .Retry}}class="button button-primary">Change and retry{{else if eq .Back "/"}}>Go to authorization code{{else}}>Back to {{.Title}}{{end}}</a>
+    </div>
+    {{if .Status}}
+    <div class="kv">
+        <div class="k">HTTP status from dex</div><div class="v mono">{{.Status}}</div>
+    </div>
+    {{else if .Redirected}}
+    <p class="hint">dex sent this error back on the redirect.</p>
+    {{end}}
+    {{if .Raw}}
+    <section>
+        <h2>Response</h2>
+        <pre class="json">{{.Raw}}</pre>
+    </section>
+    {{end}}
+    {{if .Request}}
+    <section>
+        <h2>Authorization request</h2>
+        <div class="kv">
+            {{range .Request}}<div class="k mono">{{.Name}}</div><div class="v mono">{{.Value}}</div>{{end}}
+        </div>
+    </section>
+    {{end}}
+{{end}}

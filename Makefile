@@ -131,7 +131,7 @@ GOTESTSUM_FORMAT = testname
 GOTESTSUM_FORMAT_ICONS = hivis
 endif
 
-.PHONY: test testrace testall
+.PHONY: test testrace testall test-examples
 test: bin/gotestsum ## Test go code.
 ifdef GOTESTSUM_FORMAT_ICONS
 	@gotestsum --format $(GOTESTSUM_FORMAT) --format-icons $(GOTESTSUM_FORMAT_ICONS) -- -v ./...
@@ -147,6 +147,11 @@ else
 endif
 
 testall: testrace ## Run all tests for go code.
+
+test-examples: ## Build, vet and test the examples module.
+	@cd examples/ && go build ./...
+	@cd examples/ && go vet ./...
+	@cd examples/ && go test -race ./...
 
 .PHONY: lint
 lint: ## Run linter.

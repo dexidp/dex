@@ -1,0 +1,16 @@
+{{define "content"}}
+<form id="device-form" class="request">
+    <div class="form-grid">
+        <div class="form-row">
+            <span class="label">scope</span>
+            <div class="form-control">
+                {{template "scope-picker" .Scopes}}
+            </div>
+        </div>
+        {{template "audience" .Audiences}}
+    </div>
+    <div class="form-actions">
+        <button type="submit" id="device-grant-btn" class="button button-primary">Run device code</button>
+    </div>
+</form>
+{{end}}

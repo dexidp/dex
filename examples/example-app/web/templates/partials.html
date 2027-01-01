@@ -1,0 +1,70 @@
+{{/* Pieces of a request that more than one flow builds. Their inputs sit inside
+     the page's own form: app.js adds boxes and chips that name no form. */}}
+{{/* Who is signed in to this app, on every page of the flow tester. Both cards
+     are rendered, so a back-channel logout can swap them in place. */}}
+{{define "session-card"}}
+{{with .User}}
+<section class="card" id="signed-in-card">
+    <div class="section-head">
+        <h2 class="status status--on">Signed in</h2>
+        <div class="row">
+            <a href="/tools/introspect" class="button">Inspect tokens</a>
+            <form action="/logout" method="post">
+                <button type="submit" class="button">Log out</button>
+            </form>
+        </div>
+    </div>
+    <div class="facts">
+        {{if .Name}}<div><div class="k">Name</div><div>{{.Name}}</div></div>{{end}}
+        {{if .Email}}<div><div class="k">Email</div><div>{{.Email}}</div></div>{{end}}
+        <div><div class="k">Subject</div><div class="mono">{{.Subject}}</div></div>
+        {{if .SessionID}}<div><div class="k">Session (sid)</div><div class="mono">{{.SessionID}}</div></div>{{end}}
+        {{with $.Token}}
+        {{if .AccessToken}}<div><div class="k">Access token</div><div class="mono">{{.AccessToken}}</div></div>{{end}}
+        {{if .Expiry}}<div><div class="k">Expires</div><div>{{.Expiry}}{{if .Expired}} <span class="tag tag--bad">expired</span>{{end}}</div></div>{{end}}
+        <div><div class="k">Refresh token</div><div>{{if .RefreshToken}}held{{else}}none{{end}}</div></div>
+        {{end}}
+    </div>
+    {{if $.NoSessions}}<p class="hint">The provider has no sessions: signed in while tokens refresh.</p>{{end}}
+</section>
+{{end}}
+<section class="card card--line" id="signed-out-card"{{if .User}} hidden{{end}}>
+    <h2 class="status">Not signed in</h2>
+    {{if .Ended}}<span class="hint">App session ended: {{.Ended}}.</span>{{end}}
+    <a href="https://github.com/dexidp/dex/blob/master/examples/example-app/README.md" target="_blank" rel="noopener">How to use this app</a>
+</section>
+{{end}}
+
+{{define "scope-picker"}}
+<div class="scopes-list" id="scopes-list">
+    {{range .}}
+    <div class="scope-item">
+        <input type="checkbox" name="extra_scopes" value="{{.Value}}" id="scope_{{.Value}}"{{if .Selected}} checked{{end}}>
+        <label for="scope_{{.Value}}">{{.Value}}</label>
+    </div>
+    {{end}}
+</div>
+{{if not .}}
+<small class="hint">dex advertises none, add them.</small>
+{{end}}
+<div class="inline-input short">
+    <input type="text" id="custom_scope_input" placeholder="custom-scope" aria-label="Custom scope">
+    <button type="button" id="add-custom-scope" class="button">Add</button>
+</div>
+{{end}}
+
+{{define "audience"}}
+<div class="form-row">
+    <div class="label-row">
+        <label for="cross_client_input">audience</label>
+        <details class="help"><summary aria-label="About audience">?</summary><p class="hint">Another client's ID. That client must trust this one.</p></details>
+    </div>
+    <div class="form-control">
+        <div id="cross-client-list" class="chips">{{range .}}<div class="chip"><span>{{.}}</span><input type="hidden" name="cross_client" value="{{.}}"><button type="button" class="chip-remove" aria-label="Remove">&times;</button></div>{{end}}</div>
+        <div class="inline-input short">
+            <input type="text" id="cross_client_input" placeholder="other-client-id">
+            <button type="button" id="add-cross-client" class="button">Add</button>
+        </div>
+    </div>
+</div>
+{{end}}

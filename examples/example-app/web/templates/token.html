@@ -1,0 +1,121 @@
+{{define "head"}}
+<div class="head">
+    <h1>Tokens</h1>
+    {{with .TokenResult}}<p class="hint">Last result: {{.Grant}} grant{{if not .At.IsZero}}, {{.At.Format "15:04:05 MST"}}{{end}}</p>{{end}}
+</div>
+{{end}}
+{{define "content"}}
+{{if not .TokenResult}}
+<p class="hint">No result yet.</p>
+<p><a href="/">Go to authorization code</a></p>
+{{else}}
+<div class="split{{if not (or .AuthURL .FragmentParams .TokenRequest .RawResponse)}} split--one{{end}}">
+    <div class="pane">
+        <div class="kv">
+            {{if .ExpiresIn}}<div class="k">Expires in</div><div class="v">{{.ExpiresIn}}</div>{{end}}
+            {{if .TokenType}}<div class="k">Token type</div><div class="v mono">{{.TokenType}}</div>{{end}}
+            {{if .Scope}}<div class="k">Scope</div><div class="v mono">{{.Scope}}</div>{{end}}
+            {{if .IssuedTokenType}}<div class="k">Issued token type</div><div class="v mono">{{.IssuedTokenType}}</div>{{end}}
+        </div>
+
+        {{if .Claims}}
+        <section>
+            <h2>Claims</h2>
+            <pre class="json">{{.Claims}}</pre>
+        </section>
+        {{end}}
+
+        {{if .IDToken}}
+        <section>
+            <div class="section-head">
+                <h2>ID token</h2>
+                <a href="{{.IDTokenJWTLink}}" target="_blank" rel="noopener">Open in jwt.io</a>
+            </div>
+            <pre class="token" data-jwt>{{.IDToken}}</pre>
+        </section>
+        {{end}}
+
+        {{if .AccessToken}}
+        <section>
+            <div class="section-head">
+                {{/* token_type N_A: the token is not for calling an API with. */}}
+                <h2>{{if eq .TokenType "N_A"}}Issued token{{else}}Access token{{end}}</h2>
+                <a href="{{.AccessTokenJWTLink}}" target="_blank" rel="noopener">Open in jwt.io</a>
+            </div>
+            <pre class="token" data-jwt>{{.AccessToken}}</pre>
+            {{if ne .TokenType "N_A"}}
+            <div class="row">
+                <form action="/tools/userinfo" method="post">
+                    <input type="hidden" name="access_token" value="{{.AccessToken}}">
+                    <button type="submit" class="button button-small">Call UserInfo</button>
+                </form>
+                <form action="/tools/introspect" method="post">
+                    <input type="hidden" name="token" value="{{.AccessToken}}">
+                    <input type="hidden" name="token_type_hint" value="access_token">
+                    <button type="submit" class="button button-small">Introspect</button>
+                </form>
+            </div>
+            {{end}}
+        </section>
+        {{end}}
+
+        {{if .RefreshToken}}
+        <section>
+            <h2>Refresh token</h2>
+            <pre class="token">{{.RefreshToken}}</pre>
+            <form action="/grant/refresh" method="post">
+                <input type="hidden" name="refresh_token" value="{{.RefreshToken}}">
+                <button type="submit" class="button button-small">Redeem it now</button>
+            </form>
+        </section>
+        {{end}}
+
+        {{if .IssuedHeader}}
+        <section>
+            <h2>Issued token header</h2>
+            <pre class="json">{{.IssuedHeader}}</pre>
+        </section>
+        {{end}}
+    </div>
+
+    {{if or .AuthURL .FragmentParams .TokenRequest .RawResponse}}
+    <div class="pane pane--aside">
+        {{if .AuthURL}}
+        <section>
+            <h2>Authorization request</h2>
+            <pre class="token">{{.AuthURL}}</pre>
+            <div class="kv">
+                {{range .AuthParams}}<div class="k">{{.Name}}</div><div class="v mono">{{.Value}}</div>{{end}}
+            </div>
+        </section>
+        {{end}}
+
+        {{if .FragmentParams}}
+        <section>
+            <h2>Fragment response</h2>
+            <div class="kv">
+                {{range .FragmentParams}}<div class="k">{{.Name}}</div><div class="v mono">{{.Value}}</div>{{end}}
+            </div>
+        </section>
+        {{end}}
+
+        {{if .TokenRequest}}
+        <section>
+            <h2>Token request</h2>
+            <div class="kv">
+                {{range .TokenRequest}}<div class="k">{{.Name}}</div><div class="v mono">{{.Value}}</div>{{end}}
+            </div>
+        </section>
+        {{end}}
+
+        {{if .RawResponse}}
+        <section>
+            <h2>Token endpoint response</h2>
+            <pre class="json json--full">{{.RawResponse}}</pre>
+        </section>
+        {{end}}
+    </div>
+    {{end}}
+</div>
+{{end}}
+{{end}}

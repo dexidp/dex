@@ -11,8 +11,8 @@ import (
 	"github.com/dexidp/dex/examples/example-app/server"
 )
 
-// defaultSessionCheck is short enough that signing out of dex in another tab
-// shows up here while you are still looking at the page.
+// defaultSessionCheck is short enough that a browser which is not signed in here
+// soon picks up a session it has started with dex elsewhere.
 const defaultSessionCheck = 30 * time.Second
 
 func cmd() *cobra.Command {
@@ -25,17 +25,18 @@ func cmd() *cobra.Command {
 
 	c := cobra.Command{
 		Use:   "example-app",
-		Short: "An example OpenID Connect client",
-		Long: `An example OpenID Connect client for dex.
+		Short: "A workbench for trying out dex",
+		Long: `A workbench for trying out and showing what dex can do.
 
-It runs the flows dex implements — authorization code, device code, refresh,
-client credentials, password and token exchange — and shows what comes back.
-Given --grpc-addr it also talks to dex's management API.`,
+The Flow tester mode is an OpenID Connect client that runs dex's flows and shows
+what is sent and what comes back. The Admin API mode manages dex over its gRPC
+API, which needs --grpc-addr.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 0 {
 				return errors.New("surplus arguments provided")
 			}
 
+			opts.ListenAddr = listen
 			s, err := server.New(opts)
 			if err != nil {
 				return err
@@ -48,21 +49,21 @@ Given --grpc-addr it also talks to dex's management API.`,
 
 	// This client.
 	flags.StringVar(&opts.ClientID, "client-id", "example-app", "OAuth2 client ID of this application.")
-	flags.StringVar(&opts.ClientSecret, "client-secret", "ZXhhbXBsZS1hcHAtc2VjcmV0", "OAuth2 client secret of this application.")
+	flags.StringVar(&opts.ClientSecret, "client-secret", "ZXhhbXBsZS1hcHAtc2VjcmV0", "OAuth2 client secret of this application. Empty runs it as a public client.")
 	flags.StringVar(&opts.RedirectURI, "redirect-uri", "http://127.0.0.1:5555/callback", "Callback URL for OAuth2 responses. Its path is where this app serves the callback.")
-	flags.BoolVar(&opts.PKCE, "pkce", true, "Send a PKCE challenge with authorization requests.")
+	flags.BoolVar(&opts.PKCE, "pkce", true, "Default PKCE option of authorization requests: S256, or off when false. A public client always uses S256.")
 
 	// The provider.
 	flags.StringVar(&opts.IssuerURL, "issuer", "http://127.0.0.1:5556/dex", "URL of the OpenID Connect issuer.")
 	flags.StringVar(&opts.RootCAs, "issuer-root-ca", "", "Root certificate authorities for the issuer. Defaults to host certs.")
 	flags.DurationVar(&opts.SessionCheckInterval, "session-check-interval", defaultSessionCheck,
-		"How often to confirm with the provider, using prompt=none, that its session still exists. Zero stops checking, which lets this app show a user who has signed out of the provider.")
+		"Paces the prompt=none session check for a browser that is not signed in; a signed-in one is checked on each load of the front page. Zero turns the check off. There is no check when the provider has no sessions.")
 
 	// The management API.
-	flags.StringVar(&opts.GRPCAddr, "grpc-addr", "", "Address of dex's gRPC API, e.g. 127.0.0.1:5557. Enables the API page; empty leaves it out.")
+	flags.StringVar(&opts.GRPCAddr, "grpc-addr", "", "Address of dex's gRPC API for the Admin API mode, e.g. 127.0.0.1:5557.")
 	flags.StringVar(&opts.GRPCCA, "grpc-ca", "", "CA certificate for the gRPC API. Without it the connection is plaintext.")
-	flags.StringVar(&opts.GRPCClientCert, "grpc-client-cert", "", "Client certificate for the gRPC API.")
-	flags.StringVar(&opts.GRPCClientKey, "grpc-client-key", "", "Client key for the gRPC API.")
+	flags.StringVar(&opts.GRPCClientCert, "grpc-client-cert", "", "Client certificate for the gRPC API. Used with --grpc-ca.")
+	flags.StringVar(&opts.GRPCClientKey, "grpc-client-key", "", "Client key for the gRPC API. Used with --grpc-ca.")
 
 	// This process.
 	flags.StringVar(&listen, "listen", "http://127.0.0.1:5555", "HTTP(S) address to listen at.")

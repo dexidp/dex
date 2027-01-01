@@ -1,0 +1,105 @@
+{{define "head"}}
+<div class="head">
+    <h1>Authorization code</h1>
+    <p class="hint"><span class="tag">{{if .Public}}public client{{else}}confidential client{{end}}</span> <span class="mono">{{.ClientID}}</span></p>
+</div>
+{{end}}
+{{define "content"}}
+<form action="/login" method="post" id="login-form" class="request">
+    <div class="request-groups">
+    <div class="request-column">
+    <section>
+        <h2>Request</h2>
+        <div class="form-row">
+            <div class="label-row">
+                    <span class="label">scope</span>
+                    <details class="help"><summary aria-label="About scope">?</summary><p class="hint">openid is always sent. offline_access returns a refresh token.</p></details>
+                </div>
+            <div class="form-control">
+                {{template "scope-picker" .Scopes}}
+                <div class="label-row">
+                    <label class="checkbox"><input type="checkbox" id="no_scope" name="no_scope" value="1"{{if .Form.Get "no_scope"}} checked{{end}}> send no scope</label>
+                    <details class="help"><summary aria-label="About sending no scope">?</summary><p class="hint">dex then uses the client's default scopes, which must include openid.</p></details>
+                </div>
+            </div>
+        </div>
+        {{template "audience" .Audiences}}
+    </section>
+
+    <section>
+        <h2>Response</h2>
+        <div class="form-grid">
+            <div class="form-row">
+                <div class="label-row">
+                    <label for="response_type">response_type</label>
+                    <details class="help"><summary aria-label="About response_type">?</summary><p class="hint">Anything but code needs oauth2.responseTypes in dex.</p></details>
+                </div>
+                <div class="form-control">
+                    <select id="response_type" name="response_type">
+                        {{range .ResponseTypes}}<option value="{{.}}"{{if eq . ($.Form.Get "response_type")}} selected{{end}}>{{.}}</option>{{end}}
+                    </select>
+                </div>
+            </div>
+            <div class="form-row">
+                <label for="pkce">code_challenge_method</label>
+                <div class="form-control">
+                    <select id="pkce" name="pkce"{{if .Public}} disabled{{end}}>
+                        {{range .PKCEChoices}}<option value="{{.}}"{{if eq . (or ($.Form.Get "pkce") $.DefaultPKCE)}} selected{{end}}>{{.}}</option>{{end}}
+                    </select>
+                    {{if .Public}}<small class="hint">Public clients always send S256.</small>{{end}}
+                </div>
+            </div>
+        </div>
+    </section>
+    </div>
+
+    <section>
+        <h2>Sign-in</h2>
+        <div class="form-grid">
+            <div class="form-row">
+                <label for="connector_id">connector_id</label>
+                <div class="form-control">
+                    <input type="text" id="connector_id" name="connector_id" value="{{.Form.Get "connector_id"}}" placeholder="connector id">
+                    <small class="hint">Skips connector selection.</small>
+                </div>
+            </div>
+            <div class="form-row">
+                <label for="prompt">prompt</label>
+                <div class="form-control">
+                    <select id="prompt" name="prompt">
+                        <option value="">(not sent)</option>
+                        {{range .PromptValues}}<option value="{{.}}"{{if eq . ($.Form.Get "prompt")}} selected{{end}}>{{.}}</option>{{end}}
+                    </select>
+                </div>
+            </div>
+            <div class="form-row">
+                <label for="max_age">max_age</label>
+                <div class="form-control">
+                    <input type="number" min="0" id="max_age" name="max_age" value="{{.Form.Get "max_age"}}" placeholder="seconds">
+                </div>
+            </div>
+            <div class="form-row">
+                <label for="login_hint">login_hint</label>
+                <div class="form-control">
+                    <input type="text" id="login_hint" name="login_hint" value="{{.Form.Get "login_hint"}}" placeholder="user@example.com">
+                </div>
+            </div>
+            <div class="form-row form-row--wide">
+                <div class="label-row">
+                    <label for="id_token_hint">id_token_hint</label>
+                    <details class="help"><summary aria-label="About id_token_hint">?</summary><p class="hint">Filled with this app's ID token. Clear it to send none.</p></details>
+                </div>
+                <div class="form-control">
+                    <textarea id="id_token_hint" name="id_token_hint" rows="4">{{.IDToken}}</textarea>
+                </div>
+            </div>
+        </div>
+    </section>
+    </div>
+
+    <div class="form-actions">
+        <button type="submit" class="button button-primary">Run authorization code</button>
+        {{if .Filled}}<a href="/?reset=1" class="button">Reset to defaults</a>{{end}}
+    </div>
+</form>
+{{end}}

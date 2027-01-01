@@ -1,0 +1,47 @@
+{{define "content"}}
+{{if .Description}}<p class="hint">{{.Description}}</p>{{end}}
+{{if .Note}}<p class="note">{{.Note}}</p>{{end}}
+<form action="{{.Action}}" method="post" class="form form-grid">
+    {{range .Fields}}
+    <div class="form-row{{if or .Wide (eq .Type "scopes")}} form-row--wide{{end}}">
+        <label for="f_{{.Name}}">{{.Label}}{{if .Required}} <span class="req" title="required">*</span>{{end}}</label>
+        <div class="form-control">
+            {{if eq .Type "scopes"}}
+            <div class="scopes-list">
+                {{range .Options}}
+                <div class="scope-item">
+                    <input type="checkbox" name="scopes" value="{{.Value}}" id="scope_{{.Value}}"{{if .Selected}} checked{{end}}>
+                    <label for="scope_{{.Value}}">{{.Value}}</label>
+                </div>
+                {{end}}
+            </div>
+            <div class="inline-input short">
+                <input type="text" class="custom-scope-input" placeholder="custom-scope" aria-label="Custom scope">
+                <button type="button" class="button add-custom-scope">Add</button>
+            </div>
+            {{else if eq .Type "textarea"}}
+            <textarea id="f_{{.Name}}" name="{{.Name}}" rows="6" placeholder="{{.Placeholder}}"{{if .Required}} required{{end}}>{{.Value}}</textarea>
+            {{if .Options}}
+            <div class="row">
+                {{range .Options}}
+                <button type="button" class="button button-small fill-token" data-token="{{.Value}}">Use my {{.Label}}</button>
+                {{end}}
+            </div>
+            {{end}}
+            {{else if eq .Type "select"}}
+            <select id="f_{{.Name}}" name="{{.Name}}">
+                {{range .Options}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}
+            </select>
+            {{else}}
+            <input id="f_{{.Name}}" type="{{.Type}}" name="{{.Name}}" value="{{.Value}}" placeholder="{{.Placeholder}}" autocomplete="off"{{if .Required}} required{{end}}>
+            {{end}}
+            {{if .Hint}}<small class="hint">{{.Hint}}</small>{{end}}
+        </div>
+    </div>
+    {{end}}
+
+    <div class="form-actions">
+        <button type="submit" class="button button-primary">{{.Submit}}</button>
+    </div>
+</form>
+{{end}}
