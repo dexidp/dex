@@ -30,6 +30,17 @@ type RefreshStore struct {
 // detached from the request, so it needs a bound of its own.
 const defaultIdentityTimeout = 30 * time.Second
 
+// tokenWriteTimeout bounds the storage calls that create or revoke tokens. They
+// run detached from the request, so they need a bound of their own.
+const tokenWriteTimeout = 30 * time.Second
+
+// detachWrites returns a context for storage calls that change both a token and
+// the offline session that refers to it. If the client disconnects in between,
+// they still have to agree: a write can be applied even if it is canceled.
+func detachWrites(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), tokenWriteTimeout)
+}
+
 // NewRefreshStore returns a store backed by the given storage.
 func NewRefreshStore(storage storage.Storage, now func() time.Time, logger *slog.Logger) *RefreshStore {
 	return &RefreshStore{storage: storage, now: now, logger: logger, identityTimeout: defaultIdentityTimeout}
@@ -39,6 +50,12 @@ func NewRefreshStore(storage storage.Storage, now func() time.Time, logger *slog
 // user's offline session. On any offline-session failure the refresh token is
 // rolled back so no orphaned token is left behind.
 func (rt *RefreshStore) Create(ctx context.Context, auth Authorization) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	ctx, cancel := detachWrites(ctx)
+	defer cancel()
+
 	refresh := storage.RefreshToken{
 		ID:            storage.NewID(),
 		Token:         storage.NewID(),
@@ -62,8 +79,11 @@ func (rt *RefreshStore) Create(ctx context.Context, auth Authorization) (string,
 	}
 
 	// Roll back the just-created refresh token if wiring it into the offline
-	// session fails, so we never leave an orphaned token.
+	// session fails, so we never leave an orphaned token. The failure can be a
+	// timeout, so this gets a time limit of its own.
 	rollback := func() {
+		ctx, cancel := detachWrites(ctx)
+		defer cancel()
 		if err := rt.storage.DeleteRefresh(ctx, refresh.ID); err != nil && err != storage.ErrNotFound {
 			rt.logger.ErrorContext(ctx, "failed to roll back refresh token", "err", err)
 		}
@@ -535,6 +555,9 @@ func (rt *RefreshStore) RevokeAll(ctx context.Context, userID, connectorID strin
 // remove only those references (the updater sees the latest state, so a
 // concurrently added reference survives), then delete the tokens.
 func (rt *RefreshStore) revoke(ctx context.Context, userID, connectorID string, match func(clientID string, ref *storage.RefreshTokenRef) bool) {
+	ctx, cancel := detachWrites(ctx)
+	defer cancel()
+
 	offlineSessions, err := rt.storage.GetOfflineSessions(ctx, userID, connectorID)
 	if err != nil {
 		if !errors.Is(err, storage.ErrNotFound) {

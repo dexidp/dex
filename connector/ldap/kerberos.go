@@ -5,8 +5,11 @@ package ldap
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -18,6 +21,7 @@ import (
 	"github.com/jcmturner/gokrb5/v8/keytab"
 	"github.com/jcmturner/gokrb5/v8/service"
 	"github.com/jcmturner/gokrb5/v8/spnego"
+	"github.com/jcmturner/gokrb5/v8/types"
 
 	"github.com/dexidp/dex/connector"
 )
@@ -82,7 +86,7 @@ type krbState struct {
 
 // loadKerberosState validates the keytab and returns a krbState wired to
 // spnego.SPNEGOKRB5Authenticate with the requested service settings.
-func loadKerberosState(cfg kerberosConfig) (*krbState, error) {
+func loadKerberosState(cfg kerberosConfig, logger *slog.Logger) (*krbState, error) {
 	fi, err := os.Stat(cfg.KeytabPath)
 	if err != nil {
 		return nil, fmt.Errorf("keytab file not found: %w", err)
@@ -106,11 +110,71 @@ func loadKerberosState(cfg kerberosConfig) (*krbState, error) {
 		settings = append(settings, service.MaxClockSkew(time.Duration(cfg.MaxClockSkew)*time.Second))
 	}
 
+	keytabPrincipal := service.NewSettings(kt, settings...).KeytabPrincipal()
+
 	return &krbState{
 		authenticate: func(inner http.Handler) http.Handler {
-			return spnego.SPNEGOKRB5Authenticate(inner, kt, settings...)
+			checked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := checkClientRealm(r.Header.Get("Authorization"), kt, keytabPrincipal); err != nil {
+					logger.Warn("kerberos: client principal rejected", "err", err)
+					writeBareNegotiateChallenge(w)
+					return
+				}
+				inner.ServeHTTP(w, r)
+			})
+			return spnego.SPNEGOKRB5Authenticate(checked, kt, settings...)
 		},
 	}, nil
+}
+
+// checkClientRealm checks the client realm in an Authorization header that
+// gokrb5 has already accepted. The credentials gokrb5 returns take the realm
+// from the authenticator, which the client writes itself, and gokrb5 v8.4.4 does
+// not compare it with the ticket as RFC 4120 section 3.2.3 requires. See
+// https://github.com/jcmturner/gokrb5/issues/577; the comparison can go once a
+// gokrb5 release does it.
+//
+// It also rejects a name such as "user@other.example" whose suffix is not the
+// client realm, because mapPrincipal drops the suffix.
+func checkClientRealm(header string, kt *keytab.Keytab, keytabPrincipal *types.PrincipalName) error {
+	token, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(header, "Negotiate "))
+	if err != nil {
+		return fmt.Errorf("decode negotiate token: %w", err)
+	}
+	// Like gokrb5, accept a raw Kerberos token without the SPNEGO wrapper.
+	var st spnego.SPNEGOToken
+	if err := st.Unmarshal(token); err == nil {
+		token = st.NegTokenInit.MechTokenBytes
+	}
+	var kt5 spnego.KRB5Token
+	if err := kt5.Unmarshal(token); err != nil {
+		return fmt.Errorf("parse kerberos token: %w", err)
+	}
+	if !kt5.IsAPReq() {
+		return errors.New("kerberos token is not an AP-REQ")
+	}
+
+	req := kt5.APReq
+	sname := &req.Ticket.SName
+	if keytabPrincipal != nil {
+		sname = keytabPrincipal
+	}
+	if err := req.Ticket.DecryptEncPart(kt, sname); err != nil {
+		return fmt.Errorf("decrypt ticket: %w", err)
+	}
+	if err := req.DecryptAuthenticator(req.Ticket.DecryptedEncPart.Key); err != nil {
+		return fmt.Errorf("decrypt authenticator: %w", err)
+	}
+
+	realm := req.Ticket.DecryptedEncPart.CRealm
+	if req.Authenticator.CRealm != realm {
+		return fmt.Errorf("authenticator realm %q does not match ticket realm %q", req.Authenticator.CRealm, realm)
+	}
+	name := req.Ticket.DecryptedEncPart.CName.PrincipalNameString()
+	if _, suffix, ok := strings.Cut(name, "@"); ok && !strings.EqualFold(suffix, realm) {
+		return fmt.Errorf("principal name %q does not belong to realm %q", name, realm)
+	}
+	return nil
 }
 
 // mapPrincipal builds the LDAP-side username from the Kerberos credentials

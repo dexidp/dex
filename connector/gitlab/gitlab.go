@@ -167,24 +167,11 @@ func (c *gitlabConnector) LoginURL(scopes connector.Scopes, callbackURL, state s
 	return c.oauth2Config(scopes).AuthCodeURL(state), nil, nil
 }
 
-type oauth2Error struct {
-	error            string
-	errorDescription string
-}
-
-// Error formats the OAuth error returned by GitLab during the callback flow.
-func (e *oauth2Error) Error() string {
-	if e.errorDescription == "" {
-		return e.error
-	}
-	return e.error + ": " + e.errorDescription
-}
-
 // HandleCallback exchanges the authorization code and resolves the authenticated identity.
 func (c *gitlabConnector) HandleCallback(s connector.Scopes, connData []byte, r *http.Request) (identity connector.Identity, err error) {
 	q := r.URL.Query()
 	if errType := q.Get("error"); errType != "" {
-		return identity, &oauth2Error{errType, q.Get("error_description")}
+		return identity, connector.CallbackError(errType, q.Get("error_description"))
 	}
 
 	oauth2Config := c.oauth2Config(s)
@@ -196,7 +183,7 @@ func (c *gitlabConnector) HandleCallback(s connector.Scopes, connData []byte, r 
 
 	token, err := oauth2Config.Exchange(ctx, q.Get("code"))
 	if err != nil {
-		return identity, fmt.Errorf("gitlab: failed to get token: %v", err)
+		return identity, connector.ExchangeError("gitlab", err)
 	}
 
 	return c.identity(ctx, s, token)

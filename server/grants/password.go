@@ -75,7 +75,7 @@ func (g *password) Authorize(ctx context.Context, req *Request, client storage.C
 		return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Requested password connector does not correct type.", Status: http.StatusBadRequest}
 	}
 
-	identity, ok, err := passwordConnector.Login(ctx, tokens.ParseScopes(req.Scopes), req.Username, req.Password)
+	identity, ok, err := passwordConnector.Login(ctx, tokens.ConnectorScopes(req.Scopes, g.sessionsEnabled), req.Username, req.Password)
 	if err != nil {
 		g.logger.ErrorContext(ctx, "failed to login user", "err", err)
 		return nil, &oauth2.Error{Type: oauth2.InvalidRequest, Description: "Could not login user", Status: http.StatusBadRequest}

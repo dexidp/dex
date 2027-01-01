@@ -149,3 +149,61 @@ func TestParseRealIPMalformedRemoteAddr(t *testing.T) {
 	_, err := resolve(r)
 	require.Error(t, err)
 }
+
+func TestParseRealIPMultipleHeaderLinesAndIPv4Mapped(t *testing.T) {
+	resolve := ParseRealIP("X-Forwarded-For", prefixes(t, "10.0.0.0/8"))
+
+	t.Run("repeated header lines pick rightmost untrusted hop", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodGet, "/auth", nil)
+		r.RemoteAddr = "10.1.2.3:1234"
+		r.Header.Add("X-Forwarded-For", "1.2.3.4")
+		r.Header.Add("X-Forwarded-For", "198.51.100.7, 10.9.9.9")
+
+		got, err := resolve(r)
+		require.NoError(t, err)
+		require.Equal(t, "198.51.100.7", got)
+	})
+
+	t.Run("repeated header lines walk left across trusted lines", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodGet, "/auth", nil)
+		r.RemoteAddr = "10.1.2.3:1234"
+		r.Header.Add("X-Forwarded-For", "203.0.113.9")
+		r.Header.Add("X-Forwarded-For", "10.9.9.9")
+
+		got, err := resolve(r)
+		require.NoError(t, err)
+		require.Equal(t, "203.0.113.9", got)
+	})
+
+	t.Run("malformed later header line breaks chain", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodGet, "/auth", nil)
+		r.RemoteAddr = "10.1.2.3:1234"
+		r.Header.Add("X-Forwarded-For", "1.2.3.4")
+		r.Header.Add("X-Forwarded-For", "garbage, 10.9.9.9")
+
+		got, err := resolve(r)
+		require.NoError(t, err)
+		require.Equal(t, "10.1.2.3", got)
+	})
+
+	t.Run("empty later header line breaks chain", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodGet, "/auth", nil)
+		r.RemoteAddr = "10.1.2.3:1234"
+		r.Header.Add("X-Forwarded-For", "1.2.3.4")
+		r.Header.Add("X-Forwarded-For", "")
+
+		got, err := resolve(r)
+		require.NoError(t, err)
+		require.Equal(t, "10.1.2.3", got)
+	})
+
+	t.Run("ipv4-mapped ipv6 remote and hop match ipv4 trusted prefix", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodGet, "/auth", nil)
+		r.RemoteAddr = "[::ffff:10.1.2.3]:1234"
+		r.Header.Set("X-Forwarded-For", "203.0.113.9, ::ffff:10.9.9.9")
+
+		got, err := resolve(r)
+		require.NoError(t, err)
+		require.Equal(t, "203.0.113.9", got)
+	})
+}

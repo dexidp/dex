@@ -123,7 +123,7 @@ func (cli *client) collectKind(ctx context.Context, kind gcKind, now time.Time) 
 			return deleted, live, err
 		}
 		var page gcObjectList
-		if err := cli.getURL(u, &page); err != nil {
+		if err := cli.getURL(ctx, u, &page); err != nil {
 			var status httpError
 			if !restarted && params.Has("continue") && errors.As(err, &status) && status.StatusCode() == http.StatusGone {
 				restarted = true
@@ -143,7 +143,7 @@ func (cli *client) collectKind(ctx context.Context, kind gcKind, now time.Time) 
 			if notFound >= gcYieldNotFound {
 				continue
 			}
-			err := cli.delete(kind.resource, o.Metadata.Name)
+			err := cli.delete(ctx, kind.resource, o.Metadata.Name)
 			switch {
 			case err == nil:
 				deleted++

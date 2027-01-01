@@ -264,6 +264,9 @@ func runServe(options serveOptions) error {
 				idJAGPolicies[client.ID] = grants.IDJAGPolicy{Audiences: audiences}
 			}
 			logger.Info("config static client", "client_name", client.Name)
+			if uris := client.URIsWithFragment(); len(uris) > 0 {
+				logger.Warn("client URIs should not have a fragment", "client_id", client.ID, "uris", uris)
+			}
 			clients[i] = client
 		}
 		s = storage.WithStaticClients(s, clients)
