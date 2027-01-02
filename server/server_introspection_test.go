@@ -624,3 +624,27 @@ func TestLogoutTokenIsNotAnAccessToken(t *testing.T) {
 	s.ServeHTTP(rr, req)
 	require.Equal(t, http.StatusUnauthorized, rr.Code, rr.Body.String())
 }
+
+// A token this server signed without an audience names no client. That is a
+// server error, not an inactive token.
+func TestHandleIntrospectAccessTokenWithoutAudience(t *testing.T) {
+	var keys signer.Signer
+	httpServer, s := newTestServer(t, func(c *Config) { keys = c.Signer })
+	defer httpServer.Close()
+
+	payload, err := json.Marshal(map[string]any{
+		"iss": s.issuerURL.String(),
+		"sub": "1",
+		"iat": time.Now().Unix(),
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	require.NoError(t, err)
+	token, err := keys.Sign(t.Context(), payload)
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodPost, httpServer.URL+"/token/introspect", bytes.NewBufferString(url.Values{"token": {token}}.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rr := httptest.NewRecorder()
+	s.ServeHTTP(rr, req)
+	require.Equal(t, http.StatusInternalServerError, rr.Code, rr.Body.String())
+}
