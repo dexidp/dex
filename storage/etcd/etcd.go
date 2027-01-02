@@ -52,86 +52,75 @@ func (c *conn) GarbageCollect(ctx context.Context, now time.Time) (result storag
 		return result, err
 	}
 
-	var delErr error
+	var errs []error
+	deleteExpired := func(key, kind string, count *int64) {
+		if err := c.deleteKey(ctx, key); err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				*count++
+				return
+			}
+			c.logger.Error("failed to delete "+kind, "err", err)
+			errs = append(errs, fmt.Errorf("failed to delete %s: %w", kind, err))
+			return
+		}
+		*count++
+	}
+
 	var live []time.Time
 	for _, authRequest := range authRequests {
 		if now.After(authRequest.Expiry) {
-			if err := c.deleteKey(ctx, keyID(authRequestPrefix, authRequest.ID)); err != nil {
-				c.logger.Error("failed to delete auth request", "err", err)
-				delErr = fmt.Errorf("failed to delete auth request: %v", err)
-			}
-			result.AuthRequests++
+			deleteExpired(keyID(authRequestPrefix, authRequest.ID), "auth request", &result.AuthRequests)
 			continue
 		}
 		live = append(live, authRequest.Expiry)
 	}
 	result.Due = storage.GCDue(live)
-	if delErr != nil {
-		return result, delErr
-	}
 
 	authCodes, err := c.listAuthCodes(ctx)
 	if err != nil {
-		return result, err
+		return result, errors.Join(append(errs, err)...)
 	}
 
 	for _, authCode := range authCodes {
 		if now.After(authCode.Expiry) {
-			if err := c.deleteKey(ctx, keyID(authCodePrefix, authCode.ID)); err != nil {
-				c.logger.Error("failed to delete auth code", "err", err)
-				delErr = fmt.Errorf("failed to delete auth code: %v", err)
-			}
-			result.AuthCodes++
+			deleteExpired(keyID(authCodePrefix, authCode.ID), "auth code", &result.AuthCodes)
 		}
 	}
 
 	deviceRequests, err := c.listDeviceRequests(ctx)
 	if err != nil {
-		return result, err
+		return result, errors.Join(append(errs, err)...)
 	}
 
 	for _, deviceRequest := range deviceRequests {
 		if now.After(deviceRequest.Expiry) {
-			if err := c.deleteKey(ctx, keyID(deviceRequestPrefix, deviceRequest.UserCode)); err != nil {
-				c.logger.Error("failed to delete device request", "err", err)
-				delErr = fmt.Errorf("failed to delete device request: %v", err)
-			}
-			result.DeviceRequests++
+			deleteExpired(keyID(deviceRequestPrefix, deviceRequest.UserCode), "device request", &result.DeviceRequests)
 		}
 	}
 
 	deviceTokens, err := c.listDeviceTokens(ctx)
 	if err != nil {
-		return result, err
+		return result, errors.Join(append(errs, err)...)
 	}
 
 	for _, deviceToken := range deviceTokens {
 		if now.After(deviceToken.Expiry) {
-			if err := c.deleteKey(ctx, keyID(deviceTokenPrefix, deviceToken.DeviceCode)); err != nil {
-				c.logger.Error("failed to delete device token", "err", err)
-				delErr = fmt.Errorf("failed to delete device token: %v", err)
-			}
-			result.DeviceTokens++
+			deleteExpired(keyID(deviceTokenPrefix, deviceToken.DeviceCode), "device token", &result.DeviceTokens)
 		}
 	}
 
 	authSessions, err := c.listAuthSessionsInternal(ctx)
 	if err != nil {
-		return result, err
+		return result, errors.Join(append(errs, err)...)
 	}
 
 	for _, authSession := range authSessions {
 		if now.After(authSession.AbsoluteExpiry) || now.After(authSession.IdleExpiry) {
-			if err := c.deleteKey(ctx, keyAuthSession(authSession.ID)); err != nil {
-				c.logger.Error("failed to delete auth session", "err", err)
-				delErr = fmt.Errorf("failed to delete auth session: %v", err)
-			} else {
-				result.AuthSessions++
-			}
+			deleteExpired(keyAuthSession(authSession.ID), "auth session", &result.AuthSessions)
 		}
 	}
 
-	return result, delErr
+	return result, errors.Join(errs...)
 }
 
 func (c *conn) CreateAuthRequest(ctx context.Context, a storage.AuthRequest) error {
