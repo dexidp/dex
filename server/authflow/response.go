@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dexidp/dex/server/device"
 	"github.com/dexidp/dex/server/oauth2"
 	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
@@ -136,6 +137,11 @@ func (h *Handler) writeRejection(w http.ResponseWriter, r *http.Request, authReq
 	if authReq.RedirectURI == oauth2.RedirectURIOOB {
 		h.renderError(r, w, http.StatusForbidden, "Approval rejected.")
 		return
+	}
+	if h.IssuerURL.IsDeviceCallback(authReq.RedirectURI) {
+		if err := device.Deny(r.Context(), h.Storage, authReq); err != nil {
+			h.Logger.ErrorContext(r.Context(), "failed to deny device code", "err", err)
+		}
 	}
 	h.redirectWithError(w, r, &authReq, oauth2.AccessDenied, "User denied the request")
 }

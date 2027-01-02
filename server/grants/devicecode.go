@@ -119,6 +119,9 @@ func (g *deviceCode) Authorize(ctx context.Context, req *Request, client storage
 		}
 		return resp, nil
 
+	case oauth2.DeviceTokenDenied:
+		return nil, &oauth2.Error{Type: oauth2.DeviceTokenDenied, Status: http.StatusBadRequest}
+
 	default:
 		return nil, &oauth2.Error{Type: oauth2.InvalidGrant, Description: "Invalid or expired device code.", Status: http.StatusBadRequest}
 	}

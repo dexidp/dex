@@ -116,6 +116,7 @@ const (
 	DeviceTokenComplete = "complete"
 	DeviceTokenSlowDown = "slow_down"
 	DeviceTokenExpired  = "expired_token"
+	DeviceTokenDenied   = AccessDenied
 )
 
 // Special redirect URIs for native and device clients.

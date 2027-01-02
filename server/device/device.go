@@ -317,6 +317,32 @@ func (h *Handler) verifyUserCode(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, u.String(), http.StatusFound)
 }
 
+// Deny records that the user declined authReq, an auth request made for a device,
+// so that the device stops polling (RFC 8628 section 3.5). The /auth dispatcher
+// calls it because only the dispatcher knows that the user declined: the device
+// callback can be opened by anyone with an "error" parameter. It does nothing if
+// authReq.State is not a user code of authReq's client, or if the device code is
+// no longer pending.
+func Deny(ctx context.Context, store storage.Storage, authReq storage.AuthRequest) error {
+	deviceReq, err := store.GetDeviceRequest(ctx, authReq.State)
+	if err == storage.ErrNotFound || (err == nil && deviceReq.ClientID != authReq.ClientID) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("get device request: %w", err)
+	}
+	err = store.UpdateDeviceToken(ctx, deviceReq.DeviceCode, func(old storage.DeviceToken) (storage.DeviceToken, error) {
+		if old.Status == oauth2.DeviceTokenPending {
+			old.Status = oauth2.DeviceTokenDenied
+		}
+		return old, nil
+	})
+	if err != nil && err != storage.ErrNotFound {
+		return fmt.Errorf("update device token: %w", err)
+	}
+	return nil
+}
+
 func (h *Handler) handleDeviceCallback(w http.ResponseWriter, r *http.Request) {
 	clientName, ferr := h.completeDeviceAuthorization(w, r)
 	if ferr != nil {
@@ -340,7 +366,11 @@ func (h *Handler) completeDeviceAuthorization(w http.ResponseWriter, r *http.Req
 	// Authorization redirect callback from the OAuth2 auth flow. An error
 	// response carries no "code" (RFC 6749 section 4.1.2.1), so it is handled
 	// before the parameters of a successful response are required.
-	if errMsg := r.FormValue("error"); errMsg != "" {
+	errMsg := r.FormValue("error")
+	if errMsg == oauth2.AccessDenied {
+		return "", &deviceFlowError{status: http.StatusForbidden, message: "Approval rejected."}
+	}
+	if errMsg != "" {
 		// Log the error details but don't expose them to the user.
 		h.Logger.ErrorContext(ctx, "OAuth2 authorization error",
 			"error", errMsg,
@@ -399,6 +429,21 @@ func (h *Handler) completeDeviceAuthorization(w http.ResponseWriter, r *http.Req
 		return "", &deviceFlowError{status: http.StatusBadRequest, code: oauth2.UnauthorizedClient, message: "Grant type is not allowed for this client."}
 	}
 
+	// A device code that was already completed or denied is not exchanged again,
+	// so no tokens are minted for it. Its auth code is spent here instead.
+	old, err := h.Storage.GetDeviceToken(ctx, deviceReq.DeviceCode)
+	if err != nil || h.Now().After(old.Expiry) || old.Status != oauth2.DeviceTokenPending {
+		if delErr := h.Storage.DeleteAuthCode(ctx, authCode.ID); delErr != nil && delErr != storage.ErrNotFound {
+			h.Logger.ErrorContext(ctx, "failed to delete auth code", "err", delErr)
+		}
+		status := http.StatusBadRequest
+		if err != nil && err != storage.ErrNotFound {
+			h.Logger.ErrorContext(ctx, "failed to get device token", "err", err)
+			status = http.StatusInternalServerError
+		}
+		return "", &deviceFlowError{status: status, message: "Invalid or expired device code."}
+	}
+
 	// ExchangeAuthCode consumes the code (its atomic single-use gate) and returns
 	// what to issue; the tokens are minted here.
 	auth, withRefresh, err := grants.ExchangeAuthCode(ctx, h.Storage, h.Connectors, h.Logger, authCode, client)
@@ -413,20 +458,10 @@ func (h *Handler) completeDeviceAuthorization(w http.ResponseWriter, r *http.Req
 	}
 	resp.Scope = strings.Join(authCode.Scopes, " ")
 
-	old, err := h.Storage.GetDeviceToken(ctx, deviceReq.DeviceCode)
-	if err != nil || h.Now().After(old.Expiry) {
-		status := http.StatusBadRequest
-		if err != nil && err != storage.ErrNotFound {
-			h.Logger.ErrorContext(ctx, "failed to get device token", "err", err)
-			status = http.StatusInternalServerError
-		}
-		return "", &deviceFlowError{status: status, message: "Invalid or expired device code."}
-	}
-
 	// Store the token against the device code and mark it complete.
 	updater := func(old storage.DeviceToken) (storage.DeviceToken, error) {
-		if old.Status == oauth2.DeviceTokenComplete {
-			return old, errors.New("device token already complete")
+		if old.Status != oauth2.DeviceTokenPending {
+			return old, errors.New("device token already complete or denied")
 		}
 		respStr, err := json.Marshal(resp)
 		if err != nil {
