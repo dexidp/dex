@@ -41,6 +41,7 @@ func newDisplayedErr(status int, format string, a ...interface{}) *displayedAuth
 
 // redirectedAuthErr is an error reported back to the client by 302 redirect.
 type redirectedAuthErr struct {
+	Issuer      string
 	State       string
 	RedirectURI string
 	Type        string
@@ -65,6 +66,7 @@ func (err *redirectedAuthErr) Error() string { return err.Description }
 func (err *redirectedAuthErr) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		v := url.Values{}
+		v.Add("iss", err.Issuer)
 		// "state" is returned only if the client sent one (RFC 6749 section 4.1.2.1).
 		if err.State != "" {
 			v.Add("state", err.State)
@@ -108,6 +110,7 @@ func (err *redirectedAuthErr) Handler() http.Handler {
 // declines on the consent screen.
 func (h *Handler) redirectWithError(w http.ResponseWriter, r *http.Request, authReq *storage.AuthRequest, errType, description string) {
 	err := &redirectedAuthErr{
+		Issuer:      h.IssuerURL.String(),
 		State:       authReq.State,
 		RedirectURI: authReq.RedirectURI,
 		Type:        errType,
@@ -252,6 +255,7 @@ func (h *Handler) parseAuthorizationRequest(r *http.Request) (*storage.AuthReque
 	// From here on out, we want to redirect back to the client with an error.
 	newredirectedAuthErr := func(typ, format string, a ...interface{}) *redirectedAuthErr {
 		return &redirectedAuthErr{
+			Issuer:      h.IssuerURL.String(),
 			State:       state,
 			RedirectURI: redirectURI,
 			Type:        typ,

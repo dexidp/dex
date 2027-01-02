@@ -356,27 +356,27 @@ func TestApprovalRejected(t *testing.T) {
 			responseTypes: []string{oauth2.ResponseTypeCode},
 			redirectURI:   "https://client.example/callback?tenant=a",
 			state:         "xyz",
-			wantLocation:  "https://client.example/callback?error=access_denied&error_description=User+denied+the+request&state=xyz&tenant=a",
+			wantLocation:  "https://client.example/callback?error=access_denied&error_description=User+denied+the+request&iss=ISSUER&state=xyz&tenant=a",
 		},
 		{
 			name:          "code flow without state",
 			responseTypes: []string{oauth2.ResponseTypeCode},
 			redirectURI:   "https://client.example/callback",
-			wantLocation:  "https://client.example/callback?error=access_denied&error_description=User+denied+the+request",
+			wantLocation:  "https://client.example/callback?error=access_denied&error_description=User+denied+the+request&iss=ISSUER",
 		},
 		{
 			name:          "implicit flow",
 			responseTypes: []string{oauth2.ResponseTypeIDToken, oauth2.ResponseTypeToken},
 			redirectURI:   "https://client.example/callback",
 			state:         "xyz",
-			wantLocation:  "https://client.example/callback#error=access_denied&error_description=User+denied+the+request&state=xyz",
+			wantLocation:  "https://client.example/callback#error=access_denied&error_description=User+denied+the+request&iss=ISSUER&state=xyz",
 		},
 		{
 			name:          "hybrid flow",
 			responseTypes: []string{oauth2.ResponseTypeCode, oauth2.ResponseTypeIDToken},
 			redirectURI:   "https://client.example/callback",
 			state:         "xyz",
-			wantLocation:  "https://client.example/callback#error=access_denied&error_description=User+denied+the+request&state=xyz",
+			wantLocation:  "https://client.example/callback#error=access_denied&error_description=User+denied+the+request&iss=ISSUER&state=xyz",
 		},
 	}
 
@@ -401,7 +401,7 @@ func TestApprovalRejected(t *testing.T) {
 
 			rr, _ := submitApproval(t, s, authReq, "rejected")
 			require.Equal(t, http.StatusSeeOther, rr.Code)
-			require.Equal(t, tc.wantLocation, rr.Header().Get("Location"))
+			require.Equal(t, strings.Replace(tc.wantLocation, "ISSUER", url.QueryEscape(httpServer.URL), 1), rr.Header().Get("Location"))
 
 			_, err := s.storage.GetAuthRequest(ctx, authReq.ID)
 			require.ErrorIs(t, err, storage.ErrNotFound, "a rejected auth request should be gone")

@@ -83,6 +83,7 @@ func TestHandleDiscovery(t *testing.T) {
 			"groups",
 			"federated_claims",
 		},
+		AuthorizationResponseIss: true,
 	}, res)
 }
 
