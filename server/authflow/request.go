@@ -280,6 +280,11 @@ func (h *Handler) parseAuthorizationRequest(r *http.Request) (*storage.AuthReque
 		return nil, "", newredirectedAuthErr(oauth2.RequestNotSupported, "Server does not support request parameter.")
 	}
 
+	// https://openid.net/specs/openid-connect-core-1_0.html#6.2
+	if q.Get("request_uri") != "" {
+		return nil, "", newredirectedAuthErr(oauth2.RequestURINotSupported, "Server does not support request_uri parameter.")
+	}
+
 	if codeChallenge != "" && !slices.Contains(h.PKCE.CodeChallengeMethodsSupported, codeChallengeMethod) {
 		return nil, "", newredirectedAuthErr(oauth2.InvalidRequest, "Unsupported PKCE challenge method (%q).", codeChallengeMethod)
 	}

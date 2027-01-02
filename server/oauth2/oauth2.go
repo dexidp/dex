@@ -13,6 +13,7 @@ const (
 	AccessDenied                = "access_denied"
 	UnsupportedResponseType     = "unsupported_response_type"
 	RequestNotSupported         = "request_not_supported"
+	RequestURINotSupported      = "request_uri_not_supported"
 	InvalidScope                = "invalid_scope"
 	ServerError                 = "server_error"
 	TemporarilyUnavailable      = "temporarily_unavailable"
