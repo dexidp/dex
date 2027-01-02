@@ -141,7 +141,7 @@ func (c *oauthConnector) LoginURL(scopes connector.Scopes, callbackURL, state st
 func (c *oauthConnector) HandleCallback(s connector.Scopes, _ []byte, r *http.Request) (identity connector.Identity, err error) {
 	q := r.URL.Query()
 	if errType := q.Get("error"); errType != "" {
-		return identity, errors.New(q.Get("error_description"))
+		return identity, connector.CallbackError(errType, q.Get("error_description"))
 	}
 
 	oauth2Config := &oauth2.Config{
@@ -156,7 +156,7 @@ func (c *oauthConnector) HandleCallback(s connector.Scopes, _ []byte, r *http.Re
 
 	token, err := oauth2Config.Exchange(ctx, q.Get("code"))
 	if err != nil {
-		return identity, fmt.Errorf("OAuth connector: failed to get token: %v", err)
+		return identity, connector.ExchangeError("oauth", err)
 	}
 
 	client := oauth2.NewClient(ctx, oauth2.StaticTokenSource(token))
