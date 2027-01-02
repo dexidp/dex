@@ -108,3 +108,45 @@ func TestHandleDiscoveryWithES256LocalSigner(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{string(jose.ES256)}, res.IDTokenAlgs)
 }
+
+func TestHandleOAuthAuthorizationServerMetadata(t *testing.T) {
+	const wellKnown = "/.well-known/oauth-authorization-server"
+
+	for _, tc := range []struct {
+		name       string
+		issuerPath string
+	}{
+		{name: "no issuer path"},
+		// RFC 8414 §3.1: the well-known segment goes between host and issuer path.
+		{name: "issuer path", issuerPath: "/dex"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			httpServer, server := newTestServer(t, func(c *Config) {
+				c.Issuer += tc.issuerPath
+			})
+			defer httpServer.Close()
+
+			get := func(target string) *httptest.ResponseRecorder {
+				rr := httptest.NewRecorder()
+				server.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, target, nil))
+				return rr
+			}
+
+			rr := get(wellKnown + tc.issuerPath)
+			require.Equal(t, http.StatusOK, rr.Code)
+
+			var oauth, oidc discovery.Document
+			require.NoError(t, json.NewDecoder(rr.Result().Body).Decode(&oauth))
+			require.Equal(t, httpServer.URL, oauth.Issuer)
+
+			rr = get(tc.issuerPath + "/.well-known/openid-configuration")
+			require.Equal(t, http.StatusOK, rr.Code)
+			require.NoError(t, json.NewDecoder(rr.Result().Body).Decode(&oidc))
+			require.Equal(t, oidc, oauth)
+
+			if tc.issuerPath != "" {
+				require.Equal(t, http.StatusNotFound, get(tc.issuerPath+wellKnown).Code)
+			}
+		})
+	}
+}

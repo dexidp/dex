@@ -26,6 +26,10 @@ type Mux interface {
 	// HandleCORS mounts h at pattern with cross-origin support (discovery,
 	// token, keys and similar public endpoints).
 	HandleCORS(pattern string, h http.HandlerFunc, methods ...string)
+	// HandleRootCORS is HandleCORS for a route that lives outside the issuer
+	// path: pattern is registered as given, without the issuer path prefix.
+	// RFC 8414 needs it, as it puts the issuer path after the well-known part.
+	HandleRootCORS(pattern string, h http.HandlerFunc, methods ...string)
 	// HandlePrefix mounts h for every path under pattern, stripping the prefix.
 	HandlePrefix(pattern string, h http.Handler)
 }
@@ -123,7 +127,8 @@ func (m mountMux) HandlePrefix(p string, h http.Handler) {
 	m.c.Router.Handle(prefix+"/", http.StripPrefix(prefix, h))
 }
 
-func (m mountMux) HandleCORS(p string, h http.HandlerFunc, methods ...string) {
+// cors restricts h to the given methods and adds cross-origin support.
+func (m mountMux) cors(h http.HandlerFunc, methods []string) http.Handler {
 	// Inside the CORS handler, which answers preflight requests itself.
 	handler := m.restrict(h, methods)
 	if len(m.c.CORSOrigins) > 0 {
@@ -133,5 +138,13 @@ func (m mountMux) HandleCORS(p string, h http.HandlerFunc, methods ...string) {
 		)
 		handler = cors(handler)
 	}
-	m.Handle(p, handler)
+	return handler
+}
+
+func (m mountMux) HandleCORS(p string, h http.HandlerFunc, methods ...string) {
+	m.Handle(p, m.cors(h, methods))
+}
+
+func (m mountMux) HandleRootCORS(p string, h http.HandlerFunc, methods ...string) {
+	m.c.Router.Handle(p, m.wrap(p, m.cors(h, methods)))
 }

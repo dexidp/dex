@@ -43,9 +43,10 @@ func testResolveConnector(conn storage.Connector) (connector.Connector, error) {
 // routes (the handlers read path variables with r.PathValue).
 type testMux struct{ r *http.ServeMux }
 
-func (m testMux) Handle(p string, h http.Handler, _ ...string)         { m.r.Handle(p, h) }
-func (m testMux) HandleFunc(p string, h http.HandlerFunc, _ ...string) { m.r.HandleFunc(p, h) }
-func (m testMux) HandleCORS(p string, h http.HandlerFunc, _ ...string) { m.r.HandleFunc(p, h) }
+func (m testMux) Handle(p string, h http.Handler, _ ...string)             { m.r.Handle(p, h) }
+func (m testMux) HandleFunc(p string, h http.HandlerFunc, _ ...string)     { m.r.HandleFunc(p, h) }
+func (m testMux) HandleCORS(p string, h http.HandlerFunc, _ ...string)     { m.r.HandleFunc(p, h) }
+func (m testMux) HandleRootCORS(p string, h http.HandlerFunc, _ ...string) { m.r.HandleFunc(p, h) }
 func (m testMux) HandlePrefix(p string, h http.Handler) {
 	m.r.Handle(p+"/", http.StripPrefix(p, h))
 }

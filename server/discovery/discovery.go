@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"path"
 	"sort"
 	"strconv"
 	"sync/atomic"
@@ -19,7 +20,8 @@ import (
 	"github.com/dexidp/dex/server/templates"
 )
 
-// Handler serves the discovery document and the JWKS. Like every other domain
+// Handler serves the discovery document (under both the OIDC and RFC 8414
+// well-known names) and the JWKS. Like every other domain
 // handler it takes the issuer URL and the templates directly, so it can be
 // built without a Server.
 type Handler struct {
@@ -50,6 +52,10 @@ func (h *Handler) renderError(r *http.Request, w http.ResponseWriter, status int
 // Mount registers the discovery routes.
 func (h *Handler) Mount(m router.Mux) {
 	m.HandleCORS("/.well-known/openid-configuration", h.serveDocument, http.MethodGet, http.MethodHead)
+	// RFC 8414 §3.1 inserts the well-known segment between the host and the
+	// issuer path, so this route cannot sit under the issuer path. The OIDC
+	// document is a valid RFC 8414 document, as the RFC allows extra fields.
+	m.HandleRootCORS(path.Join("/.well-known/oauth-authorization-server", h.IssuerURL.Path), h.serveDocument, http.MethodGet, http.MethodHead)
 	m.HandleCORS("/keys", h.Keys, http.MethodGet, http.MethodHead)
 }
 
