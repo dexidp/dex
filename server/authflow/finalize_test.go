@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/dexidp/dex/connector"
+	"github.com/dexidp/dex/connector/mock"
 	"github.com/dexidp/dex/server/session"
 	"github.com/dexidp/dex/storage"
 )
@@ -149,4 +150,83 @@ func TestSessionAuthRequestConnectorData(t *testing.T) {
 		got := server.sessionAuthRequest(ctx, storage.AuthRequest{ID: "req", ConnectorData: []byte("fail")}, statefulLogoutConnector{})
 		require.Nil(t, got.ConnectorData)
 	})
+}
+
+func TestFinalizeLoginOnce(t *testing.T) {
+	s, h := newTestHandler(t, nil)
+	defer s.Close()
+	ctx := t.Context()
+	req := storage.AuthRequest{ID: "request", ConnectorID: "mock", Expiry: time.Now().Add(time.Hour)}
+	require.NoError(t, h.Storage.CreateAuthRequest(ctx, req))
+	type result struct {
+		req storage.AuthRequest
+		err error
+	}
+	results := make(chan result, 2)
+	for _, id := range []string{"first", "second"} {
+		go func() {
+			got, err := h.finalizeLogin(ctx, connector.Identity{UserID: id, ConnectorData: []byte(id)}, req, nil)
+			results <- result{got, err}
+		}()
+	}
+	winner, loser := <-results, <-results
+	if winner.err != nil {
+		winner, loser = loser, winner
+	}
+	require.NoError(t, winner.err)
+	require.ErrorIs(t, loser.err, errLoginAlreadyFinalized)
+	require.True(t, winner.req.LoggedIn)
+	require.Equal(t, []byte(winner.req.Claims.UserID), winner.req.ConnectorData)
+	_, err := h.finalizeLogin(ctx, connector.Identity{UserID: "late"}, req, nil)
+	require.ErrorIs(t, err, errLoginAlreadyFinalized)
+	stored, err := h.Storage.GetAuthRequest(ctx, req.ID)
+	require.NoError(t, err)
+	require.Equal(t, winner.req, stored)
+}
+
+type failingLoginStorage struct {
+	storage.Storage
+	err error
+}
+
+func (s failingLoginStorage) CreateOfflineSessions(context.Context, storage.OfflineSessions) error {
+	return s.err
+}
+
+func (s failingLoginStorage) CreateUserIdentity(context.Context, storage.UserIdentity) error {
+	return s.err
+}
+
+func TestFinalizeLoginStorageFailure(t *testing.T) {
+	for name, profile := range map[string]bool{"profile": true, "offline": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("DEX_SESSIONS_ENABLED", "true")
+			_, h := newTestHandler(t, func(c *testFlowConfig) {
+				if profile {
+					c.SessionConfig = &session.Config{AbsoluteLifetime: time.Hour, ValidIfNotUsedFor: time.Hour}
+				}
+			})
+			ctx := t.Context()
+			req := storage.AuthRequest{ID: "request", ClientID: "app", ConnectorID: "mock", Scopes: []string{"offline_access"}, Expiry: time.Now().Add(time.Hour)}
+			require.NoError(t, h.Storage.CreateClient(ctx, storage.Client{ID: req.ClientID}))
+			require.NoError(t, h.Storage.CreateAuthRequest(ctx, req))
+			store := h.Storage
+			failure := errors.New("write failed")
+			h.Storage = failingLoginStorage{store, failure}
+			login := func() error {
+				_, err := h.finalizeLogin(ctx, connector.Identity{UserID: "user"}, req, mock.NewCallbackConnector(h.Logger))
+				return err
+			}
+			require.ErrorIs(t, login(), failure)
+			saved, err := store.GetAuthRequest(ctx, req.ID)
+			require.NoError(t, err)
+			require.Equal(t, !profile, saved.LoggedIn)
+			h.Storage = store
+			if profile {
+				require.NoError(t, login())
+			} else {
+				require.ErrorIs(t, login(), errLoginAlreadyFinalized)
+			}
+		})
+	}
 }
